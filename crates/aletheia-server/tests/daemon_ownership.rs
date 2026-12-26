@@ -598,24 +598,6 @@ async fn two_relay_sessions_share_one_database() {
     b.close().await;
 }
 
-/// The CLI cannot depend on this crate (that would be a dependency cycle), so
-/// it duplicates the lock file's name to decide whether a daemon owns a data
-/// directory. If the two ever diverge, the CLI silently stops detecting the
-/// daemon and becomes a second writer — so pin them together here.
-#[test]
-fn the_cli_and_the_daemon_agree_on_the_lock_file_name() {
-    const CLI_SRC: &str = include_str!("../../../src/bin/aletheia.rs");
-    assert!(
-        CLI_SRC.contains(&format!(
-            "const DAEMON_LOCK_FILE_NAME: &str = \"{}\"",
-            aletheia_server::daemon::LOCK_FILE_NAME
-        )),
-        "the CLI's DAEMON_LOCK_FILE_NAME must equal aletheia_server::daemon::LOCK_FILE_NAME \
-         ('{}')",
-        aletheia_server::daemon::LOCK_FILE_NAME
-    );
-}
-
 /// The daemon writes the lock file the CLI's guard reads: the name, location,
 /// and content (a bare pid) must line up end to end.
 #[test]

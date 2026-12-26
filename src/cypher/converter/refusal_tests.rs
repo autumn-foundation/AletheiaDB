@@ -158,3 +158,66 @@ fn provenance_accessors_accept_every_ordering_operator() {
     .unwrap();
     assert!(format!("{q:?}").contains("sensor"), "{q:?}");
 }
+
+/// A scored `RETURN` never drops an item in silence (Issue #4147).
+#[test]
+fn refuses_a_scored_return_item_it_cannot_answer() {
+    let score = "vector.cosine(d.embedding, [1.0, 0.0])";
+    let cases = [
+        (format!("RETURN d, id(d), {score} AS s"), "beside a vector"),
+        (format!("RETURN d, 1, {score} AS s"), "beside a vector"),
+        (
+            format!("RETURN d, {score} AS s, vector.euclidean(d.embedding, [1.0, 0.0])"),
+            "multiple vector score",
+        ),
+        (format!("RETURN x, {score} AS s"), "variable 'x'"),
+        (format!("RETURN x.n, {score} AS s"), "variable 'x'"),
+        (
+            format!("RETURN d, {} AS s", score.replace("d.", "x.")),
+            "variable 'x'",
+        ),
+        (
+            format!("OPTIONAL MATCH (d)-[:R]->(e) RETURN d, {score} AS s"),
+            "variable 'd'",
+        ),
+        (format!("RETURN d AS s, {score} AS s"), "more than one"),
+        (format!("RETURN d, d, {score} AS s"), "more than one"),
+    ];
+    for (tail, reason) in cases {
+        // The score is also refused when nothing sorts by it (Issue #4187).
+        for order in ["ORDER BY s DESC", ""] {
+            let message = refusal(convert(&format!("MATCH (d) {tail} {order}")));
+            assert!(message.contains(reason), "{tail} {order}: {message}");
+        }
+    }
+}
+
+/// A score without an alias follows the rules of one with an alias
+/// (Issue #4187).
+#[test]
+fn refuses_an_unaliased_score_it_cannot_answer() {
+    let score = "vector.cosine(d.embedding, [1.0, 0.0])";
+    let other = "vector.euclidean(d.embedding, [1.0, 0.0])";
+    for (tail, reason) in [
+        (format!("RETURN {score}, {other}"), "multiple vector score"),
+        (
+            format!("RETURN d, {other} ORDER BY {score} DESC"),
+            "differs",
+        ),
+        (
+            format!("RETURN d, {}", score.replace("d.", "x.")),
+            "variable 'x'",
+        ),
+        (
+            format!("RETURN d, source(d), {} AS s", score.replace("d.", "x.")),
+            "variable 'x'",
+        ),
+        (
+            "RETURN d, vector.cosine(d, [1.0, 0.0]) AS s".to_string(),
+            "must be a property access",
+        ),
+    ] {
+        let message = refusal(convert(&format!("MATCH (d) {tail}")));
+        assert!(message.contains(reason), "{tail}: {message}");
+    }
+}

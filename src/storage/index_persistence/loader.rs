@@ -238,6 +238,11 @@ impl IndexPersistenceManager {
         self.indexes_path().join("vector").join(property_name)
     }
 
+    /// Get the path of the replicated unique-constraint set (Issue #4160).
+    pub(crate) fn replicated_constraints_path(&self) -> PathBuf {
+        self.indexes_path().join("replicated_constraints.idx")
+    }
+
     /// Ensure all required directories exist.
     pub fn ensure_directories(&self) -> Result<()> {
         fs::create_dir_all(self.indexes_path().join("strings"))?;
@@ -308,9 +313,7 @@ impl IndexPersistenceManager {
             let remap = restore_string_interner(&interner_data)?;
             // Later saves keep each string at its file position, so the
             // index files on disk keep their meaning (Issue #4021).
-            self.file_space
-                .lock()
-                .seed(interner_data.strings.iter().map(|s| Arc::from(s.as_str())));
+            self.file_space.lock().seed(&interner_data.strings);
             (true, remap)
         } else {
             (false, InternerRemap::identity())
@@ -351,6 +354,19 @@ impl IndexPersistenceManager {
         Ok((manifest, remap))
     }
 
+    /// The LSN of the manifest on disk, before anything else is loaded.
+    ///
+    /// Returns `None` if there is no readable manifest.
+    pub(crate) fn manifest_lsn_on_disk(&self) -> Option<u64> {
+        let path = self.manifest_path();
+        if !path.exists() {
+            return None;
+        }
+        load_manifest_with_keyring(&path, self.keyring().as_ref())
+            .ok()
+            .map(|manifest| manifest.lsn)
+    }
+
     /// Save the manifest.
     pub fn save_manifest(&self, manifest: &IndexManifest) -> Result<()> {
         self.ensure_directories()?;
@@ -367,11 +383,18 @@ impl IndexPersistenceManager {
         let mut space = self.file_space.lock();
         self.seed_file_space(&mut space);
         space.extend_from_live();
-        save_string_table_with_keyring(
+        self.write_file_space(&mut space)
+    }
+
+    /// Writes `space` as the interner file, returning its string count.
+    fn write_file_space(&self, space: &mut FileSpace) -> Result<u64> {
+        let count = save_string_table_with_keyring(
             &space.data(),
             &self.interner_path(),
             self.keyring().as_ref(),
-        )
+        )?;
+        space.mark_saved();
+        Ok(count)
     }
 
     /// The remap from live interner ids to the file ids of this directory.
@@ -382,13 +405,10 @@ impl IndexPersistenceManager {
     pub(crate) fn live_to_file_remap(&self) -> Result<InternerRemap> {
         let mut space = self.file_space.lock();
         self.seed_file_space(&mut space);
-        if space.extend_from_live() {
+        space.extend_from_live();
+        if space.has_unsaved() {
             self.ensure_directories()?;
-            save_string_table_with_keyring(
-                &space.data(),
-                &self.interner_path(),
-                self.keyring().as_ref(),
-            )?;
+            self.write_file_space(&mut space)?;
         }
         Ok(space.live_to_file())
     }
@@ -404,7 +424,7 @@ impl IndexPersistenceManager {
             load_string_interner_with_keyring(&self.interner_path(), self.keyring().as_ref())
                 .map(|data| data.strings)
                 .unwrap_or_default();
-        space.seed(strings.into_iter().map(Arc::from));
+        space.seed(strings);
     }
 }
 

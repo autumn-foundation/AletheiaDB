@@ -102,9 +102,12 @@ correctly.
 | `IS NULL` / `IS NOT NULL` | `WHERE n.email IS NULL` | openCypher-correct for both **present** and **absent** properties: a missing property *is* null, so `n.email IS NULL` matches all rows and `IS NOT NULL` matches none (absent-property inversion fixed in #3511) |
 | Outgoing / incoming / undirected | `-[:KNOWS]->`, `<-[:KNOWS]-`, `-[:KNOWS]-` | |
 | Relationship-type traversal | `MATCH (a)-[:KNOWS]->(b) RETURN b` | |
-| Variable-length paths | `-[:KNOWS*1..3]->`, `*2`, `*`, `*2..`, `*..2` | **node-distinct / shortest-path reachability** (v1 simplification of trail semantics); open-ended bounds capped at depth 10 |
+| Any of several relationship types | `MATCH (a)-[:KNOWS\|LIKES]->(b) RETURN b` | an edge of any listed type matches; the order of the types does not matter. Also works with `*min..max`, `OPTIONAL MATCH` and `AS OF` |
+| Several labels on a node | `MATCH (n:Person:Company) RETURN n` | the node must have every label. A node has one label, so two different labels match nothing |
+| Label on any node of a pattern | `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` | also on middle nodes and in `OPTIONAL MATCH` (#4116) |
+| Variable-length paths | `-[:KNOWS*1..3]->`, `*2`, `*`, `*2..`, `*..2` | **node-distinct / shortest-path reachability** (v1 simplification of trail semantics); open-ended bounds capped at depth 10. A minimum of 0 (`*0..2`) includes the start node |
 | `RETURN` / `RETURN DISTINCT` / `AS` | `RETURN DISTINCT n AS person` | `DISTINCT` dedups by entity id |
-| `ORDER BY` (multi-key, `ASC`/`DESC`) | `RETURN n ORDER BY n.dept, n.age DESC` | openCypher null placement (nulls last `ASC`, first `DESC`) |
+| `ORDER BY` (multi-key, `ASC`/`DESC`) | `RETURN n ORDER BY n.dept, n.age DESC` | openCypher null placement (nulls last `ASC`, first `DESC`). A property with values of several types sorts in openCypher order: lists, vectors, byte arrays, strings, booleans, numbers (`NaN` last). `min` and `max` use the same order. AQL and SQL sort the same way. A name is a `RETURN` alias first (`RETURN n.age AS a ORDER BY a`), then a variable; an undefined name is an error. A whole node or relationship (`ORDER BY n`) is refused (#4074) |
 | `SKIP` / `LIMIT` | `RETURN n SKIP 1 LIMIT 2` | |
 | Aggregation | `count(*)`, `count(expr)`, `count(DISTINCT e)`, `sum`/`avg`/`min`/`max`/`collect` | openCypher implicit grouping (non-aggregate `RETURN` items form the key) |
 | Grouped aggregation | `RETURN n.dept, count(*)` | one row per group key |
@@ -116,13 +119,13 @@ correctly.
 | `AS OF VALID_TIME` / `AS OF SYSTEM_TIME` / `FOR VALID_TIME AS OF` (#551) | `... AS OF VALID_TIME '2024-01-15' RETURN n` | *convert-only* in the suite; runtime-proven in `tests.rs`. The dimension that is not given is now, for label scans and relationship patterns alike (`test_e2e_one_dimension_as_of_traverses_edges_at_that_time`, #4003) |
 | `FOR SYSTEM_TIME AS OF` (#551) | `... FOR SYSTEM_TIME AS OF '2024-01-15' RETURN n` | *convert-only*; runtime-proven (`test_e2e_for_system_time_as_of_honored_by_label_scan`) |
 | Bi-temporal (#551) | `... AS OF VALID_TIME '...' AS OF SYSTEM_TIME '...' RETURN n` | *convert-only*; runtime-proven (`test_e2e_as_of_bitemporal_valid_and_system`, `test_e2e_as_of_asymmetric_bitemporal`) |
-| `BETWEEN ... AND` (valid-time range, #552) | `... BETWEEN '2024-01-01' AND '2024-12-31' RETURN n` | *convert-only*; half-open `[start, end)` (start-inclusive, end-exclusive). Runtime-proven in `tests.rs` (`test_e2e_between_*`, incl. boundary inclusivity) |
+| `BETWEEN ... AND` (valid-time range, #552) | `... BETWEEN '2024-01-01' AND '2024-12-31' RETURN n` | *convert-only*; half-open `[start, end)` (start-inclusive, end-exclusive). Runtime-proven in `tests.rs` (`test_e2e_between_*`, incl. boundary inclusivity). A relationship pattern follows the edges of the range: all its nodes and edges must be valid together at one instant of it (`test_e2e_between_traverses_the_edges_of_the_range`, #4149) |
 | Vector similarity in `ORDER BY` (#553) | `RETURN d ORDER BY vector.similarity(d.embedding, $q) DESC LIMIT 10` | *convert-only* in the suite (needs a seeded vector index); runtime-proven in `tests.rs` (`test_e2e_vector_rank_*`) |
 | Vector distance functions (#553) | `vector.cosine` / `vector.euclidean` / `vector.dot_product` | the function name selects the metric (cosine / euclidean / dot-product) for the rank, overriding the index default; runtime-proven per-metric (`test_e2e_{cosine,dot_product,euclidean}_picks_*_winner`) |
 | Vector `ORDER BY` direction (#553) | `... vector.cosine(...) DESC` / `... vector.euclidean(...) ASC` | the rank yields **nearest-first**; the direction must match the metric's natural sense — `DESC` for similarity metrics (cosine/similarity/dot_product), `ASC` for the distance-flavored `vector.euclidean`. A farthest-first direction (cosine `ASC`, euclidean `DESC`) is **rejected** with `UnsupportedFeature` (never silently answered nearest-first) |
 | Vector literal embedding (#554) | `ORDER BY vector.similarity(d.embedding, [0.1, 0.2, 0.3]) DESC` | inline numeric list literal (Int/Float coerced to `f32`); usable anywhere an `Embedding` param is; non-numeric/nested/boolean/empty rejected with a clear `SemanticError`; a `List` **param** (non-`Embedding`) is a clear `ParameterError`; dimension mismatch surfaces a clear runtime error |
 | Vector similarity threshold (#553) | `MATCH (d:Document) WHERE vector.similarity(d.embedding, $q) > 0.8 RETURN d` | `>`,`>=`,`<`,`<=` against a numeric literal (`=`/`<>` rejected); alone or as one `AND` conjunct (residual predicate survives as a `Filter`); runtime-proven (`test_e2e_threshold_operator_coverage`). **Compares against the metric's *similarity* score, not the raw distance**: for `vector.euclidean` the similarity is `1/(1+distance)`, so `vector.euclidean(...) > 0.8` means *distance < 0.25* — prefer cosine/dot_product/`similarity` for intuitive thresholds. A bare threshold with no `ORDER BY` returns survivors **nearest-first** (and `LIMIT n` becomes top-n nearest), since the threshold is computed by the rank; openCypher leaves order unspecified without `ORDER BY`, so this is superset-correct (`test_e2e_bare_threshold_orders_by_similarity`) |
-| Vector score projection (#555) | `RETURN d, vector.cosine(d.embedding, $q) AS score ORDER BY score DESC` | the aliased similarity is materialized as a returned column and is sortable via the alias; runtime-proven (`test_e2e_score_alias_materialized_column`) |
+| Vector score projection (#555) | `RETURN d, vector.cosine(d.embedding, $q) AS score ORDER BY score DESC` | the aliased similarity is materialized as a returned column and is sortable via the alias; `d`, `d.prop` and provenance accessors can stand beside it, and any other item is refused; without an `ORDER BY` on the score every matched node keeps its row, and a node with no vector has a null score (#4187), while the rank leaves that node out; one vector function per `RETURN`, with or without an alias; runtime-proven (`test_e2e_score_alias_materialized_column`, `a_cypher_score_alias_answers_with_one_key_per_item`) |
 | Parameters | `MATCH (n:Person {name:$name}) RETURN n` | `$param` bindings |
 
 ### Write clauses (Issue #560, `execute_cypher`-only)
@@ -208,6 +211,11 @@ can be produced. The suite pins the exact variant and a message substring.
 
 ## 3. Known limitations (executes, with documented caveats)
 
+- **A single hop is relationship-distinct**, as in openCypher (#4100): one row
+  per matching relationship, so parallel relationships and self-loops all count.
+  The single hops of one pattern never use the same relationship twice, so
+  `(a)-[:R]->(b)<-[:R]-(c)` does not bind `c` to `a` through the edge that
+  reached `b`. Only variable-length patterns have the caveat below.
 - **Variable-length matching is node-distinct / shortest-path**, a deliberate v1
   simplification of openCypher **trail** (path-enumeration) semantics: each
   distinct target is bound once at its *shortest* hop-distance. A node whose
@@ -220,6 +228,9 @@ can be produced. The suite pins the exact variant and a message substring.
   (`DEFAULT_MAX_TRAVERSAL_DEPTH`).
 - **`RETURN DISTINCT <scalar projection>`** deduplicates by entity id, not the
   projected value (property projection is not yet lowered into the row model).
+  Multi-variable `MATCH` and `UNWIND` compare the projected values. They use
+  the grouping rules: `2` and `2.0` are one value, and so are `0` and `-0.0`
+  (#4076).
 - **Multi-variable `MATCH`** (`MATCH (a),(b) RETURN a, b`, #549) uses its own
   evaluator (`src/cypher/multi_pattern.rs`). It rejects `OPTIONAL MATCH`,
   `WITH`, `AS OF`, aggregates, and variable-length relationships. The number

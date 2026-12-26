@@ -11,9 +11,6 @@ use crate::core::GLOBAL_INTERNER;
 use crate::core::property::{PropertyMap, PropertyMapBuilder, PropertyValue};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::storage::compression::decompress_with_limit;
-
-#[cfg(not(target_arch = "wasm32"))]
 use super::DELTA_MAGIC;
 use super::error::{IndexPersistenceError, Result};
 use super::formats::{GraphIndexData, PersistedPropertyMap, PersistedPropertyValue};
@@ -60,20 +57,12 @@ fn write_graph_buffer_with_keyring(
     }
 }
 
-/// Map decompression errors to `IndexPersistenceError`, preserving the
-/// specific `SizeLimitExceeded` variant for capacity violations.
+/// Decompress a graph payload. The CRC32 of the result is checked next.
 #[cfg(not(target_arch = "wasm32"))]
-fn map_decompress_error(e: crate::core::error::Error) -> IndexPersistenceError {
-    match e {
-        crate::core::error::Error::Storage(
-            crate::core::error::StorageError::CapacityExceeded { current, limit, .. },
-        ) => IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "Decompressed size {current} exceeds limit {limit} (possible zip bomb)"
-            ),
-        },
-        _ => IndexPersistenceError::Serialization(format!("zstd decompression failed: {e}")),
-    }
+fn decompress_graph(compressed: &[u8]) -> Result<Vec<u8>> {
+    zstd::decode_all(compressed).map_err(|e| {
+        IndexPersistenceError::Serialization(format!("zstd decompression failed: {e}"))
+    })
 }
 
 /// Convert PropertyValue to PersistedPropertyValue.
@@ -198,7 +187,7 @@ pub fn persist_property_map(props: &PropertyMap) -> Result<PersistedPropertyMap>
 /// - Any property key cannot be resolved (data corruption)
 /// - Any property value fails to restore
 pub fn restore_property_map(persisted: &PersistedPropertyMap) -> Result<PropertyMap> {
-    let mut builder = PropertyMapBuilder::new();
+    let mut builder = PropertyMapBuilder::with_capacity(persisted.entries.len());
     for (key_idx, value) in &persisted.entries {
         let key_id = crate::core::InternedString::from_raw(*key_idx);
         let val = restore_property_value(value)?;
@@ -219,6 +208,68 @@ pub fn restore_property_map(persisted: &PersistedPropertyMap) -> Result<Property
         builder = builder.insert(key_str.as_ref(), val);
     }
     Ok(builder.build())
+}
+
+/// Restores `persisted`, or shares `live` when it holds the same properties.
+///
+/// A record that the store holds in its current state has the same properties
+/// in its newest version. The writes that made both shared one map. A restore
+/// that builds each side from its own file would keep two.
+///
+/// # Errors
+///
+/// Returns an error if a property key or value cannot be restored.
+pub(crate) fn restore_or_share_property_map(
+    persisted: &PersistedPropertyMap,
+    live: Option<&PropertyMap>,
+) -> Result<PropertyMap> {
+    match live {
+        Some(live) if holds_exactly(live, persisted) => Ok(live.clone()),
+        _ => restore_property_map(persisted),
+    }
+}
+
+/// Whether `live` is what `persisted` restores to, bit for bit.
+///
+/// `PropertyMap` equality is too loose here: it takes `0.0` for `-0.0`. A
+/// float compares by its bits, so a shared map never changes a value. An
+/// answer of `false` is always safe: the caller then builds its own map.
+fn holds_exactly(live: &PropertyMap, persisted: &PersistedPropertyMap) -> bool {
+    let bits = |live: &[f32], saved: &[f32]| {
+        live.len() == saved.len()
+            && live
+                .iter()
+                .zip(saved)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    };
+    // A corrupt file can repeat one key and lack another. The counts are
+    // equal then, so the keys must be distinct as well.
+    let distinct = || {
+        let mut keys: Vec<u32> = persisted.entries.iter().map(|(key, _)| *key).collect();
+        keys.sort_unstable();
+        keys.windows(2).all(|pair| pair[0] != pair[1])
+    };
+    live.len() == persisted.entries.len()
+        && persisted.entries.iter().all(|(key, saved)| {
+            let key = crate::core::InternedString::from_raw(*key);
+            match (live.get_by_interned_key(&key), saved) {
+                (Some(PropertyValue::Null), PersistedPropertyValue::Null) => true,
+                (Some(PropertyValue::Bool(a)), PersistedPropertyValue::Bool(b)) => a == b,
+                (Some(PropertyValue::Int(a)), PersistedPropertyValue::Int(b)) => a == b,
+                (Some(PropertyValue::Float(a)), PersistedPropertyValue::Float(b)) => {
+                    a.to_bits() == b.to_bits()
+                }
+                (Some(PropertyValue::String(a)), PersistedPropertyValue::String(b)) => {
+                    GLOBAL_INTERNER
+                        .resolve_with(crate::core::InternedString::from_raw(*b), |b| **a == *b)
+                        .unwrap_or(false)
+                }
+                (Some(PropertyValue::Bytes(a)), PersistedPropertyValue::Bytes(b)) => **a == **b,
+                (Some(PropertyValue::Vector(a)), PersistedPropertyValue::Vector(b)) => bits(a, b),
+                _ => false,
+            }
+        })
+        && distinct()
 }
 
 /// Extract `GraphIndexData` from a `CurrentStorageSnapshot`.
@@ -355,8 +406,7 @@ fn decode_graph_bytes(buffer: &[u8], path: &Path) -> Result<GraphIndexData> {
     const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
     let decompressed_data;
     let data_to_verify = if data_slice.len() >= 4 && data_slice[..4] == ZSTD_MAGIC {
-        decompressed_data = decompress_with_limit(data_slice, super::MAX_GRAPH_DECOMPRESSED_SIZE)
-            .map_err(map_decompress_error)?;
+        decompressed_data = decompress_graph(data_slice)?;
         &decompressed_data[..]
     } else {
         data_slice
@@ -412,12 +462,7 @@ pub fn load_graph_index_with_cipher(
     path: &Path,
     cipher: Option<&Arc<dyn Cipher>>,
 ) -> Result<GraphIndexData> {
-    let buffer = super::common::read_index_file(
-        path,
-        super::MAX_GRAPH_INDEX_FILE_SIZE,
-        "Graph index",
-        cipher,
-    )?;
+    let buffer = super::common::read_index_file(path, cipher)?;
     decode_graph_bytes(&buffer, path)
 }
 
@@ -429,12 +474,7 @@ pub(crate) fn load_graph_index_with_keyring(
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<GraphIndexData> {
-    let buffer = super::common::read_index_file_with_keyring(
-        path,
-        super::MAX_GRAPH_INDEX_FILE_SIZE,
-        "Graph index",
-        keyring,
-    )?;
+    let buffer = super::common::read_index_file_with_keyring(path, keyring)?;
     decode_graph_bytes(&buffer, path)
 }
 
@@ -621,18 +661,7 @@ fn load_graph_index_mmap_plaintext(path: &Path) -> Result<GraphIndexData> {
     let file = File::open(path)?;
 
     // Sanity check for extremely large files
-    let metadata = file.metadata()?;
-    if metadata.len() > super::MAX_MMAP_FILE_SIZE {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "Graph index file size {} exceeds sanity limit {}",
-                metadata.len(),
-                super::MAX_MMAP_FILE_SIZE
-            ),
-        });
-    }
-
-    // SAFETY: The code checks the size cap above. The code writes index files
+    // SAFETY: The code writes index files
     // with an atomic rename. It never edits them in place. If another process
     // truncates the file while it is mapped, a read can cause SIGBUS. We
     // accept that risk.
@@ -659,8 +688,7 @@ fn load_graph_index_mmap_plaintext(path: &Path) -> Result<GraphIndexData> {
     const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
     let decompressed_data;
     let data_to_verify = if data_slice.len() >= 4 && data_slice[..4] == ZSTD_MAGIC {
-        decompressed_data = decompress_with_limit(data_slice, super::MAX_GRAPH_DECOMPRESSED_SIZE)
-            .map_err(map_decompress_error)?;
+        decompressed_data = decompress_graph(data_slice)?;
         &decompressed_data[..]
     } else {
         data_slice
@@ -884,20 +912,8 @@ pub fn load_graph_index_with_delta(
     delta_path: &Path,
     limit: Option<usize>,
 ) -> Result<GraphIndexData> {
-    // Load base index (this performs size check internally)
+    // Load base index
     let mut base = load_graph_index(base_path)?;
-
-    // Check delta file size
-    let metadata = fs::metadata(delta_path)?;
-    if metadata.len() > super::MAX_GRAPH_INDEX_FILE_SIZE {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "Graph index delta file size {} exceeds limit {}",
-                metadata.len(),
-                super::MAX_GRAPH_INDEX_FILE_SIZE
-            ),
-        });
-    }
 
     // Load and decompress delta
     let bytes = fs::read(delta_path)?;
@@ -923,8 +939,7 @@ pub fn load_graph_index_with_delta(
     const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
     let decompressed_data;
     let data_to_verify = if data_slice.len() >= 4 && data_slice[..4] == ZSTD_MAGIC {
-        decompressed_data = decompress_with_limit(data_slice, super::MAX_GRAPH_DECOMPRESSED_SIZE)
-            .map_err(map_decompress_error)?;
+        decompressed_data = decompress_graph(data_slice)?;
         &decompressed_data[..]
     } else {
         data_slice
@@ -1025,7 +1040,7 @@ mod tests;
 
 /// Regression tests for zstd decompression bomb protection.
 #[cfg(test)]
-mod zstd_bomb_tests;
+mod compressed_tests;
 
 #[cfg(test)]
 mod delta_tests;

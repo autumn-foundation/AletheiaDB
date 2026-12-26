@@ -60,9 +60,9 @@ impl AletheiaDB {
     /// Create a builder to enable a current-state equality index on
     /// `(label, property)`.
     ///
-    /// Indexable value types are `String`, `Int`, and `Bool`; a lookup whose
-    /// value is any other variant (notably `Float`) transparently falls back to
-    /// the equality scan. See [`crate::index::property_index`] for details.
+    /// Indexable values are `String`, `Int`, `Bool`, and every `Float` except
+    /// NaN; a lookup for any other value transparently falls back to the
+    /// equality scan. See [`crate::index::property_index`] for details.
     ///
     /// # Example
     ///

@@ -52,6 +52,7 @@ fn test_query_ast_has_vector_ops() {
     ))]))
     .with_rank(RankClause {
         embedding: EmbeddingRef::Parameter("emb".to_string()),
+        metric: None,
         top_k: Some(10),
     });
     assert!(query.has_vector_ops());

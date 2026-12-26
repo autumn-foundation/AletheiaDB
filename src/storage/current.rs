@@ -8,6 +8,7 @@ use crate::core::error::{Result, StorageError};
 use crate::core::graph::{Edge, Node};
 use crate::core::id::{EdgeId, IdGenerator, NodeId, VersionId};
 use crate::core::interning::{GLOBAL_INTERNER, InternedString};
+use crate::core::property::numeric::query_eq;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::Timestamp;
 use crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig;
@@ -1610,6 +1611,21 @@ impl CurrentStorage {
         }
     }
 
+    /// [`node_has_label`](Self::node_has_label) without the replica apply gate,
+    /// for a predicate that runs inside a vector index search.
+    ///
+    /// Such a predicate runs under the read lock of the index. A replica apply
+    /// holds the gate while it writes to the index, so a gated read here could
+    /// deadlock with it.
+    #[inline]
+    pub(crate) fn node_has_label_ungated(
+        &self,
+        node_id: NodeId,
+        label_id: crate::core::interning::InternedString,
+    ) -> bool {
+        self.indexes.check_node_label(node_id, label_id)
+    }
+
     /// Fast-path existence check using the compact node header.
     ///
     /// Returns `true` iff a live node with `node_id` exists, reading only the
@@ -1721,8 +1737,8 @@ impl CurrentStorage {
         let stats = self.get_or_create_filter_stats(label);
         let multiplier = stats.get_adaptive_multiplier();
         let candidates = ((k as f64 * multiplier) as usize)
-            .max(k + MIN_ABSOLUTE_OVERFETCH)
-            .min(k + MAX_ABSOLUTE_OVERFETCH);
+            .max(k.saturating_add(MIN_ABSOLUTE_OVERFETCH))
+            .min(k.saturating_add(MAX_ABSOLUTE_OVERFETCH));
 
         (candidates, stats)
     }
@@ -1778,6 +1794,28 @@ impl CurrentStorage {
     ) -> Result<Vec<(NodeId, f32)>> {
         let (prop_name, index, _) = self.get_vector_index_internal(None)?;
         let query_vector = self.get_node_vector(query_node_id, &prop_name)?;
+        self.run_vector_search(&index, &query_vector, k, Some(label), Some(query_node_id))
+    }
+
+    /// Find k most similar nodes with a label in a specific property's index.
+    ///
+    /// This is the property-specific version of `find_similar_with_label()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - No vector index is enabled for the specified property
+    /// - Query node is not found, or has no vector under that property
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn find_similar_in_with_label(
+        &self,
+        property_name: &str,
+        query_node_id: NodeId,
+        label: &str,
+        k: usize,
+    ) -> Result<Vec<(NodeId, f32)>> {
+        let (_, index, _) = self.get_vector_index_internal(Some(property_name))?;
+        let query_vector = self.get_node_vector(query_node_id, property_name)?;
         self.run_vector_search(&index, &query_vector, k, Some(label), Some(query_node_id))
     }
 
@@ -1952,8 +1990,25 @@ impl CurrentStorage {
     where
         F: Fn(&NodeId) -> bool + Send + Sync,
     {
-        let (prop_name, index, _) = self.get_vector_index_internal(None)?;
-        let query_vector = self.get_node_vector(query_node_id, &prop_name)?;
+        let (prop_name, _, _) = self.get_vector_index_internal(None)?;
+        self.find_similar_by_node_in_with_predicate(&prop_name, query_node_id, k, predicate)
+    }
+
+    /// [`find_similar_by_node_with_predicate`](Self::find_similar_by_node_with_predicate)
+    /// on a specific property's vector index.
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn find_similar_by_node_in_with_predicate<F>(
+        &self,
+        property_name: &str,
+        query_node_id: NodeId,
+        k: usize,
+        predicate: F,
+    ) -> Result<Vec<(NodeId, f32)>>
+    where
+        F: Fn(&NodeId) -> bool + Send + Sync,
+    {
+        let (_, index, _) = self.get_vector_index_internal(Some(property_name))?;
+        let query_vector = self.get_node_vector(query_node_id, property_name)?;
         index.search_with_filter(&query_vector, k, move |id| {
             *id != query_node_id && predicate(id)
         })
@@ -2141,6 +2196,13 @@ impl CurrentStorage {
     /// failed enable). Returns `true` if an index was removed.
     pub(crate) fn remove_vector_index(&self, property_name: &str) -> bool {
         self.vector_indexes.remove(property_name).is_some()
+    }
+
+    /// Get the config of the vector index of a property.
+    pub(crate) fn vector_index_config(&self, property_name: &str) -> Option<HnswConfig> {
+        self.vector_indexes
+            .get(property_name)
+            .map(|entry| entry.value().config.clone())
     }
 
     /// Get the live HNSW of the vector index of a property.
@@ -2507,6 +2569,19 @@ impl CurrentStorage {
         Ok(())
     }
 
+    /// Make the vector snapshots that the anchors of the commit at
+    /// `commit_time` asked for (Issue #4227).
+    ///
+    /// Call it for every commit, also one with no vector, when all its writes
+    /// are applied. Hold the `historical` write guard, so that no vector of a
+    /// later commit gets into the snapshot.
+    pub(crate) fn create_requested_vector_snapshots(&self, commit_time: Timestamp) -> Result<()> {
+        for (_, index) in self.collect_temporal_vector_indexes() {
+            index.create_requested_snapshot(commit_time)?;
+        }
+        Ok(())
+    }
+
     /// Collect `(property_name, index)` pairs for all enabled temporal vector indexes.
     ///
     /// Snapshots the DashMap into a `Vec` so callers never invoke index operations
@@ -2864,14 +2939,18 @@ impl CurrentStorage {
     /// equals the given value. Returns an empty `Vec` if no matches are found,
     /// or if the label or property key has never been interned.
     ///
+    /// Equality is [`PropertyValue`]'s `==`, which is type-strict: `Int(30)`
+    /// does not match a stored `Float(30.0)`. `WHERE` in the query languages
+    /// compares numbers by value and does match it.
+    ///
     /// This is more efficient than `get_nodes_by_label` followed by manual filtering
     /// because it avoids cloning non-matching nodes.
     ///
     /// # Performance
     ///
     /// - **Indexed**: O(M), M = matches.
-    /// - **Fallback** (no property index, or a Float value): O(L), L = nodes
-    ///   with the label.
+    /// - **Fallback** (no property index, or a value the index cannot hold):
+    ///   O(L), L = nodes with the label.
     /// - **Space**: O(M)
     pub fn find_nodes_by_property(
         &self,
@@ -2888,9 +2967,9 @@ impl CurrentStorage {
             None => return Vec::new(),
         };
         // Fast path: an equality index covering this (label, property) with an
-        // indexable value type (String/Int/Bool) — an O(matches) probe instead
-        // of the O(nodes-per-label) scan. Non-indexable value types (notably
-        // Float) and uncovered pairs fall through to the scan, returning
+        // indexable value (String/Int/Float/Bool) — an O(matches) probe instead
+        // of the O(nodes-per-label) scan. Non-indexable values (such as NaN or
+        // an array) and uncovered pairs fall through to the scan, returning
         // byte-identical results. See `crate::index::property_index`.
         let covered_value = crate::index::property_index::value_key(property_value)
             .filter(|_| self.indexes.has_property_index(label_id, key_id));
@@ -2903,11 +2982,59 @@ impl CurrentStorage {
             .node_ids_by_label_property_scan(label_id, key_id, property_value)
     }
 
-    /// How many nodes [`find_nodes_by_property`](Self::find_nodes_by_property)
-    /// would return for `label.property_key = property_value` when an
-    /// equality index answers it, or `None` when it would scan the label (no
-    /// index on the pair, or a value type the index does not hold, such as
-    /// `Float`).
+    /// Ids of the nodes with `label` for which the query predicate
+    /// `property_key = property_value` is true.
+    ///
+    /// Same as [`find_nodes_by_property`](Self::find_nodes_by_property), but
+    /// with the query languages' equality ([`query_eq`]): `30` also matches a
+    /// stored `30.0`, and the reverse (Issue #4068). An enabled index answers
+    /// it with one probe for each numeric type.
+    pub(crate) fn find_nodes_by_query_eq(
+        &self,
+        label: &str,
+        property_key: &str,
+        property_value: &PropertyValue,
+    ) -> Vec<NodeId> {
+        let (Some(label_id), Some(key_id)) = (
+            GLOBAL_INTERNER.get_id(label),
+            GLOBAL_INTERNER.get_id(property_key),
+        ) else {
+            return Vec::new();
+        };
+        let covered_value = crate::index::property_index::value_key(property_value)
+            .filter(|_| self.indexes.has_property_index(label_id, key_id));
+        let Some(vk) = covered_value else {
+            return self
+                .indexes
+                .node_ids_by_label_property_where(label_id, key_id, |v| {
+                    query_eq(v, property_value)
+                });
+        };
+        let mut ids = self
+            .indexes
+            .find_nodes_by_property_indexed(label_id, key_id, &vk);
+        if let Some(twin) = vk.numeric_twin() {
+            let twins = self
+                .indexes
+                .find_nodes_by_property_indexed(label_id, key_id, &twin);
+            if ids.is_empty() {
+                ids = twins;
+            } else if !twins.is_empty() {
+                ids.extend(twins);
+                // A write between the two probes can move a node from the
+                // first bucket to the second.
+                ids.sort_unstable();
+                ids.dedup();
+            }
+        }
+        ids
+    }
+
+    /// How many nodes the query predicate `label.property_key =
+    /// property_value` matches when an equality index answers it, or `None`
+    /// when it would scan the label (no index on the pair, or a value the
+    /// index does not hold, such as an array). Numbers count by value: `30`
+    /// also counts a stored `30.0`.
     ///
     /// A label or key that was never interned matches no node, so the answer
     /// is `Some(0)`: the lookup returns empty without a scan. The query
@@ -2930,10 +3057,8 @@ impl CurrentStorage {
             return None;
         }
         let vk = crate::index::property_index::value_key(property_value)?;
-        Some(
-            self.indexes
-                .property_index_bucket_len(label_id, key_id, &vk),
-        )
+        let count = |vk: &_| self.indexes.property_index_bucket_len(label_id, key_id, vk);
+        Some(count(&vk) + vk.numeric_twin().map_or(0, |twin| count(&twin)))
     }
 
     // ========================================================================

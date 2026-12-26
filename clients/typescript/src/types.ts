@@ -614,15 +614,15 @@ export interface ListVectorIndexesResponse {
 export interface HybridQueryRequest extends IncludeVectorsOption, BudgetOptions {
   /** Starting node id (for graph-first queries). */
   startNodeId?: number;
-  /** Edge label for traversal. */
+  /** Edge label for traversal. Needs `startNodeId`. */
   traverseEdge?: string;
-  /** Traversal depth (default 1). */
+  /** Traversal depth (default 1). Needs `traverseEdge`. */
   traverseDepth?: number;
-  /** Property name for vector similarity. */
+  /** Property name for vector similarity (default `embedding`). Needs `queryEmbedding`. */
   vectorProperty?: string;
   /** Query embedding for vector similarity. */
   queryEmbedding?: number[];
-  /** Number of similar results for the vector stage. */
+  /** Number of most similar results to keep (default 10). Needs `queryEmbedding`. */
   topK?: number;
   /** Valid-time coordinate for temporal filtering. */
   validTime?: TimeInput;

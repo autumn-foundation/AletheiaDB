@@ -26,6 +26,7 @@
 //!   backpressure (#3561 §8 AC1/AC5). They are the building blocks
 //!   [`apply_security`] mounts.
 
+pub mod as_of_gate;
 pub mod auth;
 pub mod concurrency;
 pub mod cursor;

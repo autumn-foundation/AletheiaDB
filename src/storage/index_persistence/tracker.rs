@@ -74,6 +74,9 @@ pub(crate) struct PersistenceTracker {
 
     /// Whether the worker leaves the index files alone when it shuts down
     skip_final_persist: AtomicBool,
+    /// Whether the persisted LSNs are positions in a primary's history.
+    #[cfg(not(target_arch = "wasm32"))]
+    follows_primary: AtomicBool,
 }
 
 impl PersistenceTracker {
@@ -108,6 +111,8 @@ impl PersistenceTracker {
             last_persisted_string_count: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
             skip_final_persist: AtomicBool::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            follows_primary: AtomicBool::new(false),
         }
     }
 
@@ -117,6 +122,40 @@ impl PersistenceTracker {
         self.last_graph_lsn.store(lsn, Ordering::Relaxed);
         self.last_temporal_lsn.store(lsn, Ordering::Relaxed);
         self.last_string_lsn.store(lsn, Ordering::Relaxed);
+    }
+
+    /// Count persisted LSNs in a primary's history, from `resume_lsn` on
+    /// (Issue #4160).
+    ///
+    /// The replica applier alone knows how far that history is applied, so
+    /// only it moves the LSNs forward, until
+    /// [`Self::stop_following_primary`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn follow_primary(&self, resume_lsn: u64) {
+        self.follows_primary.store(true, Ordering::SeqCst);
+        self.set_start_lsn(resume_lsn);
+    }
+
+    /// Count persisted LSNs in the local WAL again. Promotion calls this.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn stop_following_primary(&self) {
+        self.follows_primary.store(false, Ordering::SeqCst);
+    }
+
+    /// The LSN to record for a persist that covers the local WAL up to
+    /// `local_lsn`.
+    ///
+    /// On a replica the local WAL position says nothing about the replicated
+    /// history. A bootstrap can put it ahead of the applied LSN, and a restart
+    /// would then skip the primary's writes between the two. So the recorded
+    /// LSN stays where the applier put it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn lsn_to_record(&self, local_lsn: u64) -> u64 {
+        if self.follows_primary.load(Ordering::SeqCst) {
+            self.get_safe_manifest_lsn()
+        } else {
+            local_lsn
+        }
     }
 
     /// Update the last persisted LSN for vector indexes.

@@ -5,6 +5,7 @@
 //! stays in parity with the (now deprecated) legacy methods.
 
 use aletheiadb::core::id::NodeId;
+use aletheiadb::core::namespace::NamespaceScope;
 use aletheiadb::core::property::PropertyMapBuilder;
 use aletheiadb::index::vector::temporal::TemporalVectorConfig;
 use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
@@ -181,4 +182,201 @@ fn unsupported_embedding_label_plus_time_errors() {
         result.is_err(),
         "embedding + label + at_time should be rejected"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Property selection with several vector indexes (Issue #4117)
+// ---------------------------------------------------------------------------
+
+/// A database where every node ranks differently by `body_emb` (2 dimensions)
+/// and `title_emb` (3 dimensions). Returns `(db, query, title, body)`: `title`
+/// is nearest to `query` by title, and `body` is nearest by body.
+fn two_index_db() -> (AletheiaDB, NodeId, NodeId, NodeId) {
+    let db = AletheiaDB::new().unwrap();
+    for (property, dimensions) in [("body_emb", 2), ("title_emb", 3)] {
+        db.enable_vector_index(
+            property,
+            HnswConfig::new(dimensions, DistanceMetric::Cosine).with_capacity(100),
+        )
+        .unwrap();
+    }
+    let doc = |title: &[f32], body: &[f32]| {
+        db.create_node(
+            "Document",
+            PropertyMapBuilder::new()
+                .insert_vector("title_emb", title)
+                .insert_vector("body_emb", body)
+                .build(),
+        )
+        .unwrap()
+    };
+    let query = doc(&[1.0, 0.0, 0.0], &[1.0, 0.0]);
+    let title = doc(&[0.9, 0.1, 0.0], &[0.0, 1.0]);
+    let body = doc(&[0.0, 1.0, 0.0], &[0.9, 0.1]);
+    (db, query, title, body)
+}
+
+fn ids(results: &[(NodeId, f32)]) -> Vec<NodeId> {
+    results.iter().map(|(id, _)| *id).collect()
+}
+
+#[test]
+fn property_selects_the_index_for_every_source_and_label() {
+    let (db, query, title, body) = two_index_db();
+    for (property, embedding, nearest) in [
+        ("title_emb", vec![1.0f32, 0.0, 0.0], title),
+        ("body_emb", vec![1.0f32, 0.0], body),
+    ] {
+        let from_node = SimilarityQuery::from_node(query).property(property).k(1);
+        let from_embedding = SimilarityQuery::from_embedding(embedding)
+            .property(property)
+            .k(2);
+        for (search, expected) in [
+            (from_node.clone(), vec![nearest]),
+            (from_node.with_label("Document"), vec![nearest]),
+            (from_embedding.clone(), vec![query, nearest]),
+            (from_embedding.with_label("Document"), vec![query, nearest]),
+        ] {
+            let results = db.similarity_search(search.clone()).unwrap();
+            assert_eq!(ids(&results), expected, "{search:?}");
+        }
+        let other_label = SimilarityQuery::from_node(query)
+            .property(property)
+            .with_label("Person");
+        assert!(db.similarity_search(other_label).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn scoped_searches_select_the_index_by_property() {
+    let (db, query, title, body) = two_index_db();
+    let scope = NamespaceScope::default();
+    for (property, embedding, nearest) in [
+        ("title_emb", vec![1.0f32, 0.0, 0.0], title),
+        ("body_emb", vec![1.0f32, 0.0], body),
+    ] {
+        let by_node = db
+            .find_similar_in_scoped(property, query, 1, &scope)
+            .unwrap();
+        assert_eq!(ids(&by_node), [nearest], "{property}");
+        let by_embedding = db
+            .find_similar_by_embedding_in_scoped(property, &embedding, 2, &scope)
+            .unwrap();
+        assert_eq!(ids(&by_embedding), [query, nearest], "{property}");
+    }
+}
+
+#[test]
+fn a_property_without_an_index_is_an_error() {
+    let (db, query, ..) = two_index_db();
+    for search in [
+        SimilarityQuery::from_node(query),
+        SimilarityQuery::from_embedding(vec![1.0f32, 0.0]),
+    ] {
+        let error = db
+            .similarity_search(search.property("summary_emb"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("summary_emb"), "{error}");
+    }
+}
+
+#[test]
+fn property_selects_the_temporal_index() {
+    let db = AletheiaDB::new().unwrap();
+    for property in ["body_emb", "title_emb"] {
+        db.enable_temporal_vector_index(
+            property,
+            TemporalVectorConfig::default_with_hnsw(HnswConfig::new(2, DistanceMetric::Cosine)),
+        )
+        .unwrap();
+    }
+    let doc = |title: &[f32], body: &[f32]| {
+        db.create_node(
+            "Document",
+            PropertyMapBuilder::new()
+                .insert_vector("title_emb", title)
+                .insert_vector("body_emb", body)
+                .build(),
+        )
+        .unwrap()
+    };
+    let title = doc(&[1.0, 0.0], &[0.0, 1.0]);
+    let body = doc(&[0.0, 1.0], &[1.0, 0.0]);
+    let now = aletheiadb::core::temporal::time::now();
+    for (property, nearest) in [("title_emb", title), ("body_emb", body)] {
+        let results = db
+            .similarity_search(
+                SimilarityQuery::from_embedding(vec![1.0f32, 0.0])
+                    .property(property)
+                    .k(1)
+                    .at_time(now),
+            )
+            .unwrap();
+        assert_eq!(ids(&results), [nearest], "{property}");
+    }
+}
+
+/// A query that names no property reads `embedding`, and `similar_to` accepts
+/// any indexed property, whatever other index sorts first.
+#[test]
+fn query_operators_do_not_fall_back_to_the_first_index() {
+    let db = AletheiaDB::new().unwrap();
+    for property in ["body_emb", "embedding", "title_emb"] {
+        db.enable_vector_index(property, HnswConfig::new(2, DistanceMetric::Cosine))
+            .unwrap();
+    }
+    let doc = |embedding: &[f32], body: &[f32], title: &[f32]| {
+        db.create_node(
+            "Document",
+            PropertyMapBuilder::new()
+                .insert_vector("embedding", embedding)
+                .insert_vector("body_emb", body)
+                .insert_vector("title_emb", title)
+                .build(),
+        )
+        .unwrap()
+    };
+    let source = doc(&[1.0, 0.0], &[1.0, 0.0], &[1.0, 0.0]);
+    let by_default = doc(&[0.9, 0.1], &[0.0, 1.0], &[0.0, 1.0]);
+    let _by_body = doc(&[0.0, 1.0], &[0.9, 0.1], &[0.0, 1.0]);
+    let by_title = doc(&[0.0, 1.0], &[0.0, 1.0], &[0.9, 0.1]);
+
+    let run = |query: aletheiadb::query::Query| -> Vec<NodeId> {
+        db.execute_query(query)
+            .unwrap()
+            .map(|row| row.unwrap().entity.node_id().unwrap())
+            .collect()
+    };
+    let probe = [1.0f32, 0.0];
+    assert_eq!(
+        run(db.query().find_similar(&probe, 2).build()),
+        [source, by_default],
+        "find_similar"
+    );
+    assert_eq!(
+        run(db
+            .query()
+            .scan_label("Document")
+            .rank_by_similarity(&probe, 2)
+            .build()),
+        [source, by_default],
+        "rank_by_similarity"
+    );
+    assert_eq!(
+        run(db.query().start(source).similar_to(source, 1).build()),
+        [by_default],
+        "similar_to"
+    );
+    for label in [None, Some("Document")] {
+        let mut builder = db
+            .query()
+            .start(source)
+            .similar_to_builder(source, 1)
+            .property("title_emb");
+        if let Some(label) = label {
+            builder = builder.label_filter(label);
+        }
+        assert_eq!(run(builder.finish().build()), [by_title], "{label:?}");
+    }
 }

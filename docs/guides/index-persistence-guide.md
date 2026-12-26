@@ -174,6 +174,7 @@ When you specify a base path like `"data/my-database"`, AletheiaDB creates:
 data/my-database/
 ├── indexes/
 │   ├── manifest.idx          # Index registry + LSN
+│   ├── replicated_constraints.idx  # Unique constraints (replicas only)
 │   ├── strings/
 │   │   └── interner.idx      # String deduplication
 │   ├── graph/

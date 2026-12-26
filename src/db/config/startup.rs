@@ -11,8 +11,10 @@ use super::{
 use crate::api::transaction::TxVisibilityManager;
 use crate::config::{AletheiaDBConfig, ReplicationConfig};
 use crate::core::commit_clock::CommitClock;
-use crate::core::error::Result;
+use crate::core::constraint::ConstraintRegistry;
+use crate::core::error::{Result, StorageError};
 use crate::core::id::{IdGenerator, TxIdGenerator};
+use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::temporal::time;
 use crate::db::AletheiaDB;
 use crate::encryption::EncryptionManager;
@@ -32,7 +34,7 @@ use crate::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::tiered_storage::{TieredStorage, TieredStorageConfig};
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
-use crate::storage::wal::{LSN, WalEntry};
+use crate::storage::wal::{LSN, WalEntry, WalOperation};
 use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -275,17 +277,114 @@ impl AtRestKeys {
     }
 }
 
+/// The WAL entries that startup needs, sorted by LSN.
+pub(super) struct StartupEntries {
+    /// Every entry at or after `complete_from`, and every constraint
+    /// declaration before it.
+    entries: Vec<WalEntry>,
+    /// The first LSN with no entry left out.
+    complete_from: LSN,
+}
+
+/// Whether the entry declares or drops a unique constraint. The snapshot does
+/// not hold these, so startup folds them from the whole log (Issue #3429).
+fn is_constraint_declaration(entry: &WalEntry) -> bool {
+    matches!(
+        entry.operation,
+        WalOperation::DeclareUniqueConstraint { .. } | WalOperation::DropUniqueConstraint { .. }
+    )
+}
+
+/// The unique constraints that this node had as a replica, and the DDL that it
+/// ran after that as a writable database (Issue #4160).
+struct ReplicatedSet {
+    pairs: Vec<(InternedString, InternedString)>,
+    /// Local constraint records that are later than the recorded set.
+    later_ddl: Vec<WalEntry>,
+}
+
+impl ReplicatedSet {
+    /// Reads the recorded set. `None` if this directory was never a replica,
+    /// or was promoted since. `entries` must hold every constraint declaration
+    /// of the local WAL.
+    fn load(manager: &IndexPersistenceManager, entries: &[WalEntry]) -> Result<Option<Self>> {
+        let Some(set) = manager.load_replicated_constraints().map_err(|e| {
+            StorageError::PersistenceError(format!(
+                "cannot read the unique constraints that this replica received, in {}: {e}. \
+                 Bootstrap the replica again. To open it without those constraints, delete the \
+                 file; the node then accepts duplicates if you promote it.",
+                manager.replicated_constraints_path().display()
+            ))
+        })?
+        else {
+            return Ok(None);
+        };
+        let pairs = set
+            .declared
+            .iter()
+            .map(|d| {
+                Ok((
+                    GLOBAL_INTERNER.intern(&d.label)?,
+                    GLOBAL_INTERNER.intern(&d.property)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let later_ddl = entries
+            .iter()
+            .filter(|e| e.lsn.0 >= set.local_lsn && is_constraint_declaration(e))
+            .cloned()
+            .collect();
+        Ok(Some(Self { pairs, later_ddl }))
+    }
+
+    fn apply(&self, registry: &ConstraintRegistry) {
+        registry.restore_replicated_set(&self.pairs);
+        crate::storage::recovery::apply_constraint_declarations(&self.later_ddl, registry);
+    }
+}
+
+/// The LSN below which the index snapshot replaces the WAL entries.
+///
+/// `LSN::initial()` means that startup keeps the whole log. That is so with no
+/// snapshot to load, and with encryption: a pending key change can remove WAL
+/// segments before the snapshot loads, so the log cannot be read a second time.
+fn snapshot_floor(
+    config: &AletheiaDBConfig,
+    resume: &ResumeCiphers,
+    persistence: &PersistenceParts,
+) -> LSN {
+    #[cfg(not(target_arch = "wasm32"))]
+    let resuming = resume.enable.is_some() || resume.disable.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let resuming = {
+        let _ = resume;
+        false
+    };
+    if config.encryption.enabled || resuming || !config.persistence.load_on_startup {
+        return LSN::initial();
+    }
+    persistence
+        .manager
+        .as_ref()
+        .and_then(|manager| manager.manifest_lsn_on_disk())
+        .map_or(LSN::initial(), LSN)
+}
+
 /// Opens the WAL, reads it once, and seeds the LSN allocator.
 ///
-/// Returns the WAL and all its entries, sorted by LSN. The startup passes use
-/// this one read (Issue #3429). Pending key generations go into the keyring
+/// Returns the WAL and the entries that startup needs. The startup passes use
+/// this one read (Issue #3429). An entry below the snapshot LSN is decoded,
+/// checked and released, not held while the snapshot loads: after a bulk load
+/// the log can be larger than the graph. Pending key generations go into the keyring
 /// before the read, so a half-rotated, half-enabled, or half-disabled WAL
 /// decrypts (Issues #3617 PR2, #3616 PR3/PR4).
 pub(super) fn open_wal(
     config: &AletheiaDBConfig,
+    resume: &ResumeCiphers,
     keys: &AtRestKeys,
+    persistence: &PersistenceParts,
     dir_lock: &Arc<DirLock>,
-) -> Result<(Arc<ConcurrentWalSystem>, Vec<WalEntry>)> {
+) -> Result<(Arc<ConcurrentWalSystem>, StartupEntries)> {
     let wal_system_config = wal_system_config_from(
         config.wal.clone(),
         keys.wal_cipher.clone(),
@@ -316,22 +415,33 @@ pub(super) fn open_wal(
         )?;
     }
 
-    let entries = wal.read_from(LSN::initial())?;
+    let complete_from = snapshot_floor(config, resume, persistence);
+    let mut max_read_lsn = None;
+    let entries = wal.read_kept(|entry| {
+        max_read_lsn = max_read_lsn.max(Some(entry.lsn));
+        entry.lsn >= complete_from || is_constraint_declaration(entry)
+    })?;
 
     // Issue #3420: seed the allocator past every durable LSN before any write.
-    // `read_from` does not see encrypted segments, so with a cipher use the
-    // cipher-aware directory scan (#3430). Without one, `read_from` is sorted
-    // by LSN, so the last entry has the max LSN.
+    // The read does not see encrypted segments, so with a cipher use the
+    // cipher-aware directory scan (#3430). Without one, use the max LSN of the
+    // read, which includes the entries that it released.
     let max_lsn = if keys.wal_cipher.is_some() {
         crate::storage::wal::segment_reader::max_lsn_in_dir(
             wal.wal_dir(),
             keys.wal_cipher.as_ref(),
         )?
     } else {
-        entries.last().map(|e| e.lsn)
+        max_read_lsn
     };
     seed_lsn_allocator_from_max(&wal, max_lsn);
-    Ok((wal, entries))
+    Ok((
+        wal,
+        StartupEntries {
+            entries,
+            complete_from,
+        },
+    ))
 }
 
 impl PersistenceParts {
@@ -575,7 +685,7 @@ impl AletheiaDB {
         &self,
         config: &AletheiaDBConfig,
         persistence: &PersistenceParts,
-        entries: Vec<WalEntry>,
+        entries: StartupEntries,
     ) -> Result<()> {
         if let Some(manager) = &persistence.manager
             && config.persistence.load_on_startup
@@ -584,7 +694,7 @@ impl AletheiaDB {
         } else if persistence.manager.is_none() {
             // WAL only: replay from LSN 0. The replay loop also restores the
             // constraint declarations.
-            self.replay_startup_entries(entries)
+            self.replay_startup_entries(entries.entries)
         } else {
             Ok(())
         }
@@ -596,8 +706,12 @@ impl AletheiaDB {
         &self,
         manager: &Arc<IndexPersistenceManager>,
         tracker: Option<&Arc<PersistenceTracker>>,
-        mut entries: Vec<WalEntry>,
+        entries: StartupEntries,
     ) -> Result<()> {
+        let StartupEntries {
+            mut entries,
+            complete_from,
+        } = entries;
         #[cfg(not(target_arch = "wasm32"))]
         let loaded_lsn = crate::storage::index_persistence::operations::load_indexes_startup(
             manager,
@@ -619,7 +733,7 @@ impl AletheiaDB {
         }
 
         // Constraint declarations can be below the snapshot LSN, so fold them
-        // from the full WAL first (Issue #3429). Refuse a pre-v13 declaration
+        // from the whole log first (Issue #3429). Refuse a pre-v13 declaration
         // before any interning (Issue #3746, Finding A).
         refuse_pre_v13_constraint_declarations(&entries)?;
         crate::storage::recovery::apply_constraint_declarations(
@@ -627,12 +741,21 @@ impl AletheiaDB {
             &self.constraint_registry,
         );
 
+        let replicated = ReplicatedSet::load(manager, &entries)?;
+
+        let start_lsn = self.replay_start_lsn(loaded_lsn);
+        if start_lsn < complete_from {
+            // The manifest was readable before the load, but the snapshot did
+            // not load. Read what the first read released.
+            drop(entries);
+            return self
+                .replay_with_constraints(self.wal.read_from(start_lsn)?, replicated.as_ref());
+        }
         // `entries` is sorted by LSN, so this keeps exactly the suffix that
         // `read_from(start_lsn)` gives. If that sort goes, this split breaks.
-        let start_lsn = self.replay_start_lsn(loaded_lsn);
         let split = entries.partition_point(|entry| entry.lsn < start_lsn);
         entries.drain(..split);
-        self.replay_startup_entries(entries)
+        self.replay_with_constraints(entries, replicated.as_ref())
     }
 
     /// Applies a loaded manifest LSN: the LSN floor, the replication resume
@@ -690,6 +813,16 @@ impl AletheiaDB {
     /// Replays `entries` into storage, rebuilds the unique-constraint
     /// reservations, and moves the id generators past the replayed ids.
     pub(super) fn replay_startup_entries(&self, entries: Vec<WalEntry>) -> Result<()> {
+        self.replay_with_constraints(entries, None)
+    }
+
+    /// [`Self::replay_startup_entries`], with the constraint set that this
+    /// node recorded as a replica, if it did.
+    fn replay_with_constraints(
+        &self,
+        entries: Vec<WalEntry>,
+        replicated: Option<&ReplicatedSet>,
+    ) -> Result<()> {
         // Issue #3746: refuse a pre-v13 (0.1.x) tail before it can corrupt
         // interned labels.
         refuse_pre_v13_wal_tail(&entries)?;
@@ -706,16 +839,12 @@ impl AletheiaDB {
             )?;
         drop(historical);
 
-        for (label, property) in self.constraint_registry.list() {
-            let interner = &crate::core::interning::GLOBAL_INTERNER;
-            if let (Some(label_id), Some(property_id)) =
-                (interner.get_id(&label), interner.get_id(&property))
-            {
-                let nodes = self.current.get_nodes_by_label(&label);
-                self.constraint_registry
-                    .rebuild_from_nodes(&nodes, label_id, property_id);
-            }
+        // After the replay: the tail can hold constraint records that are older
+        // than the recorded set.
+        if let Some(replicated) = replicated {
+            replicated.apply(&self.constraint_registry);
         }
+        self.rebuild_unique_reservations();
 
         if let Some(max_nid) = max_node_id {
             self.node_id_gen.ensure_at_least(max_nid + 1);
@@ -897,9 +1026,11 @@ impl AletheiaDB {
         if !config.enabled {
             return Ok(());
         }
-        let source: Arc<dyn crate::provenance_chain::VersionSource + Send + Sync> = Arc::new(
-            crate::db::chain_source::DbVersionSource::new(Arc::clone(&self.historical)),
-        );
+        let source: Arc<dyn crate::provenance_chain::VersionSource + Send + Sync> =
+            Arc::new(crate::db::chain_source::DbVersionSource::new(
+                Arc::clone(&self.historical),
+                Arc::clone(&self.current),
+            ));
         // A new chain hashes with the profile's digest. An existing chain keeps
         // its own, and the profile must permit it (ADR-0073 Phase 3).
         let new_hash = crate::provenance_chain::ChainHashAlgorithm::for_digest(

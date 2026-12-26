@@ -323,7 +323,7 @@ pub enum SourceClause {
     VectorSearch {
         /// The embedding to search for (parameter or literal)
         embedding: EmbeddingRef,
-        /// Distance metric (optional, defaults to Cosine)
+        /// Distance metric (optional, defaults to the metric of the vector index)
         metric: Option<DistanceMetric>,
         /// Result limit
         limit: usize,
@@ -610,6 +610,8 @@ impl From<&str> for PropertyValue {
 pub struct RankClause {
     /// The embedding to rank by
     pub embedding: EmbeddingRef,
+    /// Distance metric (optional, defaults to the metric of the vector index)
+    pub metric: Option<DistanceMetric>,
     /// Optional TOP k limit
     pub top_k: Option<usize>,
 }

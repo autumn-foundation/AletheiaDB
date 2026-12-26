@@ -22,7 +22,7 @@
 use dashmap::DashMap;
 
 use crate::core::error::StorageError;
-use crate::core::{EdgeId, InternedString, NodeId, TIMESTAMP_MAX, Timestamp};
+use crate::core::{EdgeId, InternedString, NodeId, TIMESTAMP_MAX, TimeRange, Timestamp};
 
 /// Configuration for temporal adjacency index.
 #[derive(Debug, Clone)]
@@ -60,6 +60,21 @@ pub struct TemporalAdjacencyEntry {
     pub tx_from: Timestamp,
     /// Transaction time range end
     pub tx_to: Timestamp,
+}
+
+/// Insert an entry at `pos`, with space for exactly one entry if it is the first.
+///
+/// `Vec::insert` makes space for four, and most nodes have few edges in at
+/// least one direction.
+fn insert_exact_first(
+    entries: &mut Vec<TemporalAdjacencyEntry>,
+    pos: usize,
+    entry: TemporalAdjacencyEntry,
+) {
+    if entries.capacity() == 0 {
+        entries.reserve_exact(1);
+    }
+    entries.insert(pos, entry);
 }
 
 impl TemporalAdjacencyEntry {
@@ -190,6 +205,15 @@ impl TemporalAdjacencyIndex {
         }
     }
 
+    /// Release the space that no entry uses. Call this after a bulk build.
+    pub(crate) fn shrink_to_fit(&self) {
+        for direction in [&self.outgoing, &self.incoming] {
+            for mut entries in direction.iter_mut() {
+                entries.shrink_to_fit();
+            }
+        }
+    }
+
     /// Every entry, each once, as `(source, entry)` (the outgoing side).
     pub(crate) fn entries_by_source(&self) -> Vec<(NodeId, TemporalAdjacencyEntry)> {
         self.outgoing
@@ -261,7 +285,7 @@ impl TemporalAdjacencyIndex {
             let pos = outgoing_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            outgoing_lock.insert(pos, entry_out);
+            insert_exact_first(&mut outgoing_lock, pos, entry_out);
 
             // Insert into incoming while holding lock
             let entry_in = TemporalAdjacencyEntry {
@@ -276,7 +300,7 @@ impl TemporalAdjacencyIndex {
             let pos = incoming_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            incoming_lock.insert(pos, entry_in);
+            insert_exact_first(&mut incoming_lock, pos, entry_in);
 
             return Ok(());
         }
@@ -318,7 +342,7 @@ impl TemporalAdjacencyIndex {
             let pos = outgoing_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            outgoing_lock.insert(pos, entry_out);
+            insert_exact_first(&mut outgoing_lock, pos, entry_out);
 
             let entry_in = TemporalAdjacencyEntry {
                 edge_id,
@@ -332,7 +356,7 @@ impl TemporalAdjacencyIndex {
             let pos = incoming_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            incoming_lock.insert(pos, entry_in);
+            insert_exact_first(&mut incoming_lock, pos, entry_in);
         } else {
             // Acquire target (incoming) first, then source (outgoing) - reversed order
             let mut incoming_lock = self.incoming.entry(target).or_default();
@@ -368,7 +392,7 @@ impl TemporalAdjacencyIndex {
             let pos = outgoing_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            outgoing_lock.insert(pos, entry_out);
+            insert_exact_first(&mut outgoing_lock, pos, entry_out);
 
             let entry_in = TemporalAdjacencyEntry {
                 edge_id,
@@ -382,7 +406,7 @@ impl TemporalAdjacencyIndex {
             let pos = incoming_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            incoming_lock.insert(pos, entry_in);
+            insert_exact_first(&mut incoming_lock, pos, entry_in);
         }
 
         Ok(())
@@ -454,6 +478,36 @@ impl TemporalAdjacencyIndex {
             .unwrap_or_default()
     }
 
+    /// Outgoing edges of `node_id` that were valid at some instant of
+    /// `valid_range`, as recorded at `tx_time` (Issue #4149). `label`, when
+    /// given, filters them. Each edge is returned once.
+    pub(crate) fn get_outgoing_during(
+        &self,
+        node_id: NodeId,
+        label: Option<InternedString>,
+        valid_range: &TimeRange,
+        tx_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        self.outgoing
+            .get(&node_id)
+            .map(|entries| collect_valid_during(&entries, label, valid_range, tx_time))
+            .unwrap_or_default()
+    }
+
+    /// The incoming twin of [`Self::get_outgoing_during`].
+    pub(crate) fn get_incoming_during(
+        &self,
+        node_id: NodeId,
+        label: Option<InternedString>,
+        valid_range: &TimeRange,
+        tx_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        self.incoming
+            .get(&node_id)
+            .map(|entries| collect_valid_during(&entries, label, valid_range, tx_time))
+            .unwrap_or_default()
+    }
+
     /// Get incoming edges with a specific label to a node at a specific time.
     ///
     /// The incoming twin of [`Self::get_outgoing_with_label_at_time`]
@@ -495,6 +549,33 @@ fn collect_valid_at(
         .filter(|e| e.is_valid_at(valid_time, tx_time) && keep(e))
         .filter_map(|e| seen.insert(e.edge_id).then_some(e.edge_id))
         .collect()
+}
+
+/// Edge ids of the entries recorded at `tx_time` whose valid time overlaps
+/// `valid_range`, each edge once, in ascending id order.
+///
+/// As in [`collect_valid_at`], only `valid_from` bounds the scan.
+fn collect_valid_during(
+    entries: &[TemporalAdjacencyEntry],
+    label: Option<InternedString>,
+    valid_range: &TimeRange,
+    tx_time: Timestamp,
+) -> Vec<EdgeId> {
+    let end = entries.partition_point(|e| e.valid_from < valid_range.end());
+    let mut ids: Vec<EdgeId> = entries[..end]
+        .iter()
+        .filter(|e| {
+            e.valid_from < e.valid_to
+                && e.valid_to > valid_range.start()
+                && tx_time >= e.tx_from
+                && tx_time < e.tx_to
+                && label.is_none_or(|label| e.label == label)
+        })
+        .map(|e| e.edge_id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 #[cfg(test)]

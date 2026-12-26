@@ -73,12 +73,21 @@ pub type PropertyKey = InternedString;
 pub mod value;
 pub use value::PropertyValue;
 
+/// The total order of property values.
+mod order;
+
 /// Property map implementation with copy-on-write semantics.
 pub mod map;
 pub use map::{PropertyMap, PropertyMapBuilder};
 
+/// The table behind [`PropertyMap`].
+mod table;
+
 /// JSON to property conversion.
 pub(crate) mod json;
+
+/// Exact `Int`/`Float` comparison.
+pub(crate) mod numeric;
 
 #[cfg(test)]
 mod tests;

@@ -1803,6 +1803,18 @@ impl ConcurrentWalSystem {
         self.wal.set_next_lsn(lsn);
     }
 
+    /// Move the next LSN to allocate past `lsn - 1` on a promoted replica.
+    ///
+    /// Unlike [`Self::set_next_lsn`], this can run after an append: a
+    /// bootstrap from a snapshot logs the snapshot's constraint declarations
+    /// in the same process (Issue #4059). It never moves the allocator
+    /// backwards, so it cannot cause a duplicate LSN. The caller must make sure
+    /// that no append runs at the same time.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn raise_next_lsn(&self, lsn: LSN) {
+        self.wal.set_next_lsn(lsn);
+    }
+
     /// Get total entries appended.
     pub fn total_appends(&self) -> u64 {
         self.wal.total_appends()
@@ -2245,6 +2257,24 @@ impl ConcurrentWalSystem {
             start_lsn,
             keyring_guard.as_ref().map(|k| k.as_ref()),
             self.tolerate_torn_tail,
+        )
+    }
+
+    /// Read the entries that `keep` accepts, from the first LSN on.
+    ///
+    /// Same recovery policy as [`read_from`](Self::read_from). `keep` sees
+    /// each entry one time, in file order, and the refused entries are released
+    /// segment by segment.
+    pub(crate) fn read_kept(
+        &self,
+        keep: impl FnMut(&super::WalEntry) -> bool,
+    ) -> Result<Vec<super::WalEntry>> {
+        let keyring_guard = self.wal_keyring.load();
+        crate::storage::wal::segment_reader::read_kept_entries_from_dir(
+            self.wal_dir(),
+            keyring_guard.as_ref().map(|k| k.as_ref()),
+            self.tolerate_torn_tail,
+            keep,
         )
     }
 

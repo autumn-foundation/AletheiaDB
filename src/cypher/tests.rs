@@ -1824,6 +1824,89 @@ fn test_varlen_depth_unbounded() {
     assert_eq!(varlen_chain_names("*"), vec!["N1", "N2", "N3", "N4"]);
 }
 
+/// A minimum of 0 includes the start node, at distance 0 (Issue #548).
+#[test]
+fn test_varlen_min_zero_includes_the_start_node() {
+    assert_eq!(varlen_chain_names("*0"), vec!["N0"]);
+    assert_eq!(varlen_chain_names("*0..1"), vec!["N0", "N1"]);
+    assert_eq!(varlen_chain_names("*0..2"), vec!["N0", "N1", "N2"]);
+    assert_eq!(
+        varlen_chain_names("*0.."),
+        vec!["N0", "N1", "N2", "N3", "N4"]
+    );
+}
+
+/// The start node of a `*0..` hop goes through the same steps as the other
+/// nodes: the target's label, `count(*)`, `AS OF`, `OPTIONAL MATCH` and AQL.
+#[test]
+fn test_varlen_min_zero_start_node_is_an_ordinary_target() {
+    let db = AletheiaDB::new().unwrap();
+    let node = |label: &str, name: &str| {
+        let props = PropertyMapBuilder::new().insert("name", name).build();
+        db.create_node(label, props).unwrap()
+    };
+    let (a, b) = (node("A", "a"), node("B", "b"));
+    db.create_edge(a, b, "R", CorePropertyMap::new()).unwrap();
+    let names = |query: &str| {
+        let rows = collect_rows(db.execute_cypher(query).unwrap());
+        let mut names: Vec<String> = rows.iter().filter_map(row_name).collect();
+        names.sort();
+        names
+    };
+
+    // The label of the far node also applies to the start node.
+    assert_eq!(names("MATCH (x:A)-[:R*0..1]->(y:B) RETURN y"), ["b"]);
+    assert_eq!(names("MATCH (x:A)-[:R*0..1]->(y:A) RETURN y"), ["a"]);
+    // A cycle back to the start node does not give it twice.
+    db.create_edge(b, a, "R", CorePropertyMap::new()).unwrap();
+    assert_eq!(names("MATCH (x:A)-[:R*0..3]->(y) RETURN y"), ["a", "b"]);
+    // A node with no edges of the type matches itself.
+    assert_eq!(names("MATCH (x:A)-[:NONE*0..1]->(y) RETURN y"), ["a"]);
+    assert_eq!(
+        names("MATCH (x:A) OPTIONAL MATCH (x)-[:NONE*0..1]->(y) RETURN y"),
+        ["a"]
+    );
+    assert_eq!(
+        names("MATCH (x:A)-[:R*0..1]->(y) AS OF VALID_TIME '2999-01-01T00:00:00Z' RETURN y"),
+        ["a", "b"]
+    );
+
+    let rows = collect_rows(
+        db.execute_cypher("MATCH (x:A)-[:R*0..1]->(y) RETURN count(*) AS c")
+            .unwrap(),
+    );
+    assert_eq!(rows[0].columns.as_ref().unwrap()[0].1.as_int(), Some(2));
+
+    let aql = collect_rows(
+        db.execute_aql("MATCH (x:A)-[:R*0..1]->(y) RETURN y")
+            .unwrap(),
+    );
+    assert_eq!(aql.len(), 2);
+}
+
+/// Every Cypher statement in the MCP query guide parses.
+#[test]
+fn test_mcp_query_guide_cypher_examples_parse() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/guides/mcp-query-tool.md");
+    let guide = std::fs::read_to_string(path).unwrap();
+    let mut checked = 0;
+    for block in guide.split("\"language\": \"cypher\"").skip(1) {
+        let Some(line) = block.lines().take(3).find(|l| l.contains("\"query\":")) else {
+            continue;
+        };
+        let start = line.find(": \"").unwrap() + 3;
+        let query = &line[start..line.rfind('"').unwrap()];
+        if let Err(e) = CypherParser::parse(query) {
+            panic!("{path}: `{query}` does not parse: {e}");
+        }
+        checked += 1;
+    }
+    assert!(
+        checked >= 2,
+        "found only {checked} Cypher examples in {path}"
+    );
+}
+
 #[test]
 fn test_varlen_cycle_distinct_nodes_no_infinite_loop() {
     // Triangle N0->N1->N2->N0. Node-distinct / shortest-path dedup means each
@@ -3925,6 +4008,165 @@ fn test_e2e_one_dimension_as_of_traverses_edges_at_that_time() {
     assert_eq!(names("MATCH (x:Src)-[:E]->(y) RETURN y"), ["new"]);
 }
 
+/// #4149: a pattern under `BETWEEN` follows the edges of the range, not the
+/// current edges, in Cypher and in AQL.
+#[test]
+fn test_e2e_between_traverses_the_edges_of_the_range() {
+    let (db, a, _) = one_dimension_as_of_db();
+    let cypher = |q: &str| sorted_names(&collect_rows(db.execute_cypher(q).unwrap()));
+    let aql = |q: &str| sorted_names(&collect_rows(db.execute_aql(q).unwrap()));
+
+    let patterns = [
+        "MATCH (x:Src {name: 'a'})-[:E]->(y) {at} RETURN y",
+        "MATCH (x:Src)-[:E]->(y:Dst) {at} RETURN y",
+        "MATCH (x:Src)-[:E|F]->(y) {at} RETURN y",
+        "MATCH (x:Src)-[]-(y) {at} RETURN y",
+        "MATCH (x:Src)-[:E*1..2]->(y) {at} RETURN y",
+        "MATCH (x:Src) {at} OPTIONAL MATCH (x)-[:E]->(y) RETURN y",
+        "OPTIONAL MATCH (x:Src)-[:E]->(y) {at} RETURN y",
+    ];
+    let cases: [(i64, i64, &[&str]); 4] = [
+        (2_000, 4_000, &["old"]),
+        (6_000, 8_000, &[]),
+        (11_000, 12_000, &["new"]),
+        (2_000, 12_000, &["new", "old"]),
+    ];
+    for (start, end, want) in cases {
+        for pattern in patterns {
+            let q = pattern.replace("{at}", &format!("BETWEEN '{start}' AND '{end}'"));
+            assert_eq!(cypher(&q), want, "{q}");
+        }
+        let q = format!("BETWEEN {start} AND {end} MATCH (x:Src)-[:E]->(y) RETURN y");
+        assert_eq!(aql(&q), want, "{q}");
+    }
+
+    // A lookup by id reads the range too: `a` is valid from 1_000.
+    let by_id = |start: i64, end: i64| {
+        let id = a.as_u64();
+        aql(&format!(
+            "BETWEEN {start} AND {end} MATCH (n {{id: {id}}}) RETURN n"
+        ))
+    };
+    assert!(by_id(1, 1_000).is_empty());
+    assert_eq!(by_id(1, 1_001), ["a"]);
+}
+
+/// Fixture for Issue #4148. `alice` is valid from 1_000. `bob` is valid from
+/// 1_000 as "bob v1" and from 5_000 as "bob v2". `ghost` is valid over
+/// [1_000, 3_000). `newbie` is valid from 20_000. `alice-[:E]->bob` holds from
+/// 1_000.
+fn leading_optional_as_of_db() -> AletheiaDB {
+    let db = AletheiaDB::new().unwrap();
+    let node = |name: &str, valid_from: i64| {
+        db.create_node_with_valid_time("P", person(name), Some(valid_from.into()))
+            .unwrap()
+    };
+    let (alice, bob, ghost) = (
+        node("alice", 1_000),
+        node("bob v1", 1_000),
+        node("ghost", 1_000),
+    );
+    node("newbie", 20_000);
+    db.update_node_with_valid_time(bob, person("bob v2"), Some(5_000.into()))
+        .unwrap();
+    db.retract_node(ghost, 3_000.into()).unwrap();
+    let props = PropertyMapBuilder::new().build();
+    db.create_edge_with_valid_time(alice, bob, "E", props, Some(1_000.into()))
+        .unwrap();
+    db
+}
+
+/// #4148: a leading `OPTIONAL MATCH` reads the nodes the temporal clause asks
+/// for, as `MATCH` does. When `MATCH` has no row it gives one null row.
+#[test]
+fn test_e2e_leading_optional_match_honors_temporal_clause() {
+    let db = leading_optional_as_of_db();
+    let rows = |q: &str| collect_rows(db.execute_cypher(q).unwrap());
+
+    let clauses: [(&str, &[&str]); 7] = [
+        ("AS OF VALID_TIME '2000'", &["alice", "bob v1", "ghost"]),
+        ("AS OF VALID_TIME '10000'", &["alice", "bob v2"]),
+        ("AS OF VALID_TIME '30000'", &["alice", "bob v2", "newbie"]),
+        ("AS OF VALID_TIME '500'", &[]),
+        ("AS OF SYSTEM_TIME '500'", &[]),
+        ("BETWEEN '100' AND '500'", &[]),
+        ("", &["alice", "bob v2", "newbie"]),
+    ];
+    for (clause, want) in clauses {
+        let q = format!("MATCH (n:P) {clause} RETURN n");
+        assert_eq!(sorted_names(&rows(&q)), want, "{q}");
+
+        let q = format!("OPTIONAL {q}");
+        let got = rows(&q);
+        assert_eq!(sorted_names(&got), want, "{q}");
+        assert_eq!(got.len(), want.len().max(1), "{q}");
+        assert_eq!(got[0].entity.is_null(), want.is_empty(), "{q}");
+    }
+
+    // A range that matches rows agrees with `MATCH` too.
+    let q = "MATCH (n:P) BETWEEN '6000' AND '30000' RETURN n";
+    let want = sorted_names(&rows(q));
+    assert!(!want.is_empty());
+    assert_eq!(sorted_names(&rows(&format!("OPTIONAL {q}"))), want);
+}
+
+/// #4148: the `WHERE` and the first hop of a leading `OPTIONAL MATCH` start
+/// from the nodes at the requested time.
+#[test]
+fn test_e2e_leading_optional_match_as_of_filters_and_hops() {
+    let db = leading_optional_as_of_db();
+    let cases: [(&str, &[&str]); 5] = [
+        (
+            "OPTIONAL MATCH (n:P) WHERE n.name = 'bob v1' AS OF VALID_TIME '2000' RETURN n",
+            &["bob v1"],
+        ),
+        (
+            "OPTIONAL MATCH (n:P {name: 'bob v2'}) AS OF VALID_TIME '2000' RETURN n",
+            &[],
+        ),
+        (
+            "OPTIONAL MATCH (x:P)-[:E]->(y) AS OF VALID_TIME '2000' RETURN y",
+            &["bob v1"],
+        ),
+        (
+            "OPTIONAL MATCH (x:P {name: 'bob v1'})<-[:E]-(y) AS OF VALID_TIME '2000' RETURN y",
+            &["alice"],
+        ),
+        (
+            "OPTIONAL MATCH (x:P)-[:E]->(y) AS OF VALID_TIME '500' RETURN y",
+            &[],
+        ),
+    ];
+    for (q, want) in cases {
+        let got = collect_rows(db.execute_cypher(q).unwrap());
+        assert_eq!(sorted_names(&got), want, "{q}");
+        assert_eq!(got.len(), want.len().max(1), "{q}");
+    }
+}
+
+/// #4148: a namespace scope still bounds a leading `OPTIONAL MATCH` when its
+/// scan reads history.
+#[test]
+fn test_e2e_leading_optional_match_as_of_stays_in_namespace_scope() {
+    use crate::core::namespace::{Namespace, NamespaceScope};
+
+    let db = AletheiaDB::new().unwrap();
+    for (name, space) in [("mine", "agent:a"), ("theirs", "agent:b")] {
+        db.create_node_in_namespace("P", person(name), space)
+            .unwrap();
+    }
+    let scope = NamespaceScope::single(Namespace::new("agent:a").unwrap());
+    for clause in [
+        "",
+        "AS OF VALID_TIME '2999-01-01T00:00:00Z'",
+        "BETWEEN '2000-01-01T00:00:00Z' AND '2999-01-01T00:00:00Z'",
+    ] {
+        let q = format!("OPTIONAL MATCH (n:P) {clause} RETURN n");
+        let got = collect_rows(db.execute_cypher_scoped(&q, scope.clone()).unwrap());
+        assert_eq!(sorted_names(&got), ["mine"], "{q}");
+    }
+}
+
 /// #4003: the `QueryBuilder` one-dimension forms agree with Cypher, from a
 /// node lookup as well as a label scan.
 #[test]
@@ -5527,6 +5769,26 @@ mod explain_profile {
     }
 
     #[test]
+    fn explain_shows_a_score_that_does_not_rank() {
+        let db = AletheiaDB::new().unwrap();
+        let text = plan_text(
+            &db,
+            "EXPLAIN MATCH (n:Doc) RETURN n, vector.cosine(n.e, [1.0, 0.0]) AS s LIMIT 5",
+        );
+        assert!(
+            text.contains("VectorScore (property=e, metric=Cosine)"),
+            "{text}"
+        );
+        assert!(!text.contains("VectorRerank"), "{text}");
+        assert!(text.contains("NodeScan"), "the input is shown: {text}");
+        let score = text.find("VectorScore").unwrap();
+        assert!(
+            score < text.find("Limit").unwrap(),
+            "scores the page: {text}"
+        );
+    }
+
+    #[test]
     fn explain_shows_property_scan_optimization() {
         // AC-5: a property-filtered label match lowers to a PropertyScan; the
         // EXPLAIN output must surface that optimized operator.
@@ -5926,7 +6188,10 @@ fn test_convert_vector_dot_product_recognized() {
             _ => None,
         })
         .expect("vector.dot_product should lower into a RankBySimilarity op");
-    assert_eq!(metric, crate::core::vector::DistanceMetric::DotProduct);
+    assert_eq!(
+        metric,
+        Some(crate::core::vector::DistanceMetric::DotProduct)
+    );
 }
 
 #[test]
@@ -5969,7 +6234,7 @@ fn test_convert_vector_metric_from_function_name() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no RankBySimilarity for {func}"));
-        assert_eq!(metric, expected, "metric mismatch for {func}");
+        assert_eq!(metric, Some(expected), "metric mismatch for {func}");
     }
 }
 
@@ -6188,6 +6453,115 @@ fn test_e2e_score_alias_materialized_column() {
         }
         other => panic!("score column should be a Float, got {other:?}"),
     }
+}
+
+/// The `(node, score)` pairs of a scored `RETURN`. The score in the row and
+/// the one in column `s` must agree.
+fn scores_by_node(
+    db: &AletheiaDB,
+    cypher: &str,
+) -> std::collections::HashMap<Option<crate::NodeId>, Option<f32>> {
+    let params = query_embedding_param(&[1.0f32, 0.0, 0.0]);
+    collect_rows(db.execute_cypher_with_params(cypher, params).unwrap())
+        .into_iter()
+        .map(|row| {
+            let columns = row.columns.as_ref().expect("the score is a column");
+            let (_, value) = columns.iter().find(|(name, _)| name == "s").expect("s");
+            match value {
+                PropertyValue::Float(s) => assert_eq!(row.score(), Some(*s as f32)),
+                other => {
+                    assert_eq!(*other, PropertyValue::Null);
+                    assert_eq!(row.score(), None);
+                }
+            }
+            (row.entity.node_id(), row.score())
+        })
+        .collect()
+}
+
+/// A score that nothing sorts by equals the score of the rank, for each metric
+/// (Issue #4187).
+#[test]
+fn test_e2e_unordered_score_equals_the_ranked_score() {
+    let (db, ..) = vector_test_db();
+    for (function, direction) in [
+        ("cosine", "DESC"),
+        ("similarity", "DESC"),
+        ("dot_product", "DESC"),
+        ("euclidean", "ASC"),
+    ] {
+        let query = format!("MATCH (d:Document) RETURN d, vector.{function}(d.embedding, $q) AS s");
+        let unordered = scores_by_node(&db, &query);
+        assert_eq!(unordered.len(), 3, "{function}");
+        let ranked = scores_by_node(&db, &format!("{query} ORDER BY s {direction}"));
+        assert_eq!(unordered, ranked, "{function}");
+    }
+}
+
+/// The score of a row with no vector is null: no property, a property of
+/// another type, or no node at all (Issue #4187).
+#[test]
+fn test_e2e_unordered_score_is_null_without_a_vector() {
+    let (db, alpha, ..) = vector_test_db();
+    let text = PropertyMapBuilder::new().insert("embedding", "x").build();
+    for props in [PropertyMapBuilder::new().build(), text] {
+        db.create_node("Odd", props).unwrap();
+    }
+    let score = "vector.cosine(d.embedding, $q) AS s";
+    let odd = scores_by_node(&db, &format!("MATCH (d:Odd) RETURN d, {score}"));
+    assert_eq!(odd.len(), 2);
+    assert!(odd.values().all(Option::is_none), "{odd:?}");
+
+    let hop = format!("MATCH (a:Document) OPTIONAL MATCH (a)-[:CITES]->(d) RETURN d, {score}");
+    assert_eq!(scores_by_node(&db, &hop), [(None, None)].into());
+
+    // The WHERE rank scores with another metric; RETURN gives its own score.
+    let filtered = scores_by_node(
+        &db,
+        &format!(
+            "MATCH (d:Document) WHERE vector.euclidean(d.embedding, $q) > 0.99 RETURN d, {score}"
+        ),
+    );
+    assert_eq!(filtered.keys().collect::<Vec<_>>(), [&Some(alpha)]);
+}
+
+/// A vector of another dimension is an error, as it is for a rank.
+#[test]
+fn test_e2e_unordered_score_dimension_mismatch_is_an_error() {
+    let (db, ..) = vector_test_db();
+    let result = db
+        .execute_cypher("MATCH (d:Document) RETURN d, vector.cosine(d.embedding, [1.0]) AS s")
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>());
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// Without an alias the score is in `QueryRow::score`, as it is for a rank.
+#[test]
+fn test_e2e_unordered_score_without_an_alias() {
+    let (db, alpha, ..) = vector_test_db();
+    let rows = collect_rows(
+        db.execute_cypher(
+            "MATCH (d:Document) RETURN d, vector.cosine(d.embedding, [1.0, 0.0, 0.0])",
+        )
+        .unwrap(),
+    );
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.score().is_some()));
+    let best = rows.iter().find(|row| row.entity.node_id() == Some(alpha));
+    assert_eq!(best.and_then(crate::QueryRow::score), Some(1.0));
+}
+
+/// A score on one of several returned variables is refused, not dropped.
+#[test]
+fn test_e2e_unordered_score_beside_another_variable_is_refused() {
+    let (db, alpha, beta, _gamma) = vector_test_db();
+    db.create_edge(alpha, beta, "CITES", PropertyMapBuilder::new().build())
+        .unwrap();
+    let result = db.execute_cypher(
+        "MATCH (a:Document)-[:CITES]->(d) \
+         RETURN a, vector.cosine(d.embedding, [1.0, 0.0, 0.0]) AS s",
+    );
+    assert!(result.is_err());
 }
 
 #[test]
@@ -10172,5 +10546,157 @@ fn converter_refuses_inline_relationship_properties() {
             );
         }
         other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
+}
+
+// ============================================================================
+// ORDER BY over a property that holds several types (Issue #4075)
+// ============================================================================
+
+mod order_by_mixed_types {
+    use crate::AletheiaDB;
+    use crate::core::property::{PropertyMapBuilder, PropertyValue};
+    use crate::query::QueryRow;
+
+    /// One `P` node per value (`None` = no `k`), and one `Q` node to join.
+    fn db(values: &[Option<PropertyValue>]) -> AletheiaDB {
+        let db = AletheiaDB::new().unwrap();
+        for value in values {
+            let mut props = PropertyMapBuilder::new();
+            if let Some(value) = value {
+                props = props.insert("k", value.clone());
+            }
+            db.create_node("P", props.build()).unwrap();
+        }
+        db.create_node("Q", PropertyMapBuilder::new().build())
+            .unwrap();
+        db
+    }
+
+    fn key(row: &QueryRow) -> PropertyValue {
+        let value = match row.as_node() {
+            Some(node) => node.properties.get("k").cloned(),
+            None => row.columns.as_ref().map(|columns| columns[0].1.clone()),
+        };
+        value.unwrap_or(PropertyValue::Null)
+    }
+
+    /// The `k` values in output order, from each engine that sorts nodes.
+    fn sorted(db: &AletheiaDB, tail: &str) -> Vec<(&'static str, Vec<PropertyValue>)> {
+        let keys = |rows: Vec<QueryRow>| rows.iter().map(key).collect::<Vec<_>>();
+        let single = format!("MATCH (n:P) RETURN n ORDER BY n.k {tail}");
+        let multi = format!("MATCH (n:P), (m:Q) RETURN n.k ORDER BY n.k {tail}");
+        vec![
+            (
+                "cypher",
+                keys(db.execute_cypher(&single).unwrap().collect_all().unwrap()),
+            ),
+            (
+                "multi-variable cypher",
+                keys(db.execute_cypher(&multi).unwrap().collect_all().unwrap()),
+            ),
+            (
+                "aql",
+                keys(db.execute_aql(&single).unwrap().collect_all().unwrap()),
+            ),
+        ]
+    }
+
+    fn int(n: i64) -> PropertyValue {
+        PropertyValue::Int(n)
+    }
+
+    #[test]
+    fn a_string_among_numbers_sorts_before_them() {
+        let db = db(&[Some(int(2)), Some("s".into()), Some(int(1))]);
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, ["s".into(), int(1), int(2)], "{engine}");
+        }
+    }
+
+    /// 21 rows is where the standard library's sort checks the comparator and
+    /// panics if it is not a total order.
+    #[test]
+    fn twenty_one_rows_do_not_panic() {
+        let mut values: Vec<_> = (11..=20).rev().map(|n| Some(int(n))).collect();
+        values.push(Some("s".into()));
+        values.extend((1..=10).rev().map(|n| Some(int(n))));
+        let db = db(&values);
+
+        let mut want = vec!["s".into()];
+        want.extend((1..=20).map(int));
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, want, "{engine}");
+        }
+        for (engine, got) in sorted(&db, "LIMIT 3") {
+            assert_eq!(got, want[..3], "{engine} LIMIT");
+        }
+        want.reverse();
+        for (engine, got) in sorted(&db, "DESC") {
+            assert_eq!(got, want, "{engine} DESC");
+        }
+    }
+
+    #[test]
+    fn types_group_in_opencypher_order_and_nulls_go_last() {
+        let list = PropertyValue::array(vec![int(1)]);
+        let db = db(&[
+            None,
+            Some(int(3)),
+            Some(PropertyValue::Null),
+            Some(true.into()),
+            Some(PropertyValue::Float(2.5)),
+            Some(list.clone()),
+            Some("a".into()),
+            Some(false.into()),
+        ]);
+        let mut want = vec![
+            list,
+            "a".into(),
+            false.into(),
+            true.into(),
+            PropertyValue::Float(2.5),
+            int(3),
+            PropertyValue::Null,
+            PropertyValue::Null,
+        ];
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, want, "{engine}");
+        }
+        want.reverse();
+        for (engine, got) in sorted(&db, "DESC") {
+            assert_eq!(got, want, "{engine} DESC");
+        }
+    }
+
+    /// `min` and `max` use the same order, so the input order does not matter.
+    #[test]
+    fn min_and_max_do_not_depend_on_input_order() {
+        for values in [[int(2), "s".into(), int(1)], [int(1), int(2), "s".into()]] {
+            let db = db(&values.map(Some));
+            let rows = db
+                .execute_cypher("MATCH (n:P) RETURN min(n.k) AS lo, max(n.k) AS hi")
+                .unwrap()
+                .collect_all()
+                .unwrap();
+            let columns = rows[0].columns.as_ref().unwrap();
+            assert_eq!(columns[0].1, "s".into());
+            assert_eq!(columns[1].1, int(2));
+        }
+    }
+
+    #[test]
+    fn unwind_sorts_a_mixed_list() {
+        let db = AletheiaDB::new().unwrap();
+        let rows = db
+            .execute_cypher("UNWIND [2, null, 's', true, 1] AS x RETURN x ORDER BY x")
+            .unwrap()
+            .collect_all()
+            .unwrap();
+        let got: Vec<_> = rows.iter().map(key).collect();
+        assert_eq!(
+            got,
+            ["s".into(), true.into(), int(1), int(2), PropertyValue::Null]
+        );
     }
 }

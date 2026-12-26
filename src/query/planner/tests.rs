@@ -229,8 +229,10 @@ fn test_filter_label_planning() {
     let query = QueryBuilder::new().scan(None).with_label("Person").build();
 
     let plan = planner.plan(query).unwrap();
-    // with_label gets converted to Filter with _label predicate
-    assert!(matches!(plan.root, PhysicalOp::Filter { .. }));
+    assert!(matches!(
+        &plan.root,
+        PhysicalOp::Filter { predicate: Predicate::HasLabel(label), .. } if label == "Person"
+    ));
 }
 
 // ==================== Limit/Skip Tests ====================
@@ -470,7 +472,7 @@ fn test_rank_without_source_error() {
             embedding: Arc::from(embedding.as_slice()),
             top_k: Some(10),
             property_key: None,
-            metric: crate::core::vector::DistanceMetric::Cosine,
+            metric: Some(crate::core::vector::DistanceMetric::Cosine),
             threshold: None,
             score_alias: None,
         }],
@@ -847,7 +849,10 @@ fn test_single_dimension_context_pins_one_now_for_all_operators() {
             panic!("expected TemporalNodeScan, got {input:?}");
         };
 
-        let scan = Some((*valid_time, *transaction_time));
+        let scan = Some(ReadTime::At {
+            valid_time: *valid_time,
+            transaction_time: *transaction_time,
+        });
         assert_eq!(*traversal, scan);
         assert_eq!(*optional, scan);
         let (given, now) = if valid_given {
@@ -908,6 +913,66 @@ fn test_temporal_node_range_scan_with_between_context() {
     );
 }
 
+/// Issue #4149: under a valid-time range, every operator reads the range at one
+/// transaction time.
+#[test]
+fn test_valid_time_range_reaches_every_operator() {
+    let planner = test_planner();
+    let range = crate::core::TimeRange::new(1000.into(), 2000.into()).unwrap();
+    let traverse = QueryOp::TraverseOut {
+        label: None,
+        depth: TraversalDepth::Exact(1),
+    };
+    let start = crate::core::NodeId::new(1).unwrap();
+    let mut query = crate::query::QueryBuilder::new().start(start).build();
+    query.ops.push(traverse.clone());
+    query.ops.push(QueryOp::Optional {
+        ops: vec![traverse],
+    });
+
+    for given in [None, Some(500.into())] {
+        let mut context = TemporalContext::valid_time_between(range);
+        context.transaction_time_as_of = given;
+        query.temporal_context = Some(context);
+        let plan = planner.plan(query.clone()).unwrap();
+
+        let PhysicalOp::OptionalApply { input, steps } = &plan.root else {
+            panic!("expected OptionalApply root, got {:?}", plan.root);
+        };
+        let physical::OptionalPhysicalStep::Traverse {
+            temporal_context: optional,
+            ..
+        } = &steps[0]
+        else {
+            panic!("expected Traverse step, got {:?}", steps[0]);
+        };
+        let PhysicalOp::IndexedTraversal {
+            input,
+            temporal_context: traversal,
+            ..
+        } = input.as_ref()
+        else {
+            panic!("expected IndexedTraversal, got {input:?}");
+        };
+        let PhysicalOp::TemporalNodeRangeLookup {
+            node_ids,
+            valid_range,
+            transaction_time,
+        } = input.as_ref()
+        else {
+            panic!("expected TemporalNodeRangeLookup, got {input:?}");
+        };
+
+        assert_eq!((node_ids.as_slice(), *valid_range), (&[start][..], range));
+        assert!(given.is_none_or(|given| given == *transaction_time));
+        let read = Some(ReadTime::During {
+            valid_range: range,
+            transaction_time: *transaction_time,
+        });
+        assert_eq!((*traversal, *optional), (read, read));
+    }
+}
+
 #[test]
 fn test_node_scan_without_temporal_context_unchanged() {
     // Regression: with no temporal context the fast current-state path is
@@ -953,6 +1018,94 @@ fn test_transaction_time_between_label_scan_rejected() {
     );
 }
 
+/// A vector search right after a label scan searches that label (Issue #4168).
+#[test]
+fn a_vector_search_after_a_label_scan_keeps_the_label() {
+    let plan = |label: Option<&str>, temporal_context| {
+        let query = Query {
+            ops: vec![
+                QueryOp::ScanNodes {
+                    label: label.map(str::to_string),
+                },
+                QueryOp::VectorSearch {
+                    embedding: Arc::from([0.1f32; 4].as_slice()),
+                    k: 10,
+                    metric: None,
+                    property_key: None,
+                },
+            ],
+            temporal_context,
+            hints: QueryHints::default(),
+            scope: None,
+            limits: None,
+            time_range_error: None,
+        };
+        test_planner().plan(query).unwrap().root
+    };
+    let now = crate::core::temporal::time::now();
+    let then = || Some(TemporalContext::as_of(now, now));
+
+    for label in [Some("Person"), None] {
+        let root = plan(label, None);
+        let PhysicalOp::HnswSearch { label_filter, .. } = &root else {
+            panic!("expected an index search, got {root:?}");
+        };
+        assert_eq!(label_filter.as_deref(), label);
+    }
+    // The temporal vector index does not know labels.
+    let root = plan(Some("Person"), then());
+    let PhysicalOp::ExactVectorSearch { input, .. } = &root else {
+        panic!("expected an exact search, got {root:?}");
+    };
+    assert!(
+        matches!(&**input, PhysicalOp::TemporalNodeScan { label: Some(l), .. } if l == "Person"),
+        "{input:?}"
+    );
+    assert!(matches!(
+        plan(None, then()),
+        PhysicalOp::TemporalVectorSearch { .. }
+    ));
+}
+
+/// Only an index can compute some metrics, so such a search within a label at
+/// a past time is refused. It would return too few rows.
+#[test]
+fn an_as_of_label_search_is_refused_for_an_index_only_metric() {
+    use crate::index::vector::{DistanceMetric, HnswConfig};
+
+    let storage = Arc::new(crate::storage::CurrentStorage::new());
+    storage
+        .enable_vector_index("embedding", HnswConfig::new(2, DistanceMetric::Haversine))
+        .unwrap();
+    let now = crate::core::temporal::time::now();
+    let query = Query {
+        ops: vec![
+            QueryOp::ScanNodes {
+                label: Some("Person".to_string()),
+            },
+            QueryOp::VectorSearch {
+                embedding: Arc::from([0.1f32, 0.2].as_slice()),
+                k: 1,
+                metric: None,
+                property_key: None,
+            },
+        ],
+        temporal_context: Some(TemporalContext::as_of(now, now)),
+        hints: QueryHints::default(),
+        scope: None,
+        limits: None,
+        time_range_error: None,
+    };
+    let err = QueryPlanner::new(Arc::new(Statistics::default()), storage)
+        .plan(query)
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Query(QueryError::UnsupportedFeature { feature })
+            if feature.contains("Haversine")),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn test_temporal_vector_search_with_context() {
     let planner = test_planner();
@@ -963,7 +1116,7 @@ fn test_temporal_vector_search_with_context() {
         ops: vec![QueryOp::VectorSearch {
             embedding: Arc::from(embedding.as_slice()),
             k: 10,
-            metric: crate::index::vector::DistanceMetric::Cosine,
+            metric: Some(crate::index::vector::DistanceMetric::Cosine),
             property_key: None,
         }],
         temporal_context: None,
@@ -1409,13 +1562,13 @@ fn test_optional_apply_planning_after_scan() {
             match &steps[0] {
                 physical::OptionalPhysicalStep::Traverse {
                     direction,
-                    label,
+                    labels,
                     min_depth,
                     depth,
                     temporal_context,
                 } => {
                     assert_eq!(*direction, Direction::Outgoing);
-                    assert_eq!(label.as_deref(), Some("KNOWS"));
+                    assert_eq!(labels, &["KNOWS"]);
                     assert_eq!(*min_depth, 1);
                     assert_eq!(*depth, 1);
                     assert!(temporal_context.is_none());
@@ -1485,10 +1638,43 @@ fn test_optional_apply_traverse_directions_and_default_depth() {
     }
 }
 
-/// A leading `Optional` (source position) plans to OptionalApply over an
-/// Empty input with a Scan first step (standalone form).
+/// A leading `Optional` (source position) plans to OptionalApply over its own
+/// node scan, with a Scan first step (standalone form).
 #[test]
 fn test_leading_optional_match_planning() {
+    let input = plan_leading_optional(None).unwrap();
+    let PhysicalOp::NodeScan { label, .. } = &input else {
+        panic!("expected NodeScan input, got {input:?}");
+    };
+    assert_eq!(label.as_deref(), Some("Person"));
+}
+
+/// The scan of a leading `Optional` honors the temporal context, like the scan
+/// of a `MATCH` (Issue #4148).
+#[test]
+fn test_leading_optional_scan_inherits_temporal_context() {
+    let input = plan_leading_optional(Some(TemporalContext::as_of(1000.into(), 2000.into())));
+    assert!(matches!(
+        input.unwrap(),
+        PhysicalOp::TemporalNodeScan { label: Some(l), valid_time, transaction_time }
+            if l == "Person" && valid_time == 1000.into() && transaction_time == 2000.into()
+    ));
+
+    let range = crate::core::temporal::TimeRange::new(1000.into(), 2000.into()).unwrap();
+    let input = plan_leading_optional(Some(TemporalContext::valid_time_between(range)));
+    assert!(matches!(
+        input.unwrap(),
+        PhysicalOp::TemporalNodeRangeScan { label: Some(l), valid_from, valid_to, .. }
+            if l == "Person" && valid_from == 1000.into() && valid_to == 2000.into()
+    ));
+
+    // No label scan supports a transaction-time range: an error, not current rows.
+    plan_leading_optional(Some(TemporalContext::transaction_time_between(range))).unwrap_err();
+}
+
+/// Plan a leading `OPTIONAL MATCH (:Person)-[:KNOWS]->()` and return the input
+/// of its `OptionalApply`.
+fn plan_leading_optional(temporal_context: Option<TemporalContext>) -> Result<PhysicalOp> {
     let planner = test_planner();
     let query = Query {
         ops: vec![QueryOp::Optional {
@@ -1502,24 +1688,19 @@ fn test_leading_optional_match_planning() {
                 },
             ],
         }],
-        temporal_context: None,
+        temporal_context,
         hints: QueryHints::default(),
         scope: None,
         limits: None,
         time_range_error: None,
     };
 
-    let plan = planner.plan(query).unwrap();
-    match &plan.root {
+    let plan = planner.plan(query)?;
+    match plan.root {
         PhysicalOp::OptionalApply { input, steps } => {
-            assert!(matches!(**input, PhysicalOp::Empty));
             assert_eq!(steps.len(), 2);
-            match &steps[0] {
-                physical::OptionalPhysicalStep::Scan { label } => {
-                    assert_eq!(label.as_deref(), Some("Person"));
-                }
-                other => panic!("expected Scan step, got {other:?}"),
-            }
+            assert!(matches!(steps[0], physical::OptionalPhysicalStep::Scan));
+            Ok(*input)
         }
         other => panic!("expected OptionalApply root, got {other:?}"),
     }
@@ -1666,9 +1847,13 @@ fn test_optional_traverse_inherits_temporal_context() {
             physical::OptionalPhysicalStep::Traverse {
                 temporal_context, ..
             } => {
-                let (valid, tx) = temporal_context.expect("temporal context must propagate");
-                assert_eq!(valid, 1000.into());
-                assert_eq!(tx, 2000.into());
+                assert_eq!(
+                    *temporal_context,
+                    Some(ReadTime::At {
+                        valid_time: 1000.into(),
+                        transaction_time: 2000.into(),
+                    })
+                );
             }
             other => panic!("expected Traverse step, got {other:?}"),
         },
@@ -1753,12 +1938,12 @@ fn property_scan_keeps_the_first_equality_without_a_better_index() {
     );
     assert!(text.contains("key=email"), "{text}");
 
-    // A Float literal is not held by the index, so it never takes the scan.
+    // The index holds floats, so an indexed Float literal takes the scan.
     let text = plan_text(
         &planner,
         "MATCH (n:Person) WHERE n.status = 'active' AND n.city = 1.5 RETURN n",
     );
-    assert!(text.contains("key=status"), "{text}");
+    assert!(text.contains("key=city"), "{text}");
 }
 
 #[test]

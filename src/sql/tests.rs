@@ -7,7 +7,7 @@
 //! of temporal SQL clauses like `FOR SYSTEM_TIME AS OF`.
 
 use super::*;
-use crate::query::ir::{Predicate, PredicateValue, QueryOp, SortKey};
+use crate::query::ir::{Predicate, PredicateValue, QueryOp, ScoreComparison, SortKey};
 
 // ============================================================================
 // PHASE 1: Basic SQL Parsing Tests
@@ -29,7 +29,7 @@ mod phase1_basic_sql {
         let query = parse_sql("SELECT * FROM Person").unwrap();
         assert!(matches!(
             &query.ops[0],
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         ));
     }
 
@@ -645,7 +645,7 @@ mod phase2_temporal {
         // Must also have label scan (Person)
         assert!(query.ops.iter().any(|op| matches!(
             op,
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         )));
     }
 
@@ -1126,7 +1126,7 @@ mod phase3_graph {
 
         assert!(query.ops.iter().any(|op| matches!(
             op,
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         )));
         assert!(
             query
@@ -1473,6 +1473,7 @@ mod integration {
 
 mod phase4_vector {
     use super::*;
+    use crate::query::ir::VariableOp;
     use crate::sql::converter::SqlParameterValue;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1512,6 +1513,59 @@ mod phase4_vector {
                 .ops
                 .iter()
                 .any(|op| matches!(op, QueryOp::VectorSearch { .. }))
+        );
+    }
+
+    #[test]
+    fn test_match_returns_variables_only_when_the_row_needs_them() {
+        let returns = |sql: &str| {
+            let query = parse_sql(sql).unwrap();
+            query
+                .ops
+                .iter()
+                .any(|op| matches!(op, QueryOp::Variables(VariableOp::Return(_))))
+        };
+        let hop = "SELECT * FROM person AS a MATCH (a)-[:KNOWS]->(b)";
+        // The row already is the last node.
+        assert!(!returns(hop));
+        assert!(!returns(&format!("{hop} MATCH (b)-[:KNOWS]->(c)")));
+        // A fork saves a node on the row, and `Return` takes it off.
+        assert!(returns(&format!("{hop} MATCH (a)-[:KNOWS]->(c)")));
+    }
+
+    #[test]
+    fn test_vector_order_by_searches_the_index_only_for_a_whole_table() {
+        let ops = |rest: &str| {
+            let sql =
+                format!("SELECT * FROM {rest} ORDER BY embedding <=> '[0.1, 0.2]'::vector LIMIT 5");
+            parse_sql(&sql).unwrap().ops
+        };
+        for table in ["nodes", "Documents"] {
+            let ops = ops(table);
+            assert!(
+                matches!(
+                    ops.as_slice(),
+                    [
+                        QueryOp::ScanNodes { .. },
+                        QueryOp::VectorSearch { k: 5, .. }
+                    ]
+                ),
+                "{ops:?}"
+            );
+        }
+        // A filter must run first, so the rows that pass are ranked.
+        let ops = ops("Documents WHERE year > 2000");
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [
+                    QueryOp::ScanNodes { .. },
+                    QueryOp::Filter(_),
+                    QueryOp::RankBySimilarity { top_k: Some(5), .. },
+                    QueryOp::Limit(5),
+                ]
+            ),
+            "{ops:?}"
         );
     }
 
@@ -1582,6 +1636,30 @@ mod phase4_vector {
                 .iter()
                 .any(|op| matches!(op, QueryOp::RankBySimilarity { .. }))
         );
+    }
+
+    #[test]
+    fn a_hybrid_rank_keeps_the_metric_of_the_distance_operator() {
+        use crate::core::vector::DistanceMetric;
+
+        for (op, want) in [
+            ("<=>", DistanceMetric::Cosine),
+            ("<->", DistanceMetric::Euclidean),
+        ] {
+            let sql = format!(
+                "SELECT * FROM nodes AS a MATCH (a)-[:KNOWS]->(b) \
+                 ORDER BY b.embedding {op} '[0.1, 0.2]'::vector LIMIT 10"
+            );
+            let query = parse_sql(&sql).unwrap();
+            assert!(
+                query.ops.iter().any(|o| matches!(
+                    o,
+                    QueryOp::RankBySimilarity { metric: Some(m), .. } if *m == want
+                )),
+                "{op}: {:?}",
+                query.ops
+            );
+        }
     }
 
     #[test]
@@ -1658,7 +1736,7 @@ mod phase4_vector {
         {
             assert_eq!(
                 *metric,
-                crate::index::vector::DistanceMetric::Euclidean,
+                Some(crate::index::vector::DistanceMetric::Euclidean),
                 "Should use Euclidean for <->"
             );
         } else {
@@ -1681,36 +1759,14 @@ mod phase4_vector {
         )
         .unwrap();
 
-        // SIMILAR_TO currently maps to a VectorSearch op
-        assert!(
-            query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::VectorSearch { .. }))
-        );
-    }
-
-    #[test]
-    fn test_parse_vector_knn_function_replaces_scan() {
-        let embedding: Arc<[f32]> = vec![0.1, 0.2, 0.3].into();
-        let mut params = HashMap::new();
-        params.insert("query".to_string(), SqlParameterValue::Embedding(embedding));
-
-        let query = parse_sql_with_params(
-            "SELECT * FROM KNN('Documents', 'embedding', $query, 10)",
-            params,
-        )
-        .unwrap();
-
-        // VectorSearch should be the first op, replacing ScanNodes
-        assert!(matches!(&query.ops[0], QueryOp::VectorSearch { .. }));
-        // No ScanNodes should remain
-        assert!(
-            !query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::ScanNodes { .. }))
-        );
+        // It filters the scanned rows; it does not search the index.
+        assert!(matches!(
+            query.ops.as_slice(),
+            [
+                QueryOp::ScanNodes { .. },
+                QueryOp::RankBySimilarity { top_k: None, .. }
+            ]
+        ));
     }
 
     #[test]
@@ -1728,25 +1784,35 @@ mod phase4_vector {
         )
         .unwrap();
 
-        // Should have a VectorSearch followed by a Filter(Gte score 0.8)
+        let [_, QueryOp::RankBySimilarity { threshold, .. }] = query.ops.as_slice() else {
+            panic!("Expected a scan and a rank, got: {:?}", query.ops);
+        };
+        let threshold = threshold.expect("threshold");
+        assert_eq!(threshold.op, ScoreComparison::Ge);
+        assert!((threshold.value - 0.8).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_similar_to_filters_the_rows_of_knn_function() {
+        let query = parse_sql(
+            "SELECT name FROM KNN('Documents', 'embedding', '[0.1, 0.2]'::vector, 10) \
+             WHERE price < 100 AND SIMILAR_TO(embedding, '[0.1, 0.2]'::vector, 0.8) LIMIT 5",
+        )
+        .unwrap();
+
         assert!(
-            query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::VectorSearch { .. }))
-        );
-        let has_score_filter = query.ops.iter().any(|op| {
             matches!(
-                op,
-                QueryOp::Filter(Predicate::Gte {
-                    key,
-                    value: PredicateValue::Float(t),
-                }) if key == "score" && (*t - 0.8).abs() < f64::EPSILON
-            )
-        });
-        assert!(
-            has_score_filter,
-            "Expected a Filter(Gte score >= 0.8) op, got: {:?}",
+                query.ops.as_slice(),
+                [
+                    QueryOp::ScanNodes { .. },
+                    QueryOp::VectorSearch { .. },
+                    QueryOp::Filter(_),
+                    QueryOp::RankBySimilarity { .. },
+                    QueryOp::Project(_),
+                    QueryOp::Limit(5),
+                ]
+            ),
+            "got: {:?}",
             query.ops
         );
     }
@@ -1808,37 +1874,22 @@ mod phase4_vector {
     }
 
     #[test]
-    fn test_knn_function_preserves_label_filter() {
-        let embedding: Arc<[f32]> = vec![0.1, 0.2, 0.3].into();
-        let mut params = HashMap::new();
-        params.insert("query".to_string(), SqlParameterValue::Embedding(embedding));
+    fn test_knn_function_searches_its_table() {
+        let query =
+            parse_sql("SELECT * FROM KNN('Documents', 'embedding', '[0.1, 0.2]'::vector, 10)")
+                .unwrap();
 
-        let query = parse_sql_with_params(
-            "SELECT * FROM KNN('Documents', 'embedding', $query, 10)",
-            params,
-        )
-        .unwrap();
-
-        // VectorSearch should be first
-        assert!(matches!(&query.ops[0], QueryOp::VectorSearch { .. }));
-
-        // FilterLabel should follow to scope results to 'documents'
-        let has_label_filter = query
-            .ops
-            .iter()
-            .any(|op| matches!(op, QueryOp::FilterLabel(l) if l == "documents"));
+        // The planner reads the label of the scan before the search.
         assert!(
-            has_label_filter,
-            "Expected FilterLabel('documents'), got: {:?}",
+            matches!(
+                query.ops.as_slice(),
+                [
+                    QueryOp::ScanNodes { label: Some(label) },
+                    QueryOp::VectorSearch { k: 10, .. },
+                ] if label == "Documents"
+            ),
+            "{:?}",
             query.ops
-        );
-
-        // No ScanNodes should remain
-        assert!(
-            !query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::ScanNodes { .. }))
         );
     }
 }

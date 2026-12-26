@@ -516,7 +516,7 @@ impl AletheiaDB {
         // true only for Cosine (HIGH-2). Reject other metrics rather than
         // clamping their (negative / unbounded) scores and silently nullifying
         // or distorting the similarity term.
-        if let Some(metric) = self.fused_index_metric()
+        if let Some(metric) = self.fused_index_metric(query.property_name())
             && metric != DistanceMetric::Cosine
         {
             return Err(FusionError::UnsupportedMetric { metric }.into());
@@ -562,12 +562,15 @@ impl AletheiaDB {
 
     /// The distance metric of the vector index a fused search would query.
     ///
-    /// A fused (current-state) search routes through the *default* vector
-    /// property (alphabetically first), so we report that index's metric.
-    /// Returns `None` when no vector index is configured (the subsequent
-    /// `similarity_search` then surfaces its own "no index" error).
-    fn fused_index_metric(&self) -> Option<DistanceMetric> {
-        let property = self.current.get_indexed_property_name()?;
+    /// That is the index of `property`, or of the default vector property
+    /// (alphabetically first) when the query names none. Returns `None` when
+    /// there is no such index (the subsequent `similarity_search` then surfaces
+    /// its own "no index" error).
+    fn fused_index_metric(&self, property: Option<&str>) -> Option<DistanceMetric> {
+        let property = match property {
+            Some(property) => property.to_string(),
+            None => self.current.get_indexed_property_name()?,
+        };
         self.list_vector_indexes()
             .into_iter()
             .find(|info| info.property_name == property)

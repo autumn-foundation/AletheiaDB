@@ -120,7 +120,7 @@ impl FilterScanFusion {
     fn fuse(&self, op: &LogicalOp) -> Option<LogicalOp> {
         match op {
             // Pattern: Filter(Eq { key, value }) over NodeScan { label: Some(l) }
-            // Skip pseudo-keys like "_label" which are internal label filters, not properties.
+            // Keys that start with `_` stay in the filter.
             LogicalOp::Unary {
                 op: filter @ UnaryOp::Filter(Predicate::Eq { key, value }),
                 input,
@@ -189,8 +189,8 @@ impl FilterScanFusion {
     }
 }
 
-/// The first conjunct that a `PropertyScan` can answer: an `Eq` on a real
-/// property (keys starting with `_`, such as `_label`, are internal filters).
+/// The first conjunct that a `PropertyScan` can answer: an `Eq` on a
+/// property whose key does not start with `_`.
 /// Returns its position, key and value. This rule cannot see which keys are
 /// indexed; physical planning may move the scan to a later conjunct whose
 /// equality index holds fewer nodes (`super::super::index_choice`).

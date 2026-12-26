@@ -39,15 +39,19 @@ use tracing;
 
 mod chain;
 mod hooks;
+mod node_candidates;
+mod range;
 mod reconstruct;
 mod slices;
 mod snapshot_policy;
 mod vector_timeline;
 
+pub(crate) use node_candidates::NodeCandidates;
+
 use chain::{ChainSlot, ChainTables};
 use hooks::{AnchorHookContext, HookMetrics};
 pub use hooks::{HookMetricsSnapshot, PreAnchorHook};
-pub(crate) use slices::UpdatePlan;
+pub(crate) use slices::{UpdatePlan, is_open_slice, plan_update};
 pub use snapshot_policy::SnapshotPolicy;
 use snapshot_policy::SnapshotPolicyRegistry;
 
@@ -758,7 +762,7 @@ impl HistoricalStorage {
     ///    id stored on the anchor), and
     /// 2. the **`NodeAnchorCreated` observer event** delivered right after the
     ///    anchor is stored, which the [`VectorIndexObserver`] reacts to by
-    ///    calling `create_snapshot_for_anchor`.
+    ///    asking for the same snapshot.
     ///
     /// A `Skip` node still forms its graph anchor normally; only these two
     /// vector-snapshot triggers are suppressed. The default policy is
@@ -1761,6 +1765,12 @@ impl HistoricalStorage {
         self.node_version_heads.keys().copied().collect()
     }
 
+    /// The number of nodes that have ever had at least one version recorded.
+    #[must_use]
+    pub fn versioned_node_count(&self) -> usize {
+        self.node_version_heads.len()
+    }
+
     /// Get the IDs of every edge that has ever had at least one version recorded.
     ///
     /// Used for bi-temporal schema discovery (Issue #3214): the caller reconstructs
@@ -1902,6 +1912,17 @@ impl HistoricalStorage {
         }
 
         acc.into_vec()
+    }
+
+    /// The newest transaction start of any version in the hot tier, or `None` if
+    /// there is none. An O(V) walk.
+    pub(crate) fn newest_transaction_start(&self) -> Option<Timestamp> {
+        let nodes = self.node_versions.values().map(|v| &v.temporal);
+        let edges = self.edge_versions.values().map(|v| &v.temporal);
+        nodes
+            .chain(edges)
+            .map(|temporal| temporal.transaction_time().start())
+            .max()
     }
 
     /// Derive the interned [`NamespaceId`] of a node version (Issue #3349, PR3c).
@@ -3811,6 +3832,7 @@ impl HistoricalStorage {
                 (tx.start(), tx.end()),
             );
         }
+        rebuilt.shrink_to_fit();
         self.temporal_adjacency_index = Some(Arc::new(rebuilt));
     }
 

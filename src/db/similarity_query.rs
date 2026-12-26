@@ -7,7 +7,7 @@
 //!
 //! [`SimilarityQuery`] replaces that surface with a single extensible builder that is
 //! passed to [`AletheiaDB::similarity_search`](crate::AletheiaDB::similarity_search).
-//! Adding a new filter (e.g. a property selector or a score threshold) becomes a new
+//! Adding a new filter (e.g. a score threshold) becomes a new
 //! builder method rather than a new top-level database method.
 //!
 //! # Examples
@@ -23,6 +23,11 @@
 //!     SimilarityQuery::from_embedding(&embedding)
 //!         .k(10)
 //!         .with_label("Document"),
+//! )?;
+//!
+//! // Search the index of one property when several are enabled.
+//! let similar = db.similarity_search(
+//!     SimilarityQuery::from_embedding(&embedding).property("title_embedding").k(10),
 //! )?;
 //!
 //! // Temporal search at a point in time.
@@ -56,6 +61,7 @@ pub enum SimilaritySource {
 pub struct SimilarityQuery {
     source: SimilaritySource,
     k: usize,
+    property: Option<String>,
     label: Option<String>,
     timestamp: Option<Timestamp>,
     /// Optional provenance-weighted fusion policy (Issue #3372). When set, pass
@@ -75,6 +81,7 @@ impl SimilarityQuery {
         Self {
             source: SimilaritySource::Node(node_id),
             k: DEFAULT_K,
+            property: None,
             label: None,
             timestamp: None,
             #[cfg(feature = "semantic-retrieval-fusion")]
@@ -89,6 +96,7 @@ impl SimilarityQuery {
         Self {
             source: SimilaritySource::Embedding(embedding.into()),
             k: DEFAULT_K,
+            property: None,
             label: None,
             timestamp: None,
             #[cfg(feature = "semantic-retrieval-fusion")]
@@ -99,6 +107,16 @@ impl SimilarityQuery {
     /// Set the maximum number of results to return (defaults to [`DEFAULT_K`]).
     pub fn k(mut self, k: usize) -> Self {
         self.k = k;
+        self
+    }
+
+    /// Search the vector index of this property.
+    ///
+    /// Without it, the search uses the default index: the alphabetically first
+    /// indexed property. Name the property when the database has more than one
+    /// vector index.
+    pub fn property(mut self, property: impl Into<String>) -> Self {
+        self.property = Some(property.into());
         self
     }
 
@@ -122,6 +140,11 @@ impl SimilarityQuery {
     /// The configured result limit.
     pub(crate) fn limit(&self) -> usize {
         self.k
+    }
+
+    /// The configured vector property, if any.
+    pub(crate) fn property_name(&self) -> Option<&str> {
+        self.property.as_deref()
     }
 
     /// The configured label filter, if any.

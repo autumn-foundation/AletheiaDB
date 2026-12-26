@@ -66,7 +66,7 @@ tempfile = "3.27"
 tokio = "1.52"
 toml = "1.1"
 tower = "0.5"
-tower-http = "0.6"
+tower-http = "0.7"
 tracing = "0.1"
 zeroize = "1.8"
 
@@ -739,6 +739,18 @@ required-features = ["mcp-server"]
 name = "bolt_mcp_traverse_workload"
 required-features = ["mcp-server"]
 
+# Bolt profiling workload for the MCP "what changed?" session: `list_changes`,
+# `get_node_history`, `diff_node_versions` and `get_node_at_time`.
+[[example]]
+name = "bolt_mcp_history_workload"
+required-features = ["mcp-server"]
+
+# Bolt profiling workload for the MCP `query` tool: Cypher and AQL statements
+# that return whole nodes, projected columns, several variables, and counts.
+[[example]]
+name = "bolt_mcp_query_workload"
+required-features = ["mcp-server", "cypher"]
+
 # Bolt profiling workload for the token-budget response shaper's rung-4
 # array-truncation binary search (Issue #3353).
 [[example]]
@@ -849,6 +861,20 @@ name = "mcp_round_trip"
 harness = false
 path = "benches/mcp_round_trip.rs"
 required-features = ["mcp-server", "config-toml"]
+
+# Timeout-race worker cost of a cheap MCP read, one and four callers (Issue #4104).
+[[bench]]
+name = "mcp_timed_reads"
+harness = false
+path = "benches/mcp_timed_reads.rs"
+required-features = ["mcp-server"]
+
+# Cost of a cursor page by its depth in the scan (Issue #3360).
+[[bench]]
+name = "mcp_cursor_paging"
+harness = false
+path = "benches/mcp_cursor_paging.rs"
+required-features = ["mcp-server"]
 
 # Crypto-shred designation overhead + non-designated zero-regression (Issue #3665, AC8).
 # Quantifies sealed-write latency/throughput vs plain writes and the <2us

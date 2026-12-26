@@ -7,16 +7,508 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
+  import --mode history` with no database configured is refused like the other
+  verbs.
+- Recheck schedule (experimental, `semantic-temporal`):
+  `AletheiaDB::recheck_schedule(&RecheckQuery)` answers "which facts should I
+  check again, and when?". Each fact of a cohort is dated by when the
+  probability that it is still true, given when it was last confirmed, falls to
+  a floor. Writing a value again confirms it and moves its date. A future
+  as-of time forecasts what will be overdue. Read-only.
+- Source track record (experimental, `semantic-temporal`):
+  `AletheiaDB::source_track_record(&TrackRecordQuery)` answers "how often has
+  this source been right?". Every property value a write set is a claim that
+  later writes leave standing (`holds`), overtake (`outdated`), correct
+  (`mistaken`) or delete (`withdrawn`). Per source: the counts, the mistakes
+  with the write that corrected each, stated confidence against outcome, and
+  the confidence its record supports. Read-only.
 ### Fixed
 
+- **A large store opens again.** The load of a data directory had size limits
+  that the save did not know, so a store past one closed without an error and
+  did not open again. The first one reached was the string table, at 256 MiB
+  (about 2 million records). The loads now have no size limit: string table,
+  graph, version history, vector files, manifest, WAL segments, sidecars, the
+  subject keyring and backups. A store that was locked out opens with this
+  version, without a repair (ADR-0085).
+- A string table save that fails is tried again before another index file is
+  written.
 - A read tool no longer adds its caller-supplied label to the process-global
   string interner. `list_nodes` with a label filter (MCP, the daemon's
   `GET /nodes` and `/mcp`) interned the label, and so did the vector search
   label filter (`find_similar_*_with_label`). The interner never evicts, so a
-  reader could fill it — blocking every writer's next new label with
-  `FAILED_PRECONDITION` and wasting memory until restart. These read paths now
-  resolve the label with `get_id` (a label no node carries matches nothing),
-  like every other read, and never intern.
+  reader holding only a read credential could grow it without bound — now that
+  the interner is uncapped by default, that is unbounded process memory from
+  read requests; with a configured `max_interned_strings` bound it instead
+  fills the bound and blocks every writer's next new label. These read paths
+  now resolve the label with `get_id` (a label no node carries matches
+  nothing), like every other read, and never intern.
+
+### Changed
+
+- **The string interner has no cap by default.** `max_interned_strings` was
+  10,000,000. A store that reached it stopped saving its indexes. The setting
+  stays for a deployment that wants a bound.
+- Removed the public constants `MAX_STRING_COUNT`, `MAX_STRING_LENGTH`,
+  `MAX_GRAPH_INDEX_FILE_SIZE`, `MAX_GRAPH_DECOMPRESSED_SIZE`,
+  `MAX_VECTOR_INDEX_FILE_SIZE`, `MAX_TEMPORAL_INDEX_FILE_SIZE`,
+  `MAX_STRING_INTERNER_FILE_SIZE`, `MAX_MANIFEST_FILE_SIZE` and
+  `MAX_MMAP_FILE_SIZE` from `storage::index_persistence`.
+
+### Changed
+
+- **AQL `WINDOW` queries walk each history once, not once per window.** For
+  every window, the query searched all versions of every matched entity and
+  looked each property up by name again, under the history read lock. It now
+  goes through the versions once and reads a property once per version. On the
+  window workload (monthly, weekly and daily windows over 2,000 accounts), the
+  queries run 38% fewer instructions. Results are unchanged.
+- **The MCP `query` tool answers with less than half the work.** Each row of a
+  Cypher or AQL result was copied through up to three JSON trees and printed
+  twice, once only to measure it. The rows now print once, straight from the
+  query result, and printing stops at the result-byte cap. An agent session of
+  six statements runs 56% fewer instructions and makes 76% fewer allocations.
+  The responses are unchanged.
+- **The embedding history of one node reads only that node's vectors.**
+  `track_drift_in` and `semantic_evolution_in` loaded the vectors of every node
+  in the temporal vector index, and every vector that changed after that, to
+  answer for one node. They now follow the one node. On an index of 2,000
+  documents with 873 snapshots, a drift query runs 81% fewer instructions and
+  makes 84% fewer file reads. Results are unchanged.
+- **The MCP history tools answer with half the work.** `list_changes`,
+  `await_changes`, `get_node_history`, `get_edge_history` and the
+  `get_*_at_time` family built each response as a JSON tree, copied it into a
+  second tree, printed it, and dropped both. They now print the rows straight
+  from their types. An agent session that pages the changefeed and then looks
+  into the changed nodes runs 49% fewer instructions and makes 83% fewer
+  allocations. The responses are unchanged.
+- **A reopened database takes less memory.** A property map of up to 64
+  properties is a sorted list with one slot per property, not a hash table
+  with a power-of-two number of buckets. The per-entity lists of the temporal
+  indexes start with one slot. A start releases the data of each index file
+  as it restores it.
+- **Startup reads the WAL without holding all of it.** With an index snapshot
+  on disk and no encryption, an entry below the snapshot LSN is decoded,
+  checked and released segment by segment. All of them stayed in memory while
+  the snapshot loaded before.
+- `PropertyMapBuilder::build` keeps no unused capacity.
+- **AQL temporal joins read a shared entity's history once per query.** An
+  `ALIGN` query rebuilt the history of every participant for every matched
+  row, so a customer with 300 orders was read 300 times, under the history
+  read lock. It is now read once. On the temporal join workload, the queries
+  run 60% fewer instructions and rebuild 82% fewer versions. Results are
+  unchanged.
+- **A restart no longer holds properties and strings twice.** A write gives
+  the current state and the newest version one property map, but a start
+  built one for each from its own file. The string table of the directory
+  also kept its own copy of every interned string. Both now share. On a
+  store of 173,000 nodes and 592,000 edges, a restarted process holds 18%
+  less memory (3,865 to 3,182 MiB).
+- **Point-in-time finds make far fewer allocations.** Every as-of read of a
+  node or edge put the version it found in a one-element heap list.
+  `TemporalIndexes` now keeps up to two visible versions inline. On the
+  point-in-time find workload (`find_nodes_at_time`,
+  `find_nodes_by_property_at`, `schema_as_of`), the reads make 97% fewer
+  allocations and run 16% fewer instructions.
+### Added
+
+- Verification priority (experimental, `semantic-reasoning`):
+  `AletheiaDB::verification_priority(&VerificationQuery)` ranks the premises
+  of one conclusion by how far re-checking each could move it: the
+  conclusion's computed confidence if the premise is confirmed (confidence
+  `1.0`) and if it is refuted (retracted), the spread between them, and
+  whether the answer decides the side of an optional threshold. Read-only.
+- Breaking sets (experimental, `semantic-reasoning`):
+  `AletheiaDB::breaking_sets(&BreakingSetQuery)` answers "how many premises
+  must be wrong before this conclusion falls below a line, and which ones?".
+  It lists the minimal sets of premises that, discredited together (read at
+  confidence `0.0`), put the conclusion's computed confidence below the
+  threshold, smallest first, within a size and an evaluation budget.
+  Read-only.
+- The MCP `query` tool takes `use_cursor` and `cursor` for unsorted AQL and
+  Cypher results. All pages read one snapshot. `ORDER BY`, `DISTINCT`,
+  aggregates and vector ranking return `unsupported_construct` (Issue #3360,
+  ADR-0084).
+- MCP cursor pages start at the last id of the page before, so a deep page
+  costs about as much as an early one. `list_nodes` and `find_nodes_at_time`
+  cursors also continue past the 50,000-candidate cap; a page that reaches it
+  can be short and still carry a `cursor` (Issue #3360).
+### Fixed
+
+- **Security (provenance hash chain):** `verify_chain` now fails when the files
+  on disk were edited where no sealed leaf looks. Before, three kinds of edit
+  changed what the database answers and still verified as `PASS`: a forged
+  version dated before the chain head, a changed carry-forward version (what
+  the database answers for a valid time before the latest update), and a
+  changed current-state copy (what `get_node`, listings and traversals
+  answer). Verification now derives that state from the sealed versions and
+  compares. A chain created by an earlier release can name a genuine version
+  as never sealed: check it, then start a new chain
+  ([guide](docs/guides/provenance-hash-chain.md#v1-limitations)).
+- Transactions committed with `WriteTransaction::commit`, and transactions a
+  replica applied before its promotion, are now sealed into the provenance hash
+  chain. Before, only `AletheiaDB::write` sealed a transaction at once; the
+  others waited for the next open, or were never sealed.
+- `verify_chain` no longer reports tampering after a backfill followed by an
+  ordinary update of the same entity. A chain rebuilt after a crash no longer
+  seals carry-forward versions, which the live chain never holds.
+- A variable-length hop with a minimum of 0 includes the start node, in Cypher
+  and AQL. `MATCH (c)-[:PARENT_OF*0..3]->(d)` left out `c` itself, and `*0`
+  matched nothing (Issue #4202).
+- The Cypher example with `FOR SYSTEM_TIME AS OF` in the MCP `query` guide
+  parses. It had `WHERE` after the temporal clause, which the parser refuses.
+- The temporal adjacency index loads up to the size limit of the version
+  history file (2 GB). The limit was 10 MB, so a graph of a few hundred
+  thousand edges printed a load failure on every start, and lost the AS OF
+  edges of versions that are only in the cold tier.
+- The `aletheia` CLI uses the same check as the servers to decide whether a
+  live daemon owns a data directory. On Windows its own copy ran whichever
+  `tasklist` came first in the search order, and read a failed run as "no
+  daemon" (Issue #4061).
+- `aletheia restore --wal-archive <dir> --latest` keeps a unique constraint
+  that was declared or dropped after the last committed transaction. The
+  restore exited 0 without it, so the restored database accepted duplicates.
+  The window that `--dry-run` reports now ends at such a change (Issue #4192).
+  A point-in-time restore also keeps a constraint that the base backup holds
+  when the archive lacks the older segment that declared it.
+- `Archetype::analyze` (experimental, `semantic-characterization`) no longer
+  panics when a node's vector contains NaN or infinity. It returns
+  `VectorError::InvalidVector`, which names the node and the property. It
+  returns the same error when the sum of the vectors overflows `f32`, which
+  gave wrong scores before (Issue #4111).
+- MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
+  budget error reports now succeeds. Only the `min_viable_tokens` form was
+  checked, so a `query` could be refused a second time with a minimum 4 bytes
+  higher. (#4093)
+- MCP token budgets: the fetch handle of a row that was read at a past time
+  returns the version that the row showed. It was a plain `get_node` or
+  `get_edge`, so after a later write it returned the current version, or
+  `NOT_FOUND` after a delete. This affected `find_nodes_at_time`, `traverse`,
+  `hybrid_query` and `query` at a past time, and cursor pages. (#4224)
+### Changed
+
+- **Breaking (Rust API):** `query::ir::Predicate` has two new variants,
+  `HasLabel` and `HasNodeId`. An exhaustive `match` on it must handle them.
+- AQL refuses an inline `id` that is not a node id, such as `(n {id: 'x'})` or
+  an unbound `$param`. Before, the `id` was ignored and every node matched.
+
+### Fixed
+
+- AQL and single-variable Cypher apply the label of every node in a `MATCH`
+  pattern. `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` returned people
+  too, because only the first node's label was used. This covers middle nodes,
+  variable-length hops and `OPTIONAL MATCH`. AQL also applies the inline
+  properties of later nodes, where `id` is the node id as on the first node
+  (#4116).
+- A label filter that runs after the scan matches. AQL
+  `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
+  `KNN('table', ...)` returned no rows (#4121).
+- Knowledge half-life (experimental, `semantic-temporal`): writing a record's
+  current values again no longer ends its lifespan in a label or edge-type
+  cohort, so facts that are checked often no longer look volatile.
+  `fact_freshness` and `staleness_inventory` measure age from when the fact
+  began, not from the last time it was written (Issue #4204).
+- A temporal vector snapshot shows whole commits. A commit that made a history
+  anchor (every create, and every few versions of a node) took its
+  snapshot before its own vectors were in the index. `find_similar_as_of_in`,
+  `track_drift_in`, `semantic_evolution_in` and `find_drift_in` then gave old
+  vectors for that time, or only a part of a transaction with several writes.
+  Replicas are fixed too (Issue #4227).
+- Counterfactual replay (experimental, `semantic-temporal`): a view that
+  excludes nothing now equals the real database. An entity with a backdated
+  update was missing from the view, and reads before a later update's valid time
+  found nothing. Without the excluded writes, a backdated update or a retraction
+  now covers the time it would have covered. A replay no longer fails when part
+  of an entity's history is in cold storage (Issue #4215).
+- Cypher `[:A|B]` follows edges of every listed type in single-variable
+  queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
+  variable-length). It followed only the first type, so rows were missing and
+  `A|B` and `B|A` gave different answers. `MATCH (n:A:B)` with two different
+  labels now matches no node; it returned every `A`. For code that builds
+  query plans by hand: `QueryOp` has a new `TraverseAnyOf` variant, and the
+  `label: Option<String>` field of the plan-level traversal operators
+  (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
+  `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
+  `labels: Vec<String>`, where empty means every edge (Issue #4120).
+- Cypher `SKIP` with `LIMIT` pages a vector `ORDER BY`. The ranking kept only
+  `LIMIT` rows and `SKIP` then dropped them, so page 2 of a ranked search was
+  always empty (#4186).
+- Unique constraints bind after replica promotion (#4059). A promoted replica
+  accepted a duplicate of a replicated value, and could refuse a value that
+  replication had freed. Promotion now rebuilds the reservations from current
+  state and writes the replicated constraint set to the local WAL, so that it
+  also survives a restart. A debug build no longer panics when it promotes a
+  replica that was bootstrapped from a snapshot with a unique constraint.
+- A replica keeps its unique constraints when it restarts (#4160). It lost each
+  constraint that it had received by streaming, and brought back each one that
+  the primary had dropped, so a later promotion accepted duplicates or refused
+  valid writes. The replica now records the constraint set with its index
+  snapshot, in `indexes/replicated_constraints.idx`. A replica that restarted
+  on an earlier version has already lost them: bootstrap it again.
+- A restarted replica no longer skips writes of the primary (#4160). A replica
+  bootstrapped from a snapshot with unique constraints could record its local
+  WAL position as its resume point. That position can be ahead of what it had
+  applied, and the restart skipped the writes between the two with no error.
+- **Breaking:** AQL, SQL and single-pattern Cypher `WHERE` compare an integer
+  and a float by value for `=`, `<>` and `IN`, as openCypher, multi-pattern
+  Cypher and `<=`/`>=` already did (#4068). A stored `30.0` did not match
+  `n.x = 30` and did match `n.x <> 30`. The comparison is exact in every
+  evaluator, ranges included: above 2^53 an integer no longer equals the float
+  it would round to. A property index answers these predicates, and now also
+  holds floats, so `ValueKey` has a new `Float` variant.
+  `find_nodes_by_property` and `list_nodes` keep their type-strict match.
+- A commit that returns an error after its writes are visible is now treated
+  as applied everywhere. This happens when a `GroupCommit` flush wait fails or
+  a temporal vector snapshot fails. Changefeed subscribers never got such a
+  commit, and their resume token moved past it. A unique constraint also
+  accepted a duplicate of its values, and a tenant's quota did not count its
+  nodes and edges (Issue #4183).
+- The changefeed works on a read replica (#4184). A read on the replica moved
+  the resume token of the next subscription past commits that had not arrived
+  yet, so the catch-up loop lost them, and nothing was delivered live. The
+  token now comes from the newest replicated commit, and the replica delivers
+  each replicated batch to `subscribe_changes`, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`.
+- Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
+  worker threads instead of starting one per call. With four concurrent
+  callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
+  one caller waits about half as long. The timeout, the in-flight cap and every
+  response are unchanged. See ADR-0081 (Issue #4104).
+### Fixed
+
+- A Cypher `RETURN` with a vector score alias answers with every item. Through
+  the MCP `query` tool, `RETURN d, vector.cosine(d.embedding, $q) AS score ORDER
+  BY score DESC` gave the score without the node, and `d.n` beside a score was
+  lost on every surface. An item that the row cannot hold (a literal, `id(d)`, a
+  second vector function, a variable that is not the matched node, a repeated
+  column name) is now an error. The public `QueryRow` has a new field,
+  `entity_names` (Issue #4147).
+- A Cypher `RETURN` gives its vector score without an `ORDER BY` on that score.
+  `RETURN d, vector.cosine(d.embedding, $q) AS s` lost `s` with no error, as did
+  the same query with `ORDER BY d.n`. Each matched node keeps its row, and a
+  node with no vector has a null score. Two vector functions in one `RETURN`, or
+  one that differs from the `ORDER BY` function, are now an error also without
+  an alias. The public plan enums have a new step: `QueryOp::ScoreBySimilarity`,
+  `UnaryOp::VectorScore` and `PhysicalOp::VectorScore` (Issue #4187).
+- A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
+  `BETWEEN` (#4148). Its first node was read from the current state, so a
+  question about the past got today's nodes with no error. It now reads the
+  nodes `MATCH` reads, and gives one null row when there are none. `EXPLAIN`
+  shows the node scan under `OptionalApply`. In the Rust API, the physical plan
+  step `OptionalPhysicalStep::Scan` no longer has a `label`: the scan is the
+  `input` of `PhysicalOp::OptionalApply`.
+### Changed
+
+- **Breaking:** `QueryOp::VectorSearch.metric` and
+  `QueryOp::RankBySimilarity.metric` (and their logical-plan forms) are now
+  `Option`: `None` means the metric of the vector index. AQL `RankClause` has a
+  new `metric` field.
+- `rank_by_similarity`, `traverse_and_rank` and AQL `RANK BY SIMILARITY` score
+  with the metric of the vector index. They used cosine on every index. On an
+  index with a Haversine, Hamming, Tanimoto or custom metric they are refused
+  unless the query names a metric.
+
+### Added
+
+- AQL `RANK BY SIMILARITY TO <embedding> USING <metric>`, and
+  `RankBySimilarityBuilder::metric`.
+
+### Fixed
+
+- `aletheia restore --wal-archive <dir>`, with `--latest` or no target, restores
+  the backup when nothing was committed after it (Issue #4193). It refused its
+  own target and named a window that ended before it started. `--dry-run` now
+  reports `latest` equal to `earliest` and a null `resolved_stop` there.
+- A transaction with more than about 1,022 writes commits with the default WAL
+  configuration (#4106). The commit failed with `CapacityExceeded` when the
+  transaction had more WAL entries than one stripe has slots
+  (`stripe_capacity`, default 1,024). The limit is now
+  the 50,000 operations that a transaction accepts. Applies to
+  the `Synchronous`, `GroupCommit` and `AsyncBatched` modes; `Async` was not
+  affected.
+- A vector search that names a metric the index does not have gives the rows of
+  that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
+  `find_similar_with_metric` ignored it and returned the index's order. Such a
+  search is now exact: it scans the nodes, and the plan shows
+  `ExactVectorSearch`.
+- A query on the default vector property reads `embedding`. With several vector
+  indexes it read the property that is first in the alphabet.
+- `RETURN DISTINCT` in multi-variable Cypher `MATCH`, in Cypher `UNWIND` and in
+  AQL that returns properties of several variables no longer keeps equal
+  numbers of different types apart (#4076). `2` and `2.0` are one value, and so
+  are `0` and `-0.0`, as grouping and `count(DISTINCT ...)` already said. The
+  first occurrence is the one returned. Lists inside a row or a grouping key
+  compare the same way, element by element.
+- The changefeed catch-up loop no longer skips changes that commit while a
+  subscription is being created (#4063). `subscribe_changes` now waits for a
+  commit in progress, so each commit is either visible to `list_changes` or
+  delivered live. This covers the Rust API, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`. `await_changes` also returns changes
+  whose commit timestamp is ahead of the wallclock; before, it skipped them or
+  refused its own `resume_token`.
+### Fixed
+
+- MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or
+  `find_nodes_at_time` page returned rows past the page the caller asked for,
+  because it kept the original `limit`. It now stops where that page stopped
+  (Issue #4094).
+- MCP token budgets: a cut page resumes at the first dropped row in two more
+  cases (Issue #4164). The resume call of a page with a provenance filter
+  returned rows again that the page had kept. On a cursor page, the resume call
+  started the page over, and the page's `cursor` skipped the dropped rows. Both
+  now carry on from the cut, and a cut last page gets a `cursor` too.
+- MCP cursors: a scan with a transaction time ahead of now no longer sees writes
+  made after its first page (Issue #4225). `find_nodes_at_time`, `traverse` and
+  `query` lower such a time to the moment of the first page and show it in
+  `snapshot_transaction_time`.
+- **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
+  Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
+  insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
+  These keys gave wrong rows and are now errors:
+  - a name that is neither an alias nor a variable, such as `ORDER BY age`
+    (write `ORDER BY n.age`), or `ORDER BY zz.age` with no `zz`;
+  - an alias that `RETURN` gives to two different expressions;
+  - a whole node or relationship (`ORDER BY n`);
+  - in Cypher, a key that an aggregating `RETURN` does not return, and a
+    variable other than the last node after `OPTIONAL MATCH`.
+- MCP and HTTP `hybrid_query` applies every argument to every combination
+  (Issue #4118). It used to read only the arguments of one entry point and
+  silently ignored the rest:
+  - `top_k` bounds the result in every namespace scope. Without `top_k`, a
+    vector query returns at most 10 rows, as `namespace: "all"` already did.
+  - `query_embedding` ranks a start node or a traversal, and each row has its
+    `similarity_score`.
+  - `filter_label` filters vector searches and traversals.
+  - `vector_property` names the index that is searched.
+  - `valid_time` and `transaction_time`, alone or together, apply to every
+    query. A traversal with both times returned the start node.
+  - The provenance filter runs before `limit` on traversals and label scans.
+  - An argument with no effect is an `INVALID_ARGUMENT`, for example `top_k`
+    without `query_embedding`.
+- MCP token budgets: a request with long arguments (a long label or filter
+  value) could be refused as too small a budget although fewer rows would have
+  fit. The cut now counts the resume call at its real size.
+- AQL `ORDER BY` reads a property that `RETURN` does not name (Issue #4084).
+  `MATCH (n:P) RETURN n.name ORDER BY n.age DESC LIMIT 10` ignored the sort and
+  returned 10 arbitrary rows; it now returns the names of the 10 oldest, also
+  with `DISTINCT`.
+- `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
+  that a tool does not take on every plain HTTP tool route, writes included.
+  History, lineage, `/changes`, the `at_time` and `diff` routes and others
+  dropped the key and answered as if it was not sent (#4150).
+- `ORDER BY` on a property that holds several types, such as numbers and a
+  string, now sorts. The comparators called values of different types equal,
+  which is not a total order: under 21 rows the numbers came back out of order,
+  and from 21 rows the sort could panic (`INTERNAL` over MCP and HTTP, a panic
+  in the caller's thread in Rust). AQL, SQL and Cypher now use one openCypher
+  order. Ascending: lists, vectors, byte arrays, strings, booleans, numbers,
+  null. An integer and a float compare by exact value, `NaN` is above every
+  other number, and a stored null sorts with a missing property. `min` and
+  `max` use the same order, so on mixed values they no longer depend on input
+  order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
+  (Issue #4075).
+
+### Added
+
+- `SimilarityQuery::property`, `AletheiaDB::find_similar_in_scoped`,
+  `AletheiaDB::find_similar_by_embedding_in_scoped`, and
+  `HighlanderDetector::find_duplicates_in` choose the vector index to search by
+  property name. The Python `find_similar` and `find_similar_by_vector` take
+  `property=`. (#4117)
+- `QueryBuilder::distinct()` keeps one row per entity.
+
+### Fixed
+
+- A single-hop pattern in AQL, Cypher, SQL `MATCH` and `QueryBuilder` gives one
+  row per matching edge, as in openCypher (Issue #4100). Before, parallel edges
+  to one node gave one row and a self-loop gave none, unless the query read an
+  edge property, so `RETURN COUNT(r)` was too low and an always-true `WHERE`
+  raised it. An undirected hop gives a self-loop once. The single hops of one
+  pattern no longer cross the same edge twice, so `(a)-[:R]->(b)<-[:R]-(c)` does
+  not bind `c` to `a` through one edge. Each SQL `MATCH` clause is separate, so
+  it can cross an edge that an earlier one crossed. Use `RETURN DISTINCT` or
+  `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
+  `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
+  node once. Variable-length patterns do not change.
+  `QueryRow` has a new private field: build a row with a constructor, then set
+  its public fields.
+- SQL `MATCH` queries read the node that each alias names (Issue #4146). In
+  `FROM person AS a MATCH (a)-[:KNOWS]->(b)`, the `a` in `WHERE a.age = 30`,
+  `ORDER BY a.age` and `SELECT a.*` was ignored and the last node was read, so
+  the query returned wrong rows. A second `MATCH (a)-[...]->(c)` now starts
+  from `a`, `ORDER BY a.embedding <=> ...` ranks by `a`, `<->` ranks by
+  Euclidean distance, `OFFSET` counts ranked rows, and `SIMILAR_TO` works in
+  a `MATCH` query, where it matched nothing. `*` and a column without an alias
+  still read the last node. **Behavior change:** an unknown alias, a condition
+  on two nodes joined with `OR` or `NOT`, a pattern that ends at a bound node,
+  a label inside a pattern node, `MATCH` over `FROM edges`, and a `SELECT` item
+  that is not a column (such as `COUNT(*)`) are now errors in a `MATCH` query
+  instead of wrong rows.
+
+- SQL queries without `MATCH`: `SIMILAR_TO` and `SELECT column AS alias` return
+  the right rows (Issue #4158). `WHERE SIMILAR_TO(vec, ..., 0.5)` matched
+  nothing. It now tests every row, not the nearest 100, and can be joined with
+  `AND` on either side. `SELECT name AS n` dropped the value. The returned node
+  now keeps the property, under its stored name `name`, and `ORDER BY` can read
+  the alias or a column that `SELECT` does not name. **Behavior change:**
+  `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
+  error.
+- SQL reads labels that have an uppercase letter (Issue #4176).
+  `SELECT * FROM Person`, `FROM "Person"` and `KNN('Person', ...)` lowercased
+  the name and scanned `person`, so they found nothing. The name now keeps its
+  case, and a quoted name can be any label, such as `FROM "Order Line"`.
+  `nodes` and `edges` still match in any case. **Behavior change:** `FROM
+  Person` no longer returns nodes with the label `person`.
+- SQL `ORDER BY vec <=> ...` and `<->` without `MATCH` rank the rows of the
+  query (Issue #4168). The table was ignored, and `LIMIT` applied before
+  `WHERE`, so `FROM thing ORDER BY vec <=> $v` returned other labels and a
+  selective `WHERE` could return nothing. `FROM KNN('table', ...)` now finds the
+  `k` nearest rows of the table, not those of the table among the `k` nearest
+  nodes. Without a `WHERE` the vector index still answers the search. With one,
+  every row that passes is scored, and a `<->` score is `1 / (1 + distance)`, as
+  in a `MATCH` query. In the query plan, a `VectorSearch` right after a
+  `ScanNodes` searches the label of the scan. **Behavior change:** both forms
+  over `FROM edges` are now an error; they returned nodes.
+- Vector searches use the index of the property the caller names. The MCP tools
+  `find_similar`, `semantic_search`, and `find_duplicate_candidates` searched
+  the alphabetically first vector index whatever `property_name` said, so a
+  database with more than one index got a confident ranking from the wrong
+  embeddings, or a dimension mismatch. (#4117)
+- `similar_to` on a named property works when another vector index sorts before
+  it. It was refused. (#4117)
+- `belief_revisions` and the `get_belief_revisions` MCP tool report a backdated
+  update as a `correction` when a later value already exists (#4195). They
+  reported a `retraction` that removed every property. A revision after such an
+  update is now compared with the entity's current state, not with the backdated
+  value. `contradiction_genealogy` gives the same claim origin.
+  `knowledge_half_life`, `fact_freshness` and `staleness_inventory` no longer
+  end a lifespan at a backdated update, or date the current fact from it.
+
+### Fixed
+
+- A relationship pattern under `BETWEEN` now follows the edges that were valid
+  in the range, in Cypher, AQL and SQL (#4149). It followed the current edges,
+  so it missed edges that had ended and returned edges that began later. A
+  path matches if all its nodes and edges are valid together at one instant of
+  the range or more. The same holds for `OPTIONAL MATCH` hops and
+  variable-length patterns. A single hop gives one row for each state of each
+  edge and target node in the range.
+- A lookup by node id under `BETWEEN` now reads the range (#4149). It returned
+  the current node, whatever the range.
+- `BETWEEN` with an explicit transaction time (`QueryBuilder`) kept only the
+  transaction time and read the range as "now".
+
+### Changed
+
+- A transaction-time range (`FOR SYSTEM_TIME BETWEEN` in SQL,
+  `transaction_time_between` in `QueryBuilder`) on a lookup by id or a
+  traversal is now refused with `UnsupportedFeature`, as on a label scan. It
+  was answered from the current state.
+- `PhysicalOp::IndexedTraversal` and `OptionalPhysicalStep::Traverse` hold
+  their `temporal_context` as `Option<ReadTime>`, not a pair of timestamps, and
+  `PhysicalOp` has a new variant, `TemporalNodeRangeLookup`. This matters only
+  to code that builds or matches physical plans by hand.
 
 ## [0.5.0] - 2026-12-23
 
@@ -82,6 +574,26 @@ SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
 
 **Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
 In short:
+
+- An AQL `WINDOW` query is now bounded by the query limits. The temporal-window
+  operator allocates one accumulator per (window × aggregate) before it reads
+  any stored data; only the window count was capped (`MAX_WINDOWS`), so a short
+  query naming many aggregates over a wide, fine-grained range asked for
+  hundreds of megabytes over an empty database. The converter now caps the
+  window × aggregate product at `MAX_WINDOWS` and refuses an over-cap query with
+  `INVALID_ARGUMENT`, allocating nothing. The `WINDOW` and `ALIGN` drains also
+  poll the query deadline while they hold the `historical` read lock, so a
+  timed-out query stops and releases the lock instead of running its whole grid
+  under a detached worker and starving writers. Reachable from the `query` MCP
+  tool, the daemon `POST /query`, and the Rust query API by any key that may
+  read (`tests/warden_window_limits.rs`).
+
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
 
 - Drift monitors (experimental, `semantic-temporal`): a corrupt, unreadable or
   newer-version `drift_monitors.json` now logs a warning when it is moved

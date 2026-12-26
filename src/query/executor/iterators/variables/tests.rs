@@ -96,3 +96,29 @@ fn a_limit_hint_reaches_the_input() {
     iter.limit_hint(3);
     assert_eq!(hint.load(std::sync::atomic::Ordering::Relaxed), 3);
 }
+
+#[test]
+fn a_scored_return_keeps_the_entity_and_orders_the_columns() {
+    let mut scored = row(1);
+    scored.columns = Some(vec![("s".to_string(), PropertyValue::Float(0.5))]);
+    let property = |key: &str| ReturnedItem {
+        output_name: format!("a.{key}"),
+        ..item("a", Some(key))
+    };
+    let op = VariableOp::ReturnScored {
+        items: vec![property("x"), item("a", None), property("gone")],
+        score_at: 1,
+    };
+    let out = apply(op, scored).unwrap();
+    assert_eq!(out.entity.node_id(), NodeId::new(1).ok());
+    assert_eq!(out.entity_names, ["a"]);
+    assert!(out.bindings.is_none());
+    assert_eq!(
+        out.columns.unwrap(),
+        [
+            ("a.x".to_string(), PropertyValue::Int(1)),
+            ("s".to_string(), PropertyValue::Float(0.5)),
+            ("a.gone".to_string(), PropertyValue::Null),
+        ]
+    );
+}

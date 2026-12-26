@@ -122,7 +122,8 @@ impl LogicalOp {
         match self {
             LogicalOp::Scan(scan) => matches!(scan, ScanOp::VectorSearch { .. }),
             LogicalOp::Unary { op, input } => {
-                matches!(op, UnaryOp::VectorRank { .. }) || input.has_vector_ops()
+                matches!(op, UnaryOp::VectorRank { .. } | UnaryOp::VectorScore { .. })
+                    || input.has_vector_ops()
             }
             LogicalOp::Binary { left, right, .. } => {
                 left.has_vector_ops() || right.has_vector_ops()
@@ -169,8 +170,8 @@ pub enum ScanOp {
         k: usize,
         /// Optional label filter
         label_filter: Option<String>,
-        /// Distance metric
-        metric: DistanceMetric,
+        /// Distance metric (None = the metric of the vector index)
+        metric: Option<DistanceMetric>,
         /// Property key containing the embedding (None = "embedding")
         property_key: Option<String>,
     },
@@ -194,7 +195,7 @@ pub enum ScanOp {
         /// Timestamp for the historical query
         timestamp: Timestamp,
         /// Property key containing the embedding vector
-        /// If None, uses the default/first indexed property
+        /// If None, uses "embedding"
         property_key: Option<String>,
     },
     /// Find nodes similar to a specific node by extracting its embedding
@@ -260,8 +261,9 @@ pub enum UnaryOp {
     Traverse {
         /// Traversal direction
         direction: Direction,
-        /// Optional edge label filter
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Depth specification
         depth: TraversalDepth,
     },
@@ -274,11 +276,25 @@ pub enum UnaryOp {
         top_k: Option<usize>,
         /// Property key containing the embedding (None = "embedding")
         property_key: Option<String>,
-        /// Distance/similarity metric selected by the calling surface.
-        metric: VectorMetric,
+        /// Distance/similarity metric selected by the calling surface (None =
+        /// the metric of the vector index).
+        metric: Option<VectorMetric>,
         /// Optional similarity-score threshold (keeps only passing rows).
         threshold: Option<ScoreThreshold>,
         /// Optional output-column alias for the materialized similarity score.
+        score_alias: Option<String>,
+    },
+
+    /// Score each row without a reorder. Mirrors
+    /// [`super::ir::QueryOp::ScoreBySimilarity`].
+    VectorScore {
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
+        /// Column that also gets the score, if any
         score_alias: Option<String>,
     },
 
@@ -331,7 +347,9 @@ pub enum UnaryOp {
     /// the input row is never lost. When the first step is
     /// [`OptionalStep::Scan`] the operator is *standalone* (a leading
     /// `OPTIONAL MATCH`): the sub-pipeline runs once from its own scan and
-    /// the input (typically [`LogicalOp::Empty`]) is ignored.
+    /// the input (typically [`LogicalOp::Empty`]) is ignored. The planner
+    /// lowers that scan as it does the scan of a `MATCH`, so it honors the
+    /// query's temporal context.
     ///
     /// The steps are deliberately opaque to optimization rules: filters
     /// inside the optional segment participate in the matched/unmatched
@@ -356,8 +374,9 @@ pub enum OptionalStep {
     Traverse {
         /// Traversal direction.
         direction: Direction,
-        /// Optional edge label filter.
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Depth specification.
         depth: TraversalDepth,
     },
@@ -560,14 +579,43 @@ impl TemporalContext {
         (valid_time, transaction_time)
     }
 
+    /// The point in time a cursor scan of a query with this context is pinned
+    /// to: the `AS OF` point of the query, with `now` for each dimension it
+    /// does not name. `None` for a range (`BETWEEN`), which is no point.
+    ///
+    /// `now` is [`AletheiaDB::stable_now`](crate::db::AletheiaDB::stable_now).
+    /// A later transaction time is lowered to it: commits between two pages
+    /// would fall inside a time that is still ahead (Issue #4225). No commit
+    /// is after `now` yet, so the first page reads the same rows. A valid time
+    /// ahead of now stays, because the transaction time alone decides which
+    /// commits a page sees.
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn snapshot_point(
+        &self,
+        now: (Timestamp, Timestamp),
+    ) -> Option<(Timestamp, Timestamp)> {
+        if self.valid_time_between.is_some() || self.transaction_time_between.is_some() {
+            return None;
+        }
+        Some((
+            self.valid_time_as_of.unwrap_or(now.0),
+            self.transaction_time_as_of.map_or(now.1, |t| t.min(now.1)),
+        ))
+    }
+
     /// Set the missing dimension of a one-dimension `AS OF` to the current
-    /// time. A context with no `AS OF` point is returned unchanged.
+    /// time, and the missing transaction time of a valid-time range. Any other
+    /// context is returned unchanged.
     ///
     /// The planner calls this once per query, so every operator of the plan
-    /// reads the same instant (Issue #4003).
+    /// reads the same instant (Issue #4003). A valid-time range keeps its
+    /// range: it gets no valid-time point (Issue #4149).
     #[must_use]
     pub(crate) fn pin_missing_to_now(mut self) -> Self {
-        if self.valid_time_as_of.is_some() || self.transaction_time_as_of.is_some() {
+        if self.valid_time_between.is_some() && self.valid_time_as_of.is_none() {
+            let (_, transaction_time) = self.resolve_now();
+            self.transaction_time_as_of = Some(transaction_time);
+        } else if self.valid_time_as_of.is_some() || self.transaction_time_as_of.is_some() {
             let (valid_time, transaction_time) = self.resolve_now();
             self.valid_time_as_of = Some(valid_time);
             self.transaction_time_as_of = Some(transaction_time);

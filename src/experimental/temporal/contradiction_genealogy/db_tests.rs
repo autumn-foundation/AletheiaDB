@@ -264,3 +264,33 @@ fn claims_target_spanning_two_entities() {
     assert_eq!(g.entity, None, "multi-entity target has no single entity");
     assert_eq!(g.property.as_deref(), Some("ceo"));
 }
+
+#[test]
+fn backdated_correction_is_the_origin_of_its_claim() {
+    let (first, second) = (backdated(100), backdated(50));
+    let db = AletheiaDB::new().unwrap();
+    let city = |name: &str| PropertyMapBuilder::new().insert("city", name).build();
+    let id = db
+        .create_node_with_valid_time("Place", city("a"), Some(first))
+        .unwrap();
+    db.update_node_with_valid_time(id, city("c"), Some(second))
+        .unwrap();
+    db.update_node_with_valid_time(id, city("b"), Some(first))
+        .unwrap();
+
+    let genealogy = db
+        .contradiction_genealogy(
+            ContradictionTarget::EntityProperty {
+                entity: EntityId::Node(id),
+                property: "city".to_string(),
+            },
+            &GenealogyOptions::default(),
+        )
+        .unwrap();
+    let origin = genealogy
+        .claims
+        .iter()
+        .find(|c| c.value_display.contains('b'))
+        .map(|c| c.origin);
+    assert_eq!(origin, Some(RevisionClass::Correction));
+}

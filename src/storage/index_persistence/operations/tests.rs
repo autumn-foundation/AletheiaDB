@@ -1930,3 +1930,102 @@ fn startup_load_fails_on_a_duplicate_version_id() {
     assert!(error.contains("already in use"), "{error}");
     assert!(error.contains("versions.idx"), "{error}");
 }
+
+/// After a restart, the newest version of a live record holds the property
+/// map of the record, as it does after the write. An older version keeps its
+/// own properties.
+#[test]
+fn startup_load_shares_properties_between_current_state_and_history() {
+    use crate::core::id::{EdgeId, IdGenerator};
+    use crate::core::property::PropertyValue;
+    use crate::core::version::VersionData;
+
+    let properties = |value: i64| {
+        PropertyMapBuilder::new()
+            .insert("restart_share", value)
+            .build()
+    };
+    let version = |id: u64| VersionId::new(id).unwrap();
+    let label = GLOBAL_INTERNER.intern("RestartShare").unwrap();
+    let (node, changed) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+    let edge = EdgeId::new(1).unwrap();
+
+    let current = CurrentStorage::new();
+    for (id, newest) in [(1, 1), (2, 5)] {
+        let mut live = seed_node(id, version(newest));
+        live.properties = properties(newest as i64);
+        current.insert_node_direct(live, time::now()).unwrap();
+    }
+    let mut live_edge = seed_edge(1, version(3));
+    live_edge.properties = properties(3);
+    current.insert_edge_direct(live_edge).unwrap();
+
+    let mut historical = HistoricalStorage::new();
+    for (node, id) in [(node, 1), (changed, 4), (changed, 5)] {
+        let at = 1000 * id as i64;
+        historical
+            .add_node_version(
+                node,
+                version(id),
+                at.into(),
+                at.into(),
+                label,
+                properties(id as i64),
+                false,
+            )
+            .unwrap();
+    }
+    historical
+        .add_edge_version(
+            edge,
+            version(3),
+            3000.into(),
+            3000.into(),
+            label,
+            node,
+            changed,
+            properties(3),
+            false,
+        )
+        .unwrap();
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
+    persist_all_indexes_at_lsn(
+        &Arc::new(current),
+        &Arc::new(RwLock::new(historical)),
+        &Arc::new(TemporalIndexes::new()),
+        &manager,
+        &Arc::new(PersistenceTracker::new()),
+        0,
+    )
+    .unwrap();
+    let current = Arc::new(CurrentStorage::new());
+    let historical = Arc::new(RwLock::new(HistoricalStorage::new()));
+    load_indexes_startup(
+        &manager,
+        &current,
+        &historical,
+        &Arc::new(IdGenerator::new()),
+        &Arc::new(IdGenerator::new()),
+        &Arc::new(IdGenerator::new()),
+    )
+    .unwrap();
+
+    let historical = historical.read();
+    let anchor = |data: &VersionData| match data {
+        VersionData::Anchor { properties, .. } => properties.clone(),
+        VersionData::Delta { .. } => panic!("the first version is an anchor"),
+    };
+    let of_node = |id: u64| anchor(&historical.get_node_version(version(id)).unwrap().data);
+    let live = |id: NodeId| current.get_node(id).unwrap().properties;
+    assert!(Arc::ptr_eq(&of_node(1).inner, &live(node).inner));
+
+    let older = of_node(4);
+    assert!(!Arc::ptr_eq(&older.inner, &live(changed).inner));
+    assert_eq!(older.get("restart_share"), Some(&PropertyValue::Int(4)));
+
+    let of_edge = anchor(&historical.get_edge_version(version(3)).unwrap().data);
+    let live = current.get_edge(edge).unwrap().properties;
+    assert!(Arc::ptr_eq(&of_edge.inner, &live.inner));
+}

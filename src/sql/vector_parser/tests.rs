@@ -144,8 +144,34 @@ fn test_extract_knn_function() {
     ));
 
     // KNN(...) should be replaced with the label name
-    assert!(result.cleaned_sql.contains("documents"));
-    assert!(!result.cleaned_sql.to_uppercase().contains("KNN("));
+    assert_eq!(result.cleaned_sql, r#"SELECT * FROM "Documents""#);
+}
+
+#[test]
+fn test_knn_label_and_property_must_be_quoted() {
+    for args in [
+        "Documents, 'embedding'",
+        "'Documents', embedding",
+        "'Documents\", 'embedding'",
+    ] {
+        let sql = format!("SELECT * FROM KNN({args}, $query, 10)");
+        assert!(extract_vector_clauses(&sql).is_err(), "{sql}");
+    }
+
+    // Either quote works, and a doubled quote stands for one.
+    for (arg, want) in [
+        (r#""Documents""#, "Documents"),
+        (r#""a""b""#, "a\"b"),
+        ("'It''s'", "It's"),
+    ] {
+        let sql = format!("SELECT * FROM KNN({arg}, 'embedding', $query, 10)");
+        let result = extract_vector_clauses(&sql).unwrap();
+        assert!(
+            matches!(&result.vector_ops[0], VectorOp::KnnFunction { label, .. } if label == want),
+            "{sql}: {:?}",
+            result.vector_ops
+        );
+    }
 }
 
 #[test]
@@ -177,12 +203,8 @@ fn test_extract_similar_to() {
 
     // SIMILAR_TO should be removed from the SQL
     assert!(!result.cleaned_sql.to_uppercase().contains("SIMILAR_TO"));
-    // WHERE TRUE is cleaned up, so no WHERE should remain
-    assert!(
-        !result.cleaned_sql.to_uppercase().contains("WHERE"),
-        "WHERE clause should be removed when SIMILAR_TO was the only predicate, got: '{}'",
-        result.cleaned_sql
-    );
+    // The converter drops the TRUE.
+    assert_eq!(result.cleaned_sql, "SELECT * FROM Documents WHERE TRUE");
 }
 
 #[test]
@@ -219,4 +241,12 @@ fn test_extract_similar_to_with_and_clause() {
     assert_eq!(result.vector_ops.len(), 1);
     // Cleaned SQL should still have the AND price < 100 clause
     assert!(result.cleaned_sql.contains("price < 100"));
+}
+
+#[test]
+fn test_a_quoted_identifier_is_not_searched() {
+    let sql = r#"SELECT * FROM "KNN(x""y <=> z""#;
+    let result = extract_vector_clauses(sql).unwrap();
+    assert!(result.vector_ops.is_empty(), "{:?}", result.vector_ops);
+    assert_eq!(result.cleaned_sql, sql);
 }

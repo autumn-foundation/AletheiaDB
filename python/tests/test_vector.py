@@ -34,6 +34,19 @@ def test_find_similar_by_vector():
     assert all(isinstance(r[0], int) and isinstance(r[1], float) for r in results)
 
 
+def test_property_selects_the_index():
+    db = AletheiaDB()
+    for prop in ("body_emb", "title_emb"):
+        enable_vector_index(db, prop, HnswConfig(2, DistanceMetric.COSINE))
+    query = db.create_node("Doc", {"title_emb": [1.0, 0.0], "body_emb": [1.0, 0.0]})
+    title = db.create_node("Doc", {"title_emb": [0.9, 0.1], "body_emb": [0.0, 1.0]})
+    body = db.create_node("Doc", {"title_emb": [0.0, 1.0], "body_emb": [0.9, 0.1]})
+    for prop, nearest in (("title_emb", title), ("body_emb", body)):
+        assert find_similar(db, query, k=1, property=prop)[0][0] == nearest
+        ids = [r[0] for r in find_similar_by_vector(db, [1.0, 0.0], k=2, property=prop)]
+        assert ids == [query, nearest]
+
+
 def test_empty_embedding_rejected():
     db, *_ = _make_db()
     with pytest.raises(ValueError):

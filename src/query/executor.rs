@@ -4,7 +4,11 @@
 //! The executor transforms physical operators into iterators that
 //! lazily produce results.
 
+pub(crate) mod instants;
 pub(crate) mod iterators;
+// Only the MCP server pages queries.
+#[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+mod page;
 mod profiling;
 mod results;
 
@@ -12,12 +16,15 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 
 use crate::core::error::Result;
+use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{NamespaceScope, ResolvedScope};
 use crate::query::limits::{LimitCounters, QueryResourceLimits};
+use crate::query::metric::{exact_metric, index_metric};
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 
-use super::planner::physical::{PhysicalOp, PhysicalPlan};
+use super::planner::DEFAULT_EMBEDDING_PROPERTY;
+use super::planner::physical::{PhysicalOp, PhysicalPlan, ReadTime};
 
 pub use iterators::EdgeScanIterator;
 #[doc(hidden)]
@@ -32,6 +39,7 @@ pub use iterators::{
     LimitIterator, ProjectIterator, ProvenanceFilterIterator, SortIterator, TemporalNodeIterator,
     TemporalNodeRangeScanIterator, VectorRerankIterator, VectorResultIterator,
 };
+pub(crate) use page::{PagePosition, QueryPage};
 pub use profiling::{OpProfile, ProfileRegistry, ProfilingIterator};
 pub use results::{EntityId, EntityResult, QueryResults, QueryRow};
 
@@ -158,6 +166,9 @@ pub struct QueryExecutor {
     /// boundary so no per-source/per-hop probe re-derives ids or allocates.
     /// [`ResolvedScope::All`] when no restricting scope is attached.
     resolved_scope: ResolvedScope,
+    /// Set for one page of a cursor scan: the node scan starts at the page's
+    /// position and reports how far it got. See [`Self::execute_page`].
+    page: Option<page::PageScan>,
 }
 
 #[warn(clippy::too_many_lines)]
@@ -170,6 +181,7 @@ impl QueryExecutor {
             config: ExecutionConfig::default(),
             scope: None,
             resolved_scope: ResolvedScope::All,
+            page: None,
         }
     }
 
@@ -185,6 +197,7 @@ impl QueryExecutor {
             config,
             scope: None,
             resolved_scope: ResolvedScope::All,
+            page: None,
         }
     }
 
@@ -271,16 +284,17 @@ impl QueryExecutor {
         // Per-query resource limits (Issue #3368 engine lane). The unlimited
         // case (the default, and the overwhelming common case) is a pure
         // pass-through: no guard is allocated and no per-row check is paid.
-        if self.config.limits.is_unlimited() {
-            Ok(QueryResults::new(filtered))
+        let results = if self.config.limits.is_unlimited() {
+            QueryResults::new(filtered)
         } else {
             let guarded = Box::new(iterators::ResourceGuardIterator::new(
                 filtered,
                 self.config.limits.clone(),
                 self.config.counters.clone(),
             ));
-            Ok(QueryResults::new(guarded))
-        }
+            QueryResults::new(guarded)
+        };
+        Ok(results.with_temporal_context(plan.temporal_context))
     }
 
     /// Execute a physical plan with per-operator profiling instrumentation
@@ -413,6 +427,7 @@ impl QueryExecutor {
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::OptionalApply { input, .. }
@@ -422,6 +437,7 @@ impl QueryExecutor {
             | PhysicalOp::Distinct { input }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Count { input } => {
                 let input_iter = self.build_op(input, profile, depth + 1, needs)?;
@@ -451,22 +467,30 @@ impl QueryExecutor {
     /// polls only when a row leaves the plan, so an operator that pulls many
     /// input rows per output row (or none) would otherwise run past the
     /// deadline. Operators that emit at least one row per input row
-    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply`) return to
-    /// the guard often enough and stay unwrapped. `Filter` polls in its own
-    /// loop (see `build_pipe`). With no deadline nothing is wrapped.
+    /// (`Project`, `ProjectProvenance`, `VectorScore`, `Variables`,
+    /// `OptionalApply` over seed rows) return to the guard often enough and
+    /// stay unwrapped. `Filter` polls in its own loop (see `build_pipe`). With
+    /// no deadline nothing is wrapped.
     fn poll_deadline_between(
         &self,
         op: &PhysicalOp,
         input: Box<dyn ResultIterator>,
     ) -> Box<dyn ResultIterator> {
-        if matches!(
-            op,
+        use crate::query::planner::physical::OptionalPhysicalStep;
+
+        let returns_often = match op {
             PhysicalOp::Project { .. }
-                | PhysicalOp::ProjectProvenance { .. }
-                | PhysicalOp::Variables { .. }
-                | PhysicalOp::OptionalApply { .. }
-                | PhysicalOp::Filter { .. }
-        ) {
+            | PhysicalOp::ProjectProvenance { .. }
+            | PhysicalOp::VectorScore { .. }
+            | PhysicalOp::Variables { .. }
+            | PhysicalOp::Filter { .. } => true,
+            // The standalone form can drop every row of its scan.
+            PhysicalOp::OptionalApply { steps, .. } => {
+                !matches!(steps.first(), Some(OptionalPhysicalStep::Scan))
+            }
+            _ => false,
+        };
+        if returns_often {
             return input;
         }
         match self.deadline_poll() {
@@ -541,6 +565,7 @@ impl QueryExecutor {
             PhysicalOp::TemporalNodeLookup { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::TemporalVectorSearch { .. } => self.build_temporal_source(op)?,
             PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
             _ => return Err(unsupported_op_error(op)),
@@ -624,16 +649,27 @@ impl QueryExecutor {
                 label,
                 valid_time,
                 transaction_time,
-            } => Box::new(
-                iterators::TemporalNodeScanIterator::new(
-                    self.temporal_scan_candidates(),
-                    *valid_time,
-                    *transaction_time,
-                    Arc::clone(&self.historical),
-                    label.clone(),
-                )
-                .skipping_missing(),
-            ),
+            } => {
+                let scan = |candidates| {
+                    iterators::TemporalNodeScanIterator::new(
+                        candidates,
+                        *valid_time,
+                        *transaction_time,
+                        Arc::clone(&self.historical),
+                        label.clone(),
+                    )
+                    .skipping_missing()
+                };
+                match &self.page {
+                    // A cursor page looks its candidates up as it needs them.
+                    Some(page) => Box::new(page::PageScanIterator::new(
+                        scan(Vec::new()),
+                        Arc::clone(&self.historical),
+                        page,
+                    )),
+                    None => Box::new(scan(self.temporal_scan_candidates())),
+                }
+            }
             // Valid-time range label scan (`BETWEEN`, Issue #552). It gives at
             // most one row for each node: the version known at
             // `transaction_time` whose valid interval overlaps the range.
@@ -650,16 +686,27 @@ impl QueryExecutor {
                 Arc::clone(&self.historical),
                 label.clone(),
             )),
+            // Lookup by id over a valid-time range (Issue #4149): the same
+            // versions as the label scan, for these nodes only.
+            PhysicalOp::TemporalNodeRangeLookup {
+                node_ids,
+                valid_range,
+                transaction_time,
+            } => Box::new(iterators::TemporalNodeRangeScanIterator::new(
+                node_ids.clone(),
+                valid_range.start(),
+                valid_range.end(),
+                *transaction_time,
+                Arc::clone(&self.historical),
+                None,
+            )),
             PhysicalOp::TemporalVectorSearch {
                 embedding,
                 k,
                 timestamp,
                 property_key,
             } => {
-                // Always name the property. The default-property rule picks
-                // the alphabetically first temporal index, which is wrong
-                // when there are many temporal indexes.
-                let prop = property_key.as_deref().unwrap_or("embedding");
+                let prop = embedding_property(property_key.as_deref());
                 let results = self
                     .current
                     .find_similar_as_of_in(prop, embedding, *k, *timestamp)?;
@@ -711,24 +758,9 @@ impl QueryExecutor {
                     .order_by_edge_properties(subtree_yields_edges(input)),
                 )
             }
-            PhysicalOp::VectorRerank {
-                embedding,
-                k,
-                property_key,
-                metric,
-                threshold,
-                score_alias,
-                ..
-            } => Box::new(iterators::VectorRerankIterator::with_options(
-                input_iter,
-                embedding.clone(),
-                *k,
-                Arc::clone(&self.current),
-                property_key.clone(),
-                *metric,
-                *threshold,
-                score_alias.clone(),
-            )),
+            PhysicalOp::VectorRerank { .. }
+            | PhysicalOp::VectorScore { .. }
+            | PhysicalOp::ExactVectorSearch { .. } => self.build_vector_pipe(op, input_iter)?,
             PhysicalOp::Limit { count, offset, .. } => {
                 Box::new(iterators::LimitIterator::new(input_iter, *offset, *count))
             }
@@ -745,23 +777,8 @@ impl QueryExecutor {
                 group_keys.clone(),
                 aggregates.clone(),
             )),
-            // The historical storage gives each entity's valid-time history
-            // for each window (Issue #3363).
-            PhysicalOp::TemporalWindowAggregate { spec, .. } => {
-                Box::new(iterators::TemporalWindowAggregateIterator::new(
-                    input_iter,
-                    spec.clone(),
-                    Arc::clone(&self.historical),
-                ))
-            }
-            // The historical storage gives each participant's valid-time
-            // history and edge validity at the alignment points (Issue #3379).
-            PhysicalOp::TemporalAlign { spec, .. } => {
-                Box::new(iterators::TemporalJoinIterator::new(
-                    input_iter,
-                    spec.clone(),
-                    Arc::clone(&self.historical),
-                ))
+            PhysicalOp::TemporalWindowAggregate { .. } | PhysicalOp::TemporalAlign { .. } => {
+                self.build_temporal_pipe(op, input_iter)?
             }
             PhysicalOp::Distinct { .. } => Box::new(iterators::DistinctIterator::new(input_iter)),
             PhysicalOp::ProjectProvenance { projection, .. } => {
@@ -779,6 +796,96 @@ impl QueryExecutor {
         })
     }
 
+    /// Build an operator that scores its input rows against a vector.
+    fn build_vector_pipe(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+    ) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            PhysicalOp::VectorRerank {
+                embedding,
+                k,
+                property_key,
+                metric,
+                threshold,
+                score_alias,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::with_options(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                Some(embedding_property(property_key.as_deref()).to_owned()),
+                *metric,
+                *threshold,
+                score_alias.clone(),
+            )),
+            PhysicalOp::VectorScore {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+                ..
+            } => Box::new(iterators::VectorScoreIterator::new(
+                input_iter,
+                embedding.clone(),
+                property_key.clone(),
+                *metric,
+                score_alias.clone(),
+            )),
+            PhysicalOp::ExactVectorSearch {
+                embedding,
+                k,
+                property_key,
+                metric,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::exact_search(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                property_key.clone(),
+                *metric,
+            )),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build a temporal window/align operator. Both reconstruct valid-time
+    /// history from the historical storage, and both poll the query deadline
+    /// inside the drain so a timed-out query drops the `historical` read lock
+    /// instead of starving writers (Issue #3363, Issue #3379).
+    fn build_temporal_pipe(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+    ) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            // The historical storage gives each entity's valid-time history
+            // for each window (Issue #3363).
+            PhysicalOp::TemporalWindowAggregate { spec, .. } => Box::new(
+                iterators::TemporalWindowAggregateIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
+            // The historical storage gives each participant's valid-time
+            // history and edge validity at the alignment points (Issue #3379).
+            PhysicalOp::TemporalAlign { spec, .. } => Box::new(
+                iterators::TemporalJoinIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
     /// Build an `IndexedTraversal` over its built input.
     ///
     /// With a restricting namespace scope (Issue #3349, PR2), the traversal
@@ -791,7 +898,7 @@ impl QueryExecutor {
     ) -> Result<Box<dyn ResultIterator>> {
         let PhysicalOp::IndexedTraversal {
             direction,
-            label,
+            labels,
             min_depth,
             depth,
             temporal_context,
@@ -800,17 +907,52 @@ impl QueryExecutor {
         else {
             return Err(unsupported_op_error(op));
         };
+        let as_of = match *temporal_context {
+            None => None,
+            Some(ReadTime::At {
+                valid_time,
+                transaction_time,
+            }) => Some((valid_time, transaction_time)),
+            Some(ReadTime::During {
+                valid_range,
+                transaction_time,
+            }) => {
+                let hops = iterators::RangeHops {
+                    direction: *direction,
+                    labels: labels.clone(),
+                    min_depth: *min_depth,
+                    max_depth: *depth,
+                    valid_range,
+                    transaction_time,
+                };
+                let mut traversal = iterators::RangeTraversalIterator::new(
+                    input_iter,
+                    hops,
+                    Arc::clone(&self.current),
+                    Arc::clone(&self.historical),
+                )
+                .bind_edges(needs.bind_edge)
+                .record_crossed(needs.crossed)
+                .emit_paths(needs.paths)
+                .with_deadline_poll(self.deadline_poll());
+                if self.scope_is_restricting() {
+                    traversal = traversal.with_namespace_scope(self.resolved_scope.clone());
+                }
+                return Ok(Box::new(traversal));
+            }
+        };
         let mut traversal = iterators::TraversalIterator::new(
             input_iter,
             *direction,
-            label.clone(),
+            labels.clone(),
             *min_depth,
             *depth,
             Arc::clone(&self.current),
             Arc::clone(&self.historical),
-            *temporal_context,
+            as_of,
         )
         .bind_edges(needs.bind_edge)
+        .record_crossed(needs.crossed)
         .emit_paths(needs.paths);
         if self.scope_is_restricting()
             && let Some(scope) = &self.scope
@@ -824,8 +966,8 @@ impl QueryExecutor {
     /// Build an `OptionalApply` (OPTIONAL MATCH) over its built input.
     ///
     /// With a restricting namespace scope (Issue #3349, PR2), the
-    /// sub-pipeline's source and hops are scope-bounded, as in the main
-    /// pipeline. The unscoped path uses the plain constructor.
+    /// sub-pipeline's hops are scope-bounded, as in the main pipeline. The
+    /// scope already bounds `input_iter`. The unscoped path uses the plain constructor.
     fn build_optional_apply(
         &self,
         input_iter: Box<dyn ResultIterator>,
@@ -878,30 +1020,78 @@ impl QueryExecutor {
         }
     }
 
+    /// The `k` nodes nearest to `embedding`, all with the label
+    /// `label_filter` if there is one.
     fn execute_hnsw_search(
         &self,
-        embedding: &[f32],
+        embedding: &Arc<[f32]>,
         k: usize,
         label_filter: Option<&str>,
         property_key: Option<&str>,
     ) -> Result<Box<dyn ResultIterator>> {
-        let results = match (property_key, label_filter) {
-            // Property-specific with label filter
-            (Some(prop), Some(label)) => self
-                .current
-                .find_similar_by_embedding_in_with_label(prop, embedding, label, k)?,
-            // Property-specific without label filter
-            (Some(prop), None) => self
+        let prop = embedding_property(property_key);
+        let results = match label_filter {
+            None => self
                 .current
                 .find_similar_by_embedding_in(prop, embedding, k)?,
-            // Default property with label filter
-            (None, Some(label)) => self
-                .current
-                .find_similar_by_embedding_with_label(embedding, label, k)?,
-            // Default property without label filter
-            (None, None) => self.current.find_similar_by_embedding(embedding, k)?,
+            Some(label) => {
+                // One index search, which looks at a limited number of
+                // candidates of any label.
+                let found = self
+                    .current
+                    .find_similar_by_embedding_in_with_label(prop, embedding, label, k)?;
+                if found.len() < k {
+                    // The label is small or rare, so score its nodes one by one.
+                    return self.label_vector_search(embedding, k, label, prop);
+                }
+                found
+            }
         };
 
+        Ok(Box::new(iterators::VectorResultIterator::new(
+            results,
+            Arc::clone(&self.current),
+        )))
+    }
+
+    /// The `k` nodes with `label` nearest to `embedding`, found without the
+    /// limited candidate count of a labelled index search.
+    fn label_vector_search(
+        &self,
+        embedding: &Arc<[f32]>,
+        k: usize,
+        label: &str,
+        property: &str,
+    ) -> Result<Box<dyn ResultIterator>> {
+        let metric = self
+            .current
+            .vector_index_config(property)
+            .and_then(|config| index_metric(&config))
+            .and_then(exact_metric);
+        if let Some(metric) = metric {
+            return Ok(Box::new(iterators::VectorRerankIterator::exact_search(
+                Box::new(iterators::NodeScanIterator::new(
+                    Some(label.to_owned()),
+                    Arc::clone(&self.current),
+                )),
+                Arc::clone(embedding),
+                k,
+                Arc::clone(&self.current),
+                property.to_owned(),
+                metric,
+            )));
+        }
+        // Only the index can compute its metric: widen its search until it
+        // finds `k` nodes with the label.
+        let results = match GLOBAL_INTERNER.get_id(label) {
+            None => Vec::new(),
+            Some(label) => {
+                self.current
+                    .find_similar_with_predicate(property, embedding, k, |id| {
+                        self.current.node_has_label_ungated(*id, label)
+                    })?
+            }
+        };
         Ok(Box::new(iterators::VectorResultIterator::new(
             results,
             Arc::clone(&self.current),
@@ -915,20 +1105,13 @@ impl QueryExecutor {
         k: usize,
         label_filter: Option<&str>,
     ) -> Result<Box<dyn ResultIterator>> {
-        // 1. Validate that property_key matches the indexed property
-        let indexed_property = self.current.get_indexed_property_name().ok_or_else(|| {
-            crate::core::error::Error::Query(crate::core::error::QueryError::ExecutionError {
-                message: "No vector index is enabled. Call db.vector_index(\"...\").hnsw(...).enable() first."
-                    .to_string(),
-            })
-        })?;
-
-        if property_key != indexed_property {
+        // 1. The property must have an index
+        if !self.current.is_vector_index_enabled_for(property_key) {
             return Err(crate::core::error::Error::Query(
                 crate::core::error::QueryError::ExecutionError {
                     message: format!(
-                        "Property key '{property_key}' does not match indexed property '{indexed_property}'. \
-                         Vector index was built on '{indexed_property}', so similar_to queries must use the same property."
+                        "No vector index is enabled for property '{property_key}'. Call \
+                         db.vector_index(\"{property_key}\").hnsw(...).enable() first."
                     ),
                 },
             ));
@@ -959,11 +1142,15 @@ impl QueryExecutor {
         // Use checked_add to prevent overflow (though k=usize::MAX is extremely unlikely).
         let k_with_source = k.checked_add(1).unwrap_or(k);
         let mut results = if let Some(label) = label_filter {
-            self.current
-                .find_similar_by_embedding_with_label(embedding, label, k_with_source)?
+            self.current.find_similar_by_embedding_in_with_label(
+                property_key,
+                embedding,
+                label,
+                k_with_source,
+            )?
         } else {
             self.current
-                .find_similar_by_embedding(embedding, k_with_source)?
+                .find_similar_by_embedding_in(property_key, embedding, k_with_source)?
         };
 
         // Remove source node from results. In vector similarity with cosine distance,
@@ -979,6 +1166,13 @@ impl QueryExecutor {
             Arc::clone(&self.current),
         )))
     }
+}
+
+/// The property a vector operator reads. The storage default is the
+/// alphabetically first index, which is wrong when there are many vector
+/// indexes, so an operator always names its property.
+fn embedding_property(property_key: Option<&str>) -> &str {
+    property_key.unwrap_or(DEFAULT_EMBEDDING_PROPERTY)
 }
 
 /// The error for an operator the executor does not support.
@@ -1026,6 +1220,7 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
             | PhysicalOp::TemporalVectorSearch { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
     )
@@ -1039,7 +1234,8 @@ fn subtree_yields_edges(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::Distinct { input, .. }
-        | PhysicalOp::VectorRerank { input, .. } => subtree_yields_edges(input),
+        | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. } => subtree_yields_edges(input),
         _ => false,
     }
 }
@@ -1052,6 +1248,9 @@ struct RowNeeds {
     /// Some reader sees `QueryRow::path` (see [`plan_reads_paths`]). When
     /// `false`, `IndexedTraversal` does not build a path for each row.
     paths: bool,
+    /// The plan has more than one hop, so a hop must skip the edges that the
+    /// earlier hops crossed (Issue #4100).
+    crossed: bool,
 }
 
 impl RowNeeds {
@@ -1059,6 +1258,7 @@ impl RowNeeds {
         Self {
             bind_edge: plan_needs_edge_binding(&plan.root),
             paths: plan.include_provenance || plan_reads_paths(&plan.root),
+            crossed: plan_hop_count(&plan.root) > 1,
         }
     }
 }
@@ -1080,11 +1280,13 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Variables { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }
         | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
         | PhysicalOp::TemporalTrack { input, .. }
         | PhysicalOp::TemporalWindowAggregate { input, .. }
         | PhysicalOp::Materialize { input, .. }
@@ -1107,8 +1309,52 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. } => false,
+    }
+}
+
+/// The largest number of `IndexedTraversal` operators on one root-to-leaf path
+/// of the plan.
+fn plan_hop_count(op: &PhysicalOp) -> usize {
+    match op {
+        PhysicalOp::IndexedTraversal { input, .. } => 1 + plan_hop_count(input),
+        PhysicalOp::TemporalAlign { input, .. }
+        | PhysicalOp::Filter { input, .. }
+        | PhysicalOp::Sort { input, .. }
+        | PhysicalOp::Limit { input, .. }
+        | PhysicalOp::Project { input, .. }
+        | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
+        | PhysicalOp::Variables { input, .. }
+        | PhysicalOp::Distinct { input, .. }
+        | PhysicalOp::Count { input, .. }
+        | PhysicalOp::Aggregate { input, .. }
+        | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
+        | PhysicalOp::TemporalTrack { input, .. }
+        | PhysicalOp::TemporalWindowAggregate { input, .. }
+        | PhysicalOp::Materialize { input, .. }
+        | PhysicalOp::OptionalApply { input, .. } => plan_hop_count(input),
+        PhysicalOp::HashJoin { left, right, .. }
+        | PhysicalOp::Union { left, right, .. }
+        | PhysicalOp::Intersect { left, right, .. }
+        | PhysicalOp::Except { left, right, .. } => plan_hop_count(left).max(plan_hop_count(right)),
+        // Exhaustive, as in `plan_needs_edge_binding`: a new input-bearing
+        // operator must pass its input's hops up.
+        PhysicalOp::Empty
+        | PhysicalOp::NodeLookup { .. }
+        | PhysicalOp::NodeScan { .. }
+        | PhysicalOp::EdgeScan { .. }
+        | PhysicalOp::HnswSearch { .. }
+        | PhysicalOp::TemporalNodeLookup { .. }
+        | PhysicalOp::TemporalVectorSearch { .. }
+        | PhysicalOp::TemporalNodeScan { .. }
+        | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalNodeRangeLookup { .. }
+        | PhysicalOp::SimilarToNode { .. }
+        | PhysicalOp::PropertyScan { .. } => 0,
     }
 }
 
@@ -1118,7 +1364,8 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
 /// ([`VariableOp::SaveEdge`](crate::query::ir::VariableOp::SaveEdge), Issue
 /// #4001). Computed once at the plan root so the `IndexedTraversal` iterator
 /// only attaches the traversed edge to its rows (an extra reconstruct per row)
-/// when a clause actually needs it; otherwise traversal behavior is byte-identical.
+/// when a clause actually needs it. It never changes which rows the traversal
+/// emits (Issue #4100).
 fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
     use crate::query::ir::{Predicate, SortKey, VariableOp};
 
@@ -1148,10 +1395,12 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }
         | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
         | PhysicalOp::TemporalTrack { input, .. }
         | PhysicalOp::TemporalWindowAggregate { input, .. }
         | PhysicalOp::TemporalAlign { input, .. }
@@ -1179,6 +1428,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. } => false,
     }

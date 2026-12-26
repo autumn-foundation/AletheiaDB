@@ -37,9 +37,9 @@ const INVENTORY_JSON: &str = include_str!(concat!(
     "/../../tests/parity/inventory.json"
 ));
 
-/// The five #3360 cursorable tools (CLAUDE.md "Cursor continuation for large
+/// The six #3360 cursorable tools (CLAUDE.md "Cursor continuation for large
 /// scans"): `list_nodes`, `find_nodes_at_time`, `get_outgoing_edges`,
-/// `get_incoming_edges`, `traverse`. Inventory carries a `budgetable` flag but
+/// `get_incoming_edges`, `traverse`, `query`. Inventory carries a `budgetable` flag but
 /// no `cursorable` flag, so the cursorable set is pinned here and cross-checked
 /// against the live surface (each must be routable and — since cursoring is a
 /// slow-read behavior — budgetable).
@@ -49,6 +49,7 @@ const CURSORABLE_TOOLS: &[&str] = &[
     "get_outgoing_edges",
     "get_incoming_edges",
     "traverse",
+    "query",
 ];
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -503,7 +504,7 @@ async fn budgetable_and_cursorable_sets_match_inventory() {
     }
 
     // ALL_DISPATCH_ROUTED is the budgetable set plus the three non-budgetable
-    // provenance-hash-chain tools and the two counts — the superset covering every dispatch site.
+    // provenance-hash-chain tools — the superset covering every dispatch site.
     let all_dispatch: BTreeSet<String> = ALL_DISPATCH_ROUTED
         .iter()
         .map(|(n, _)| (*n).to_string())
@@ -512,29 +513,23 @@ async fn budgetable_and_cursorable_sets_match_inventory() {
         dispatch_budgetable.is_subset(&all_dispatch),
         "DISPATCH_ROUTED_READ_TOOLS must be a subset of ALL_DISPATCH_ROUTED"
     );
-    let extra: BTreeSet<String> = all_dispatch
+    let chain_extra: BTreeSet<String> = all_dispatch
         .difference(&dispatch_budgetable)
         .cloned()
         .collect();
     assert_eq!(
-        extra,
-        [
-            "audit_export",
-            "export_chain_head",
-            "verify_chain",
-            "count_nodes",
-            "count_edges"
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect::<BTreeSet<String>>(),
-        "ALL_DISPATCH_ROUTED beyond the budgetable set must be exactly the 3 chain tools and the 2 counts"
+        chain_extra,
+        ["audit_export", "export_chain_head", "verify_chain"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<String>>(),
+        "ALL_DISPATCH_ROUTED beyond the budgetable set must be exactly the 3 chain tools"
     );
 
     // Cursorable set (#3360): each is routable and — cursoring being a slow-read
     // behavior — also budgetable, so it composes with the token budget.
     let cursorable: BTreeSet<String> = CURSORABLE_TOOLS.iter().map(|s| s.to_string()).collect();
-    assert_eq!(cursorable.len(), 5, "there are exactly 5 cursorable tools");
+    assert_eq!(cursorable.len(), 6, "there are exactly 6 cursorable tools");
     for name in &cursorable {
         assert!(
             live.contains(name),

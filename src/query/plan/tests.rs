@@ -23,7 +23,7 @@ fn test_has_vector_ops() {
         embedding: Arc::from([1.0f32; 384].as_slice()),
         k: 10,
         label_filter: None,
-        metric: DistanceMetric::Cosine,
+        metric: Some(DistanceMetric::Cosine),
         property_key: None,
     });
 
@@ -34,7 +34,7 @@ fn test_has_vector_ops() {
             embedding: Arc::from([1.0f32; 384].as_slice()),
             top_k: Some(10),
             property_key: None,
-            metric: crate::core::vector::DistanceMetric::Cosine,
+            metric: Some(crate::core::vector::DistanceMetric::Cosine),
             threshold: None,
             score_alias: None,
         },
@@ -49,7 +49,7 @@ fn test_has_traversal() {
     let traverse = LogicalOp::unary(
         UnaryOp::Traverse {
             direction: Direction::Outgoing,
-            label: None,
+            labels: vec![],
             depth: TraversalDepth::Exact(1),
         },
         LogicalOp::Scan(ScanOp::NodeLookup(vec![])),
@@ -202,4 +202,33 @@ fn test_temporal_context_default_is_empty() {
     assert_eq!(ctx.valid_time_between, None);
     assert_eq!(ctx.transaction_time_between, None);
     assert!(!ctx.include_history);
+}
+
+/// A cursor scan is pinned at the times the query names, but never at a
+/// transaction time later than `now` (Issue #4225).
+#[test]
+fn snapshot_point_lowers_a_transaction_time_ahead_of_now() {
+    let (past, now_vt, now_tt, ahead) = (100.into(), 201.into(), 200.into(), 300.into());
+    let now = (now_vt, now_tt);
+    let point = |ctx: TemporalContext| ctx.snapshot_point(now);
+
+    assert_eq!(point(TemporalContext::default()), Some(now));
+    assert_eq!(
+        point(TemporalContext::as_of(past, past)),
+        Some((past, past))
+    );
+    assert_eq!(
+        point(TemporalContext::as_of(ahead, ahead)),
+        Some((ahead, now_tt))
+    );
+    assert_eq!(
+        point(TemporalContext::as_of_valid_time(ahead)),
+        Some((ahead, now_tt))
+    );
+    assert_eq!(
+        point(TemporalContext::as_of_transaction_time(ahead)),
+        Some((now_vt, now_tt))
+    );
+    let range = TimeRange::new(past, ahead).expect("range");
+    assert_eq!(point(TemporalContext::valid_time_between(range)), None);
 }

@@ -277,6 +277,18 @@ impl PhysicalPlan {
                     line.push_str(&format!(" [label={l}]"));
                 }
             }
+            PhysicalOp::TemporalNodeRangeLookup {
+                node_ids,
+                valid_range,
+                transaction_time,
+            } => {
+                line.push_str(&format!(
+                    " (rows: {}, valid=[{}, {}), tt={transaction_time})",
+                    node_ids.len(),
+                    valid_range.start(),
+                    valid_range.end()
+                ));
+            }
             PhysicalOp::SimilarToNode {
                 k,
                 label_filter,
@@ -301,12 +313,12 @@ impl PhysicalPlan {
             }
             PhysicalOp::IndexedTraversal {
                 direction,
-                label,
+                labels,
                 depth,
                 ..
             } => {
                 line.push_str(&format!(" (depth={depth}, dir={direction:?})"));
-                if let Some(l) = label {
+                if let Some(l) = display_edge_labels(labels) {
                     line.push_str(&format!(" [label={l}]"));
                 }
             }
@@ -316,8 +328,25 @@ impl PhysicalPlan {
             PhysicalOp::Limit { count, offset, .. } => {
                 line.push_str(&format!(" (count={count}, offset={offset})"));
             }
+            PhysicalOp::ExactVectorSearch {
+                k,
+                property_key,
+                metric,
+                ..
+            } => {
+                line.push_str(&format!(
+                    " (k={k}, metric={metric}) [property={property_key}]"
+                ));
+            }
             PhysicalOp::VectorRerank { k, .. } => {
                 line.push_str(&format!(" (k={k})"));
+            }
+            PhysicalOp::VectorScore {
+                property_key,
+                metric,
+                ..
+            } => {
+                line.push_str(&format!(" (property={property_key}, metric={metric:?})"));
             }
             PhysicalOp::Sort { keys, .. } => {
                 line.push_str(&format!(" (keys={keys:?})"));
@@ -353,10 +382,12 @@ impl PhysicalPlan {
             // Unary operators
             PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }
@@ -458,7 +489,7 @@ pub enum PhysicalOp {
         /// Optional label filter
         label_filter: Option<String>,
         /// Property key for multi-property vector indexes.
-        /// If None, uses the default/first indexed property.
+        /// If None, uses "embedding".
         property_key: Option<String>,
     },
 
@@ -483,7 +514,7 @@ pub enum PhysicalOp {
         /// Timestamp for the historical query
         timestamp: Timestamp,
         /// Property key for multi-property temporal vector indexes.
-        /// If None, uses the default/first indexed property.
+        /// If None, uses "embedding".
         property_key: Option<String>,
     },
 
@@ -531,6 +562,18 @@ pub enum PhysicalOp {
         transaction_time: Timestamp,
     },
 
+    /// Node lookup by id over a valid-time range (`BETWEEN ... AND ...`,
+    /// Issue #4149): the versions [`PhysicalOp::TemporalNodeRangeScan`] gives
+    /// for these nodes. A node with no version in the range gives no row.
+    TemporalNodeRangeLookup {
+        /// Node ids to look up
+        node_ids: Vec<NodeId>,
+        /// The valid-time range, `[start, end)`
+        valid_range: TimeRange,
+        /// Transaction time the range is observed at
+        transaction_time: Timestamp,
+    },
+
     /// Find nodes similar to a specific node by extracting its embedding
     /// and performing k-NN search. This is a compound operation that:
     /// 1. Looks up the source node
@@ -567,8 +610,9 @@ pub enum PhysicalOp {
         input: Box<PhysicalOp>,
         /// Traversal direction
         direction: Direction,
-        /// Optional edge label filter
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Minimum depth (inclusive). A target is bound iff
         /// `min_depth <= shortestDepth <= depth` -- node-distinct /
         /// shortest-path reachability, a deliberate v1 simplification of
@@ -577,9 +621,9 @@ pub enum PhysicalOp {
         min_depth: usize,
         /// Maximum depth (inclusive).
         depth: usize,
-        /// Optional temporal context (valid_time, transaction_time) for edge filtering.
-        /// When present, only edges that existed at the specified point in time are traversed.
-        temporal_context: Option<(Timestamp, Timestamp)>,
+        /// The point or valid-time range the traversal reads. `None` follows
+        /// the current edges.
+        temporal_context: Option<ReadTime>,
     },
 
     // === Join Operators ===
@@ -637,7 +681,7 @@ pub enum PhysicalOp {
         /// Number of top results to keep
         k: usize,
         /// Property key for multi-property vector indexes.
-        /// If None, uses the default/first indexed property.
+        /// If None, uses "embedding".
         property_key: Option<String>,
         /// Distance/similarity metric used to score each candidate.
         metric: VectorMetric,
@@ -645,6 +689,38 @@ pub enum PhysicalOp {
         threshold: Option<ScoreThreshold>,
         /// Optional output-column alias for the materialized similarity score.
         score_alias: Option<String>,
+    },
+
+    /// Score each row, and keep every row in its order. A row whose node has no
+    /// usable vector gets a null score.
+    VectorScore {
+        /// Input operator
+        input: Box<PhysicalOp>,
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
+        /// Column that also gets the score, if any
+        score_alias: Option<String>,
+    },
+
+    /// Exact k-NN: score every input row and keep the `k` nearest.
+    ///
+    /// Answers a vector search whose metric the vector index does not have.
+    /// The scores are on the scale an index with `metric` gives.
+    ExactVectorSearch {
+        /// Input operator (a node scan)
+        input: Box<PhysicalOp>,
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Number of results
+        k: usize,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
     },
 
     /// Sort by one or more keys (stable, multi-key).
@@ -765,10 +841,12 @@ pub enum PhysicalOp {
     /// that row; if it yields nothing, one null-bound row is emitted so the
     /// input row is preserved. When the first step is
     /// [`OptionalPhysicalStep::Scan`] the operator is standalone (leading
-    /// `OPTIONAL MATCH`): the sub-pipeline runs once from its own scan and
-    /// `input` (typically [`PhysicalOp::Empty`]) is ignored.
+    /// `OPTIONAL MATCH`): `input` is the pattern's own node scan, and the
+    /// sub-pipeline runs once over all of its rows. No row at all gives one
+    /// null-bound row.
     OptionalApply {
-        /// Input operator providing seed rows.
+        /// Input operator providing seed rows, or the node scan of the
+        /// standalone form.
         input: Box<PhysicalOp>,
         /// The optional sub-pipeline, applied per seed row.
         steps: Vec<OptionalPhysicalStep>,
@@ -778,33 +856,59 @@ pub enum PhysicalOp {
     Empty,
 }
 
+/// The time a query reads its nodes and edges at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadTime {
+    /// One bi-temporal point (`AS OF`).
+    At {
+        /// Valid time of the point
+        valid_time: Timestamp,
+        /// Transaction time of the point
+        transaction_time: Timestamp,
+    },
+    /// Every instant of a valid-time range (`BETWEEN`, Issue #4149). A path
+    /// matches if all its nodes and edges are valid together at one instant of
+    /// the range or more.
+    During {
+        /// The valid-time range, `[start, end)`
+        valid_range: TimeRange,
+        /// Transaction time the range is observed at
+        transaction_time: Timestamp,
+    },
+}
+
 /// A single step inside a [`PhysicalOp::OptionalApply`] sub-pipeline.
 #[derive(Debug, Clone)]
 pub enum OptionalPhysicalStep {
-    /// Scan source for a standalone (first-clause) `OPTIONAL MATCH`.
+    /// Marks a standalone (first-clause) `OPTIONAL MATCH`: the steps after it
+    /// read the rows of the operator's `input`, the pattern's node scan.
     /// Only valid as the first step.
-    Scan {
-        /// Optional node label filter.
-        label: Option<String>,
-    },
+    Scan,
 
     /// A traversal hop inside the optional pattern.
     Traverse {
         /// Traversal direction.
         direction: Direction,
-        /// Optional edge label filter.
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Minimum depth (inclusive), mirroring [`PhysicalOp::IndexedTraversal`].
         min_depth: usize,
         /// Maximum depth (inclusive).
         depth: usize,
-        /// Optional temporal context (valid_time, transaction_time) for edge
-        /// filtering, mirroring [`PhysicalOp::IndexedTraversal`].
-        temporal_context: Option<(Timestamp, Timestamp)>,
+        /// The point or valid-time range the traversal reads, mirroring
+        /// [`PhysicalOp::IndexedTraversal`].
+        temporal_context: Option<ReadTime>,
     },
 
     /// A predicate filter inside the optional pattern.
     Filter(Predicate),
+}
+
+/// The edge labels of a traversal as a plan shows them (`A|B`), or `None`
+/// when the traversal follows every edge.
+fn display_edge_labels(labels: &[String]) -> Option<String> {
+    (!labels.is_empty()).then(|| labels.join("|"))
 }
 
 impl PhysicalOp {
@@ -820,6 +924,7 @@ impl PhysicalOp {
             PhysicalOp::TemporalVectorSearch { .. } => "TemporalVectorSearch",
             PhysicalOp::TemporalNodeScan { .. } => "TemporalNodeScan",
             PhysicalOp::TemporalNodeRangeScan { .. } => "TemporalNodeRangeScan",
+            PhysicalOp::TemporalNodeRangeLookup { .. } => "TemporalNodeRangeLookup",
             PhysicalOp::SimilarToNode { .. } => "SimilarToNode",
             PhysicalOp::PropertyScan { .. } => "PropertyScan",
             PhysicalOp::IndexedTraversal { .. } => "IndexedTraversal",
@@ -829,6 +934,8 @@ impl PhysicalOp {
             PhysicalOp::Except { .. } => "Except",
             PhysicalOp::Filter { .. } => "Filter",
             PhysicalOp::VectorRerank { .. } => "VectorRerank",
+            PhysicalOp::VectorScore { .. } => "VectorScore",
+            PhysicalOp::ExactVectorSearch { .. } => "ExactVectorSearch",
             PhysicalOp::Sort { .. } => "Sort",
             PhysicalOp::Limit { .. } => "Limit",
             PhysicalOp::Project { .. } => "Project",
@@ -859,6 +966,7 @@ impl PhysicalOp {
                 | PhysicalOp::TemporalVectorSearch { .. }
                 | PhysicalOp::TemporalNodeScan { .. }
                 | PhysicalOp::TemporalNodeRangeScan { .. }
+                | PhysicalOp::TemporalNodeRangeLookup { .. }
                 | PhysicalOp::SimilarToNode { .. }
                 | PhysicalOp::PropertyScan { .. }
                 | PhysicalOp::Empty
@@ -877,6 +985,7 @@ impl PhysicalOp {
             | PhysicalOp::TemporalVectorSearch { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::Empty => 1,
@@ -884,10 +993,12 @@ impl PhysicalOp {
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }
@@ -984,6 +1095,18 @@ impl PhysicalOp {
                     "{prefix}{name} (label: {label:?}, valid: [{valid_from}, {valid_to}), tt: {transaction_time})"
                 )
             }
+            PhysicalOp::TemporalNodeRangeLookup {
+                node_ids,
+                valid_range,
+                transaction_time,
+            } => {
+                format!(
+                    "{prefix}{name} (nodes: {}, valid: [{}, {}), tt: {transaction_time})",
+                    node_ids.len(),
+                    valid_range.start(),
+                    valid_range.end()
+                )
+            }
             PhysicalOp::SimilarToNode {
                 source_node,
                 property_key,
@@ -997,20 +1120,30 @@ impl PhysicalOp {
             PhysicalOp::IndexedTraversal {
                 input,
                 direction,
-                label,
+                labels,
                 min_depth,
                 depth,
                 temporal_context,
             } => {
-                let temporal_str = if let Some((vt, tt)) = temporal_context {
-                    format!(", as_of: ({vt}, {tt})")
-                } else {
-                    String::new()
+                let temporal_str = match temporal_context {
+                    Some(ReadTime::At {
+                        valid_time,
+                        transaction_time,
+                    }) => format!(", as_of: ({valid_time}, {transaction_time})"),
+                    Some(ReadTime::During {
+                        valid_range,
+                        transaction_time,
+                    }) => format!(
+                        ", valid: [{}, {}), tt: {transaction_time}",
+                        valid_range.start(),
+                        valid_range.end()
+                    ),
+                    None => String::new(),
                 };
                 format!(
                     "{prefix}{name} (dir: {:?}, label: {:?}, depth: {}..{}{})\n{}",
                     direction,
-                    label,
+                    display_edge_labels(labels),
                     min_depth,
                     depth,
                     temporal_str,
@@ -1021,6 +1154,18 @@ impl PhysicalOp {
                 format!(
                     "{prefix}{name} ({:?})\n{}",
                     predicate,
+                    input.explain_indent(indent + 1)
+                )
+            }
+            PhysicalOp::ExactVectorSearch {
+                input,
+                k,
+                property_key,
+                metric,
+                ..
+            } => {
+                format!(
+                    "{prefix}{name} (k: {k}, metric: {metric}, prop: {property_key})\n{}",
                     input.explain_indent(indent + 1)
                 )
             }
@@ -1083,10 +1228,12 @@ impl PhysicalOp {
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }

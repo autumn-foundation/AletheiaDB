@@ -338,6 +338,56 @@ fn test_execute_hnsw_search_with_label() {
     assert_eq!(rows.len(), 2);
 }
 
+/// A label search finds `k` nodes of a label that is rare among the nearest
+/// nodes, also when only the index can compute the metric.
+#[test]
+fn a_labelled_hnsw_search_finds_a_rare_label() {
+    for metric in [
+        DistanceMetric::Cosine,
+        DistanceMetric::Euclidean,
+        DistanceMetric::Haversine,
+    ] {
+        let (current, historical) = create_test_storage();
+        current
+            .enable_vector_index("embedding", HnswConfig::new(2, metric))
+            .unwrap();
+        let add = |label: &str, v: [f32; 2]| {
+            let props = PropertyMapBuilder::new()
+                .insert_vector("embedding", &v)
+                .build();
+            current.create_node(label, props).unwrap()
+        };
+        for i in 0..200u8 {
+            add("RareLabelNoise", [1.0, f32::from(i) * 0.0005]);
+        }
+        let far = add("RareLabel", [0.6, 0.8]);
+        let near = add("RareLabel", [0.8, 0.6]);
+
+        let executor = QueryExecutor::new(current, historical);
+        let search = |label: &str, k| {
+            let plan = PhysicalPlan {
+                root: PhysicalOp::HnswSearch {
+                    embedding: vec![1.0f32, 0.0].into(),
+                    k,
+                    label_filter: Some(label.to_string()),
+                    property_key: None,
+                },
+                estimated_cost: Default::default(),
+                temporal_context: None,
+                parallel: false,
+                include_provenance: false,
+            };
+            let rows = executor.execute(plan).unwrap().collect_all().unwrap();
+            rows.iter()
+                .map(|row| row.entity.as_node().unwrap().id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(search("RareLabel", 1), [near], "{metric:?}");
+        assert_eq!(search("RareLabel", 3), [near, far], "{metric:?}");
+        assert!(search("RareLabelMissing", 3).is_empty(), "{metric:?}");
+    }
+}
+
 #[test]
 fn test_execute_indexed_traversal() {
     let (current, historical, alice, bob) = create_test_storage_with_data();
@@ -349,7 +399,7 @@ fn test_execute_indexed_traversal() {
                 node_ids: vec![alice],
             }),
             direction: crate::query::ir::Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -544,7 +594,7 @@ fn test_plan_needs_edge_binding_detects_edge_var_references() {
     let traversal = |input: PhysicalOp| PhysicalOp::IndexedTraversal {
         input: Box::new(input),
         direction: Direction::Outgoing,
-        label: Some("KNOWS".to_string()),
+        labels: vec!["KNOWS".to_string()],
         min_depth: 1,
         depth: 1,
         temporal_context: None,
@@ -602,7 +652,7 @@ fn test_row_needs_builds_paths_only_when_a_reader_sees_them() {
     let traversal = |input: PhysicalOp| PhysicalOp::IndexedTraversal {
         input: Box::new(input),
         direction: Direction::Outgoing,
-        label: Some("KNOWS".to_string()),
+        labels: vec!["KNOWS".to_string()],
         min_depth: 1,
         depth: 2,
         temporal_context: None,
@@ -852,7 +902,7 @@ fn test_execute_nested_operations() {
                         node_ids: vec![alice],
                     }),
                     direction: crate::query::ir::Direction::Outgoing,
-                    label: Some("KNOWS".to_string()),
+                    labels: vec!["KNOWS".to_string()],
                     min_depth: 1,
                     depth: 1,
                     temporal_context: None,
@@ -1558,7 +1608,7 @@ fn test_execute_optional_apply_matched() {
             }),
             steps: vec![OptionalPhysicalStep::Traverse {
                 direction: crate::query::ir::Direction::Outgoing,
-                label: Some("KNOWS".to_string()),
+                labels: vec!["KNOWS".to_string()],
                 min_depth: 1,
                 depth: 1,
                 temporal_context: None,
@@ -1593,7 +1643,7 @@ fn test_execute_optional_apply_unmatched_yields_null_row() {
             }),
             steps: vec![OptionalPhysicalStep::Traverse {
                 direction: crate::query::ir::Direction::Outgoing,
-                label: Some("FOLLOWS".to_string()),
+                labels: vec!["FOLLOWS".to_string()],
                 min_depth: 1,
                 depth: 1,
                 temporal_context: None,
@@ -1629,7 +1679,7 @@ fn test_execute_optional_apply_filter_scoped_inside() {
             steps: vec![
                 OptionalPhysicalStep::Traverse {
                     direction: crate::query::ir::Direction::Outgoing,
-                    label: Some("KNOWS".to_string()),
+                    labels: vec!["KNOWS".to_string()],
                     min_depth: 1,
                     depth: 1,
                     temporal_context: None,
@@ -1660,10 +1710,11 @@ fn test_execute_optional_apply_standalone_scan() {
     // Standalone (leading OPTIONAL MATCH) over an empty store: one null row.
     let plan = PhysicalPlan {
         root: PhysicalOp::OptionalApply {
-            input: Box::new(PhysicalOp::Empty),
-            steps: vec![OptionalPhysicalStep::Scan {
+            input: Box::new(PhysicalOp::NodeScan {
                 label: Some("Person".to_string()),
-            }],
+                estimated_rows: 1,
+            }),
+            steps: vec![OptionalPhysicalStep::Scan],
         },
         estimated_cost: Default::default(),
         temporal_context: None,
@@ -1823,7 +1874,7 @@ fn pipe_ops_build_over_empty_input() {
         PhysicalOp::IndexedTraversal {
             input: empty(),
             direction: Direction::Outgoing,
-            label: None,
+            labels: vec![],
             min_depth: 1,
             depth: 1,
             temporal_context: None,

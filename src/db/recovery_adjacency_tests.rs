@@ -278,15 +278,20 @@ fn the_worker_resumes_after_recovery() {
     )
     .expect("create_edge");
 
+    // The worker counts a compaction after it publishes the compacted index,
+    // so the counts can lag behind `is_fully_compacted`: wait for both.
+    let resumed = || {
+        let (out, inc) = db.current.background_compaction_counts();
+        db.adjacency_stats().is_fully_compacted() && out >= 1 && inc >= 1
+    };
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !db.adjacency_stats().is_fully_compacted() && Instant::now() < deadline {
+    while !resumed() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(
-        db.adjacency_stats().is_fully_compacted(),
-        "the worker did not resume: {:?}",
-        db.adjacency_stats()
+        resumed(),
+        "the worker did not resume: {:?}, counts: {:?}",
+        db.adjacency_stats(),
+        db.current.background_compaction_counts()
     );
-    let (out, inc) = db.current.background_compaction_counts();
-    assert!(out >= 1 && inc >= 1, "counts: ({out}, {inc})");
 }

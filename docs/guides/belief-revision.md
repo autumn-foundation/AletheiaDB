@@ -33,14 +33,20 @@ oldest-first:
 | Class | Rule |
 |-------|------|
 | `InitialAssertion` | the first visible version |
-| `Retraction` | the version's valid interval is **closed** (`valid_to != ∞`) — a delete tombstone or a valid-time retraction |
+| `Retraction` | the version's valid interval is **closed** (`valid_to != ∞`) by a delete or a valid-time retraction, not by a value that follows it |
 | `Reaffirmation` | value unchanged vs. predecessor **and** provenance `source` is present and differs |
 | `WorldChange` | value changed and `valid_from` advanced beyond every prior `valid_from` — the fact itself changed |
 | `Correction` | value changed but `valid_from` did **not** advance — a later transaction-time rewrite or backfill of a same-or-earlier valid period |
 
 Precedence is strict and evaluated top to bottom. A backfill of a previously
 unrecorded earlier interval is classified `Correction` (a deliberate reading of
-the acceptance criteria — there is no sixth `backfill` class).
+the acceptance criteria — there is no sixth `backfill` class). It is a
+`Correction` too when a later value already exists. Its valid interval is then
+closed: it ends where the later value begins.
+
+`changes` compares a revision with the entity's current state just before it.
+A backfill of a past period does not change the current state, so the next
+revision is compared with the write before the backfill.
 
 ## Rust API
 
@@ -112,6 +118,51 @@ for f in &review.findings {
 - Lineage is in memory only, so decisions from before a restart cannot be
   reviewed ([limitations](derivation-lineage.md#limitations-v1)).
 
+## Source track record: how often has this source been right?
+
+`source_track_record` turns the same histories into a score per provenance
+`source`. Every property value a write set is a claim, and later writes decide
+what became of it:
+
+| Fate | Meaning | Scored |
+|------|---------|--------|
+| `holds` | still what the record says | yes, upheld |
+| `outdated` | right for its time; a later valid time says otherwise | yes, upheld |
+| `mistaken` | the record of that same moment was corrected | yes, wrong |
+| `withdrawn` | the entity was deleted, or retracted from its start, while the claim stood | no |
+
+```rust
+use aletheiadb::experimental::temporal::belief_revision::TrackRecordQuery;
+
+let report = db.source_track_record(&TrackRecordQuery::new().with_label("Company"))?;
+for s in &report.sources {
+    println!("{}: {} of {} wrong", s.source, s.mistaken, s.scored());
+    if let Some(stated) = s.stated {
+        println!("  overconfident by {:+.2}", stated.overconfidence());
+    }
+    println!("  its record supports {:.2}", s.estimated_confidence());
+}
+```
+
+`estimated_confidence()` is a measured number to give to
+[`preview_source_rating`](trust-propagation.md), which shows what would move if
+the source were rated at it.
+
+- Updates are patches: a writer answers only for the properties it changed, not
+  for the ones its version carried over.
+- It measures agreement with the record now, not truth. A claim nobody checked
+  counts as upheld.
+- A fix counts as a correction only when it is written with the `valid_from` of
+  the value it fixes. A plain update means "true from now". For a property that
+  cannot change, such as a birthplace, filter with `with_property_key` and read
+  `outdated_by_others` as contradictions.
+- A backdated write that restates the current value cannot be told from a
+  carried-over one, so it corrects nothing.
+- It reads across namespaces, and only the hot tier: an entity whose oldest
+  versions went cold is counted in `entities_skipped`.
+- Each call rebuilds the history of every entity in scope. `with_label` and
+  `with_max_entities` bound it, and `sampled` says when a cap was hit.
+
 ## Semantics & caveats
 
 - A property-scoped audit reports each surviving revision with the
@@ -127,5 +178,6 @@ for f in &review.findings {
 - Source: `src/experimental/temporal/belief_revision.rs`
 - Design plan: [../plans/2026-07-18-3362-belief-revision-audit.md](../plans/2026-07-18-3362-belief-revision-audit.md)
 - Decision review plan: [../plans/2026-12-23-decision-review.md](../plans/2026-12-23-decision-review.md)
+- Source track record: `src/experimental/temporal/belief_revision/track_record.rs`, plan: [../plans/2026-12-24-source-track-record.md](../plans/2026-12-24-source-track-record.md)
 - [Knowledge Half-Life](knowledge-half-life.md) reuses this classifier as its event oracle
 - [Contradiction Genealogy](contradiction-genealogy.md)

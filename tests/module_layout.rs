@@ -13,6 +13,12 @@
 //! a higher count fails, and a lower count must lower the budget. Phase 6 of
 //! `docs/plans/2026-12-01-workspace-reorganization.md` cannot extract a crate
 //! until the edges out of it are gone.
+//!
+//! Integration tests are modules of one binary, `tests/integration/main.rs`
+//! (ADR-0071 D2, Phase 4). Each top-level `tests/*.rs` file is a test binary
+//! of its own that links the whole library, so their number is a ratchet too:
+//! [`TOP_LEVEL_TEST_FILE_BUDGET`]. A file in `tests/integration/` that
+//! `main.rs` does not declare would never run, so that fails as well.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -454,4 +460,122 @@ fn production_module_skips_roots_and_tests() {
     assert_eq!(module("src/storage/tests.rs"), None);
     assert_eq!(module("src/mcp/tests/tools.rs"), None);
     assert_eq!(module("src/test_utils/fixtures.rs"), None);
+}
+
+// ---------------------------------------------------------------------------
+// Integration test binaries (ADR-0071 D2, Phase 4)
+// ---------------------------------------------------------------------------
+
+/// The number of top-level `tests/*.rs` files. Each one is a test binary that
+/// links the library again: on a 4-core runner ten such binaries relink in
+/// 8.8 s after a library change, and the same ten tests as modules of one
+/// binary in 5.8 s, with a ninth of the disk. Put a new integration test in
+/// `tests/integration/` and declare it in `tests/integration/main.rs`. Lower
+/// this number when you move files there; never raise it.
+const TOP_LEVEL_TEST_FILE_BUDGET: usize = 259;
+
+/// The names of the `.rs` files directly under `dir`, without extension.
+fn top_level_rust_files(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "rs"))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The modules that `main.rs` source declares with `mod name;`.
+fn declared_modules(main: &str) -> Vec<String> {
+    strip_comments(main)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let rest = line
+                .strip_prefix("pub mod ")
+                .or_else(|| line.strip_prefix("mod "))?;
+            rest.strip_suffix(';').map(|name| name.trim().to_string())
+        })
+        .collect()
+}
+
+/// The module names of the files and directories in `dir` that `main.rs`
+/// does not declare.
+fn undeclared_modules(dir: &Path, main: &str) -> Vec<String> {
+    let declared = declared_modules(main);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut missing: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter_map(|p| {
+            let name = if p.is_dir() {
+                p.file_name()?.to_string_lossy().into_owned()
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                p.file_stem()?.to_string_lossy().into_owned()
+            } else {
+                return None;
+            };
+            (name != "main" && !declared.contains(&name)).then_some(name)
+        })
+        .collect();
+    missing.sort();
+    missing
+}
+
+#[test]
+fn top_level_test_files_stay_within_the_ratchet() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let count = top_level_rust_files(&tests).len();
+    assert!(
+        count <= TOP_LEVEL_TEST_FILE_BUDGET,
+        "{count} top-level tests/*.rs files, budget {TOP_LEVEL_TEST_FILE_BUDGET}: \
+         each one is another test binary. Put the new test in tests/integration/ \
+         and declare it with `mod` in tests/integration/main.rs"
+    );
+    assert!(
+        count >= TOP_LEVEL_TEST_FILE_BUDGET,
+        "{count} top-level tests/*.rs files, budget {TOP_LEVEL_TEST_FILE_BUDGET}: \
+         lower TOP_LEVEL_TEST_FILE_BUDGET in tests/module_layout.rs to {count}"
+    );
+}
+
+#[test]
+fn every_integration_test_file_is_declared() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let main = fs::read_to_string(dir.join("main.rs")).unwrap_or_default();
+    assert!(!main.is_empty(), "tests/integration/main.rs is missing");
+    let missing = undeclared_modules(&dir, &main);
+    assert!(
+        missing.is_empty(),
+        "files in tests/integration/ that main.rs does not declare never run; \
+         add `mod {};` to tests/integration/main.rs",
+        missing.join(";`, `mod ")
+    );
+}
+
+#[test]
+fn declared_modules_reads_mod_lines_only() {
+    let main = "//! mod not_this;\nmod a;\n#[cfg(feature = \"x\")]\nmod b;\n\
+                pub mod c;\nmod d { }\nuse e;\n// mod f;\n";
+    assert_eq!(declared_modules(main), ["a", "b", "c"]);
+}
+
+#[test]
+fn undeclared_modules_finds_files_and_directories() {
+    let dir = std::env::temp_dir().join(format!("aletheia_module_layout_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("havoc")).unwrap_or_else(|e| panic!("{e}"));
+    for file in ["main.rs", "a.rs", "b.rs", "notes.txt"] {
+        fs::write(dir.join(file), "").unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert_eq!(undeclared_modules(&dir, "mod a;\n"), ["b", "havoc"]);
+    assert!(undeclared_modules(&dir, "mod a;\nmod b;\nmod havoc;\n").is_empty());
+    assert_eq!(top_level_rust_files(&dir), ["a", "b", "main"]);
+    let _ = fs::remove_dir_all(&dir);
 }

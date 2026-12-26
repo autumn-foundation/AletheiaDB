@@ -528,7 +528,7 @@ These behaviors ensure partial results rather than complete failure.
 ### Custom Distance Metrics
 
 ```rust
-// Cosine (default) - good for semantic similarity
+// Cosine - good for semantic similarity
 db.query().find_similar_with_metric(&emb, 10, DistanceMetric::Cosine)
 
 // Euclidean - good for spatial clustering
@@ -537,6 +537,11 @@ db.query().find_similar_with_metric(&emb, 10, DistanceMetric::Euclidean)
 // Dot Product - good for MaxSim, ColBERT
 db.query().find_similar_with_metric(&emb, 10, DistanceMetric::DotProduct)
 ```
+
+`find_similar` and `rank_by_similarity` use the metric of the vector index. A
+search with another metric does not use the index: it scans and scores every node
+that has the vector, so its cost grows with the number of nodes. For a metric you
+query often, create the index with that metric.
 
 ### Optimizer Hints
 

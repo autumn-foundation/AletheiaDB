@@ -31,7 +31,7 @@ pub(crate) fn exact_supported(config: &HnswConfig) -> bool {
 }
 
 /// Score of `v` for `query`, as the HNSW gives it (higher is closer).
-fn score(metric: DistanceMetric, query: &[f32], v: &[f32]) -> f32 {
+pub(crate) fn index_score(metric: DistanceMetric, query: &[f32], v: &[f32]) -> f32 {
     match metric {
         DistanceMetric::Euclidean => -query
             .iter()
@@ -80,7 +80,7 @@ pub(crate) fn exact_search(
     }
     let hits = state
         .iter()
-        .map(|(node, v)| (*node, score(config.metric, query, v)))
+        .map(|(node, v)| (*node, index_score(config.metric, query, v)))
         .collect();
     Ok(top_k(hits, k))
 }

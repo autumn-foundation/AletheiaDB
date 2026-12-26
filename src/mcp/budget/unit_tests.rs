@@ -1,5 +1,15 @@
 use super::*;
 
+/// A page whose handler reported no row positions.
+fn source<'a>(tool: &'a str, args: &'a Value) -> PageSource<'a> {
+    PageSource {
+        tool,
+        args,
+        rows: PageRows::Contiguous,
+        read: ReadPoints::Current,
+    }
+}
+
 fn budget_req(bytes: u64, priority: &[&str]) -> BudgetRequest {
     BudgetRequest {
         effective_bytes: bytes,
@@ -340,7 +350,8 @@ fn build_candidate(
     args: &Value,
     cap: u64,
 ) -> Value {
-    let ctx = derive_ctx(&value, tool);
+    let page = source(tool, args);
+    let ctx = derive_ctx(&value, &page);
     // Build the protected-key lookup once per candidate (Issue #3583): the elide
     // and summarize rungs consult it per-property-per-entity, so an O(1)
     // `HashSet` lookup replaces the previous O(len(priority_properties)) linear
@@ -383,8 +394,13 @@ fn build_candidate(
             // budget/disclosure block) against `cap`, so the finalized response
             // is guaranteed to fit even though the budget block is appended
             // afterward (Issue #3353 F4).
-            let truncations =
-                truncate_arrays_to_fit(&mut value, tool, args, cap, budget, &sections_so_far);
+            let truncations = truncate_arrays_to_fit(
+                &mut value,
+                &source(tool, args),
+                cap,
+                budget,
+                &sections_so_far,
+            );
             sections_so_far.extend(truncations);
             sections = sections_so_far;
         }
@@ -422,38 +438,24 @@ fn reference_shape_response(
         }
     }
     let minimal_rung = ladder[ladder.len() - 1];
-    let mut min_bytes = measured_bytes(&build_candidate(
-        value.clone(),
-        minimal_rung,
-        budget,
-        tool,
-        args,
-        cap,
-    ));
-    let mut min_tokens = (min_bytes as u64).div_ceil(BYTES_PER_TOKEN);
+    let minimal_bytes = |request: &BudgetRequest| {
+        let cap = request.effective_bytes;
+        let candidate = build_candidate(value.clone(), minimal_rung, request, tool, args, cap);
+        measured_bytes(&candidate) as u64
+    };
+    let mut min_tokens = minimal_bytes(budget).div_ceil(BYTES_PER_TOKEN);
     for _ in 0..8 {
         let probe_cap = min_tokens.saturating_mul(BYTES_PER_TOKEN);
-        let probe = BudgetRequest {
-            effective_bytes: probe_cap,
-            max_tokens: Some(min_tokens),
-            max_bytes: None,
-            priority_properties: budget.priority_properties.clone(),
-        };
-        let b = measured_bytes(&build_candidate(
-            value.clone(),
-            minimal_rung,
-            &probe,
-            tool,
-            args,
-            probe_cap,
-        ));
-        min_bytes = b;
-        if b as u64 <= probe_cap {
-            break;
+        let overflow = reissue_requests(min_tokens, &budget.priority_properties)
+            .iter()
+            .map(&minimal_bytes)
+            .find(|&bytes| bytes > probe_cap);
+        match overflow {
+            Some(bytes) => min_tokens = bytes.div_ceil(BYTES_PER_TOKEN),
+            None => break,
         }
-        min_tokens = (b as u64).div_ceil(BYTES_PER_TOKEN);
     }
-    let report_bytes = (min_tokens.saturating_mul(BYTES_PER_TOKEN)).max(min_bytes as u64) as usize;
+    let report_bytes = min_tokens.saturating_mul(BYTES_PER_TOKEN) as usize;
     Err(too_small_error(report_bytes, budget))
 }
 
@@ -588,8 +590,47 @@ mod ladder_equivalence {
                 None => json!({"max_response_bytes": cap}),
             };
             let expected = outcome(reference_shape_response(value.clone(), &budget, tool, &args));
-            let actual = outcome(shape_response(value, &budget, tool, &args));
+            let actual = outcome(shape_response(value, &budget, &source(tool, &args)));
             prop_assert_eq!(actual, expected);
+        }
+
+        /// The minimum viable budget is a promise (Issue #4093): the same
+        /// request re-issued at the reported tokens, bytes, or both succeeds.
+        #[test]
+        fn reissue_at_the_reported_minimum_succeeds(
+            value in response(),
+            tool in 0usize..TOOLS.len(),
+            priority in prop::collection::vec(0usize..PROP_KEYS.len(), 0..3),
+            (tokens, bytes) in prop_oneof![
+                (1u64..400).prop_map(|t| (Some(t), None)),
+                (1u64..1_600).prop_map(|b| (None, Some(b))),
+                (1u64..400, 1u64..1_600).prop_map(|(t, b)| (Some(t), Some(b))),
+            ],
+        ) {
+            let tool = TOOLS[tool];
+            let priority: Vec<&str> = priority.into_iter().map(|i| PROP_KEYS[i]).collect();
+            let shape = |tokens: Option<u64>, bytes: Option<u64>| {
+                let args = json!({
+                    "max_response_tokens": tokens,
+                    "max_response_bytes": bytes,
+                    "priority_properties": priority,
+                });
+                let budget = parse_budget(&args, DEFAULT_MAX_PRIORITY_PROPERTIES)
+                    .expect("valid budget")
+                    .expect("budget present");
+                shape_response(value.clone(), &budget, &source(tool, &args))
+            };
+            if let Err(err) = shape(tokens, bytes) {
+                let error = err.to_json();
+                let details = &error["details"];
+                let min_tokens = details["min_viable_tokens"].as_u64();
+                let min_bytes = details["min_viable_bytes"].as_u64();
+                prop_assert!(min_tokens.is_some() && min_bytes.is_some());
+                for (t, b) in [(min_tokens, None), (None, min_bytes), (min_tokens, min_bytes)] {
+                    let retry = shape(t, b);
+                    prop_assert!(retry.is_ok(), "tokens={t:?} bytes={b:?}: {retry:?}");
+                }
+            }
         }
     }
 }

@@ -79,7 +79,16 @@ each simulates, the invariant asserted, and how to run it), see
 Follow these guidelines:
 
 1. **Unit tests** in each module test individual functions in isolation
-2. **Integration tests** in `tests/` directory test complete workflows
+2. **Integration tests** test complete workflows. A new one is a module in
+   `tests/integration/`, declared with `mod name;` in
+   `tests/integration/main.rs`, not a new top-level `tests/*.rs` file: each
+   top-level file is a test binary that links the whole library again
+   (ADR-0071 D2). `tests/module_layout.rs` caps the number of top-level files
+   (`TOP_LEVEL_TEST_FILE_BUDGET`) and fails on a file in `tests/integration/`
+   that `main.rs` does not declare. Run one module with
+   `cargo test --test integration aql_count::`. A test that needs its own
+   process (it calls `set_var`, installs a `#[global_allocator]`, or reads a
+   process-wide counter as an exact value) stays a top-level file for now.
 3. **Property-based tests** use `proptest` for invariant checking
 4. **Benchmarks** in `benches/` measure performance
 
@@ -286,10 +295,10 @@ The "Mutation Testing" workflow (`.github/workflows/mutants.yml`) has two paths:
   touches, then `cargo xtask mutants gate` enforces a minimum
   mutation score. The check name is **`Mutants (PR diff)`**; it fails the PR
   when the diff's score is below the threshold. One mutant costs about
-  8.5 min on a hosted runner, so the run is sharded:
+  8.5 to 14 min on a hosted runner, so the run is sharded:
   - `Mutants (PR diff plan)` lists the diff's mutants and starts one
-    `Mutants (PR diff shard N)` job for each `PR_MUTANTS_PER_SHARD` (10)
-    mutants, at most `PR_MAX_SHARDS` (20). Each shard job runs
+    `Mutants (PR diff shard N)` job for each `PR_MUTANTS_PER_SHARD` (7)
+    mutants, at most `PR_MAX_SHARDS` (25). Each shard job runs
     `--sharding round-robin --shard N/total`. The feature set, these
     constants and the exit-code handling are in
     `crates/xtask/src/mutants.rs`.

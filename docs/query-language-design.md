@@ -87,6 +87,10 @@ embedding       = parameter | "[" float_list "]" ;
 float_list      = float_literal { "," float_literal } ;
 metric          = "COSINE" | "EUCLIDEAN" | "DOT_PRODUCT" ;
 
+(* Rank Clause - Similarity Ranking of MATCH results *)
+rank_clause     = "RANK" "BY" "SIMILARITY" "TO" embedding [ "USING" metric ]
+                  [ "TOP" integer_literal ] ;
+
 (* Where Clause - Filtering *)
 where_clause    = "WHERE" predicate ;
 predicate       = comparison
@@ -169,11 +173,21 @@ RETURN DISTINCT connection
 SIMILAR TO $embedding LIMIT 10
 
 -- Find similar with specific metric
-SIMILAR TO [0.1, 0.2, 0.3, ...] USING COSINE LIMIT 10
+SIMILAR TO [0.1, 0.2, 0.3, ...] USING EUCLIDEAN LIMIT 10
 
 -- Find nodes similar to another node
 FIND SIMILAR TO (node_id) LIMIT 10
 ```
+
+Without `USING`, `SIMILAR TO` and `RANK BY SIMILARITY` use the metric of the
+vector index. When `USING` names another metric, `SIMILAR TO` is exact: it scans
+and scores every node that has the vector, because an index has one metric. The
+plan then shows `ExactVectorSearch` in place of `HnswSearch`, and the cost grows
+with the number of nodes.
+
+`RANK BY SIMILARITY` cannot compute a Haversine, Hamming, Tanimoto or custom
+index metric. On such an index, name a metric with `USING`; without it the query
+is refused with `unsupported_construct`.
 
 ### Hybrid Graph + Vector Queries
 
@@ -226,6 +240,23 @@ valid time uses the current transaction time. Thus it does not see the edge
 (Issue #3964). Cypher `AS OF VALID_TIME` and `AS OF SYSTEM_TIME` follow the same
 rule: the time that is not given is the current time, for scans and traversals
 alike (Issue #4003).
+
+A `BETWEEN` query gives the union of the same query `AS OF` each valid time in
+`[start, end)`, at the current transaction time (Issue #4149). This is true for
+label scans, lookups by id, and patterns with relationships:
+
+- A path matches if all its nodes and relationships are valid together at one
+  instant of the range or more. An edge that ended in 2002 and an edge that
+  began in 2004 do not make a path.
+- A node that changed in the range gives one row for each state it had while
+  the path was valid. A single hop also gives one row for each edge, and for
+  each state of that edge. `RETURN DISTINCT` gives each node once.
+- A lookup by id gives no row if the node is not valid in the range. `AS OF`
+  reports `NodeNotFoundAtTime` for the same case.
+- `OPTIONAL MATCH` gives its null row only if nothing matches in the whole
+  range.
+
+See [ADR-0079](adr/0079-between-is-the-union-of-as-of.md).
 
 ### Temporal Aggregation Windows (Issue #3363)
 
@@ -409,6 +440,15 @@ RETURN n
 > through). AQL `WHERE` runs before `RETURN`, on node rows, so this edge
 > behavior is reached only where edge rows exist in the pipeline.
 
+### Labels and Inline Properties (Issue #4116)
+
+The label and the inline properties of a node restrict that node, whatever its
+place in the pattern: `MATCH (a:Person)-[:KNOWS]->(b:Company {name: "Acme"})`.
+
+In AQL the inline key `id` is the node id on every node. Its value is an integer
+or a parameter bound to one. Any other value, or an unbound parameter, is
+refused.
+
 ### Returned Variables (Issue #4001)
 
 `RETURN` answers with the variables it names, whatever their place in the
@@ -427,6 +467,10 @@ property is a null column.
 
 - `ORDER BY v.x` reads `v`, also when `RETURN` does not name `v`. Keys can be on
   different variables. The first key is the primary one.
+- The rows are sorted and paged before `RETURN` drops the properties it does not
+  name, so `RETURN n.name ORDER BY n.age DESC LIMIT 10` returns the names of the
+  10 oldest. With `DISTINCT` too: it keeps one row for each returned entity, and
+  that entity has one value for each key.
 - `COUNT(v.x)` counts the non-null `x` values of `v`.
 - `RANK BY SIMILARITY` ranks the returned node. When `RETURN` names several
   variables, it ranks the last node of the pattern.
@@ -434,6 +478,10 @@ property is a null column.
   multi-hop or variable-length pattern it is refused with
   `unsupported_construct`.
 - An undeclared variable is an error.
+- A bare name in `ORDER BY` is a `RETURN` alias first, then the built-in key
+  `score` or `timestamp`. In a `MATCH` query any other name is an error: to sort
+  by a property, write `n.age`, not `age`. `ORDER BY n` on a whole node or
+  relationship is refused. (Issue #4074)
 - In a comma-separated `MATCH`, only the variables of the last pattern can be
   returned. Use Cypher for a cartesian product.
 
@@ -445,9 +493,13 @@ property is a null column.
 |--------------|--------------|
 | `MATCH (n:Label)` | `QueryOp::ScanNodes { label: Some("Label") }` |
 | `MATCH (n {id: X})` | `QueryOp::StartNode(NodeId)` |
+| `(m:Label)` after a hop | `QueryOp::FilterLabel("Label")` |
+| `(m {key: X})` after a hop | `QueryOp::Filter(Predicate::Eq { key, value: X })` |
+| `(m {id: X})` after a hop | `QueryOp::Filter(Predicate::HasNodeId(NodeId))` |
 | `-[:REL]->` | `QueryOp::TraverseOut { label: Some("REL"), depth: Exact(1) }` |
 | `<-[:REL]-` | `QueryOp::TraverseIn { ... }` |
 | `-[:REL]-` | `QueryOp::TraverseBoth { ... }` |
+| `-[:A\|B]->` (Cypher only) | `QueryOp::TraverseAnyOf { direction: Outgoing, labels: ["A", "B"], ... }` |
 | `-[:REL*N]-` | `QueryOp::TraverseOut { ..., depth: Exact(N) }` |
 | `-[:REL*M..N]-` | `QueryOp::TraverseOut { ..., depth: Range { min: M, max: N } }` |
 | `SIMILAR TO $emb LIMIT K` | `QueryOp::VectorSearch { ..., k: K }` |
@@ -464,8 +516,14 @@ property is a null column.
 | `RETURN COUNT(*)`, `RETURN COUNT(n)` | `QueryOp::Count` (one row, column `count`) |
 | `RETURN COUNT(n.key)` | `QueryOp::Aggregate` counting non-null `key` values (column `count`) |
 | `RETURN b`, `b` the last node | no operation: the row's entity is `b` |
-| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])` |
+| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])`, after `Sort`, `Skip` and `Limit` |
 | `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
+
+A single hop gives one row per matching edge. Parallel edges give one row each
+and a self-loop gives one row, whether or not the query names the edge. The
+single hops of one pattern never cross the same edge twice. Each SQL `MATCH` is a
+clause of its own, so it can cross an edge that an earlier `MATCH` crossed. A hop with a depth
+range gives each reachable node once, at its shortest distance.
 
 ### Predicate Mapping
 

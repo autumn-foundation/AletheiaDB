@@ -246,6 +246,41 @@ fn cli_ignores_a_stale_daemon_lock() {
     );
 }
 
+/// The liveness probe must not run a `tasklist.exe` planted where Windows looks
+/// before System32, such as the directory of the running executable. A forged
+/// "not alive" answer lets the CLI open a directory that a daemon owns.
+#[cfg(windows)]
+#[test]
+fn cli_ownership_check_ignores_a_planted_tasklist() {
+    let bin_dir = TempDir::new().expect("tempdir");
+    let cli = bin_dir.path().join("aletheia.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_aletheia"), &cli).expect("copy the CLI");
+    // `whoami.exe` rejects the `tasklist` arguments and prints no pid, so a
+    // probe that runs it reports every process as dead.
+    std::fs::copy(
+        aletheiadb::daemon_lock::system32_tool("whoami.exe"),
+        bin_dir.path().join("tasklist.exe"),
+    )
+    .expect("plant a fake tasklist");
+
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(dir.path().join("daemon.lock"), live_pid().to_string()).expect("write lock");
+
+    let output = Command::new(&cli)
+        .args(["node", "create", "Person"])
+        .env_remove("ALETHEIADB_CONFIG")
+        .env("ALETHEIADB_DATA_DIR", dir.path())
+        .output()
+        .expect("failed to spawn the copied aletheia binary");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the CLI must refuse: {stderr}");
+    assert!(
+        stderr.contains("owned by a running AletheiaDB daemon"),
+        "the refusal names the daemon: {stderr}"
+    );
+}
+
 /// A pid that is certainly alive: this test process.
 fn live_pid() -> u32 {
     std::process::id()

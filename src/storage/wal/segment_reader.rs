@@ -529,10 +529,6 @@ pub(crate) fn newest_plaintext_wal_version() -> u8 {
 /// Size of the WAL segment header (magic + version).
 pub(crate) const WAL_HEADER_SIZE: usize = 5;
 
-/// Maximum reasonable segment size (configurable, but 1GB is a safe upper bound)
-/// Default segments are 64MB, so 1GB allows for 16x growth
-pub(crate) const MAX_SEGMENT_SIZE: u64 = 1024 * 1024 * 1024; // 1GB
-
 /// Read all WAL entries from a directory, starting from the specified LSN.
 ///
 /// This function scans the directory for segment files (*.log), reads them in order,
@@ -683,6 +679,26 @@ pub fn read_entries_from_dir_with_keyring(
     read_entries_from_dir_with_source(wal_dir, start_lsn, &source, tolerate_torn_tail)
 }
 
+/// Like [`read_entries_from_dir_with_keyring`] from the first LSN, but returns
+/// only the entries that `keep` accepts.
+///
+/// `keep` sees each entry one time, in file order. The entries that it refuses
+/// are released segment by segment, so the read holds one decoded segment and
+/// the kept entries, not the whole log.
+pub(crate) fn read_kept_entries_from_dir(
+    wal_dir: &Path,
+    keyring: Option<&crate::encryption::wal_encryption::WalKeyring>,
+    tolerate_torn_tail: bool,
+    keep: impl FnMut(&WalEntry) -> bool,
+) -> Result<Vec<WalEntry>> {
+    let source = match keyring {
+        Some(k) => WalCipherSource::Keyring(k),
+        None => WalCipherSource::None,
+    };
+    read_entries_from_dir_filtered(wal_dir, LSN::initial(), &source, tolerate_torn_tail, keep)
+        .map(|(entries, _raw_labels)| entries)
+}
+
 fn read_entries_from_dir_with_source(
     wal_dir: &Path,
     start_lsn: LSN,
@@ -702,6 +718,18 @@ fn read_entries_from_dir_with_source_flagged(
     source: &WalCipherSource<'_>,
     tolerate_torn_tail: bool,
 ) -> Result<(Vec<WalEntry>, bool)> {
+    read_entries_from_dir_filtered(wal_dir, start_lsn, source, tolerate_torn_tail, |_| true)
+}
+
+/// The directory read behind every variant above. Returns the entries that
+/// `keep` accepts, sorted by LSN, and the raw-label flag of the segments read.
+fn read_entries_from_dir_filtered(
+    wal_dir: &Path,
+    start_lsn: LSN,
+    source: &WalCipherSource<'_>,
+    tolerate_torn_tail: bool,
+    mut keep: impl FnMut(&WalEntry) -> bool,
+) -> Result<(Vec<WalEntry>, bool)> {
     let mut entries = Vec::new();
     let mut any_raw_labels = false;
 
@@ -714,7 +742,7 @@ fn read_entries_from_dir_with_source_flagged(
         let (segment_entries, segment_raw_labels) =
             read_segment_with_cipher_tolerant_flagged(path, start_lsn, source, segment_tolerates)?;
         any_raw_labels |= segment_raw_labels;
-        entries.extend(segment_entries);
+        entries.extend(segment_entries.into_iter().filter(&mut keep));
     }
 
     // Sort entries by LSN to ensure correct ordering across segments.
@@ -887,18 +915,7 @@ fn max_lsn_in_segment(
         return Ok(None);
     }
 
-    if metadata.len() > MAX_SEGMENT_SIZE {
-        log_scan_warning(&format!(
-            "Skipping oversized WAL segment {:?} ({} bytes, max {}) during LSN seeding scan",
-            path,
-            metadata.len(),
-            MAX_SEGMENT_SIZE
-        ));
-        return Ok(None);
-    }
-
-    // Read the segment bytes (mmap on native, in-memory read on wasm). We have
-    // verified the file size above to prevent excessive allocation / OOB reads.
+    // Read the segment bytes (mmap on native, in-memory read on wasm).
     let mmap = read_segment_bytes(&file)?;
     let buffer = &mmap[..];
 
@@ -1184,19 +1201,9 @@ fn read_segment_with_cipher_tolerant_flagged(
         }
     };
 
-    // Validate file size before mapping to prevent DoS attacks with huge files
     let metadata = file
         .metadata()
         .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {e}")))?;
-
-    if metadata.len() > MAX_SEGMENT_SIZE {
-        return Err(StorageError::CorruptedData(format!(
-            "WAL segment too large: {} bytes (max: {} bytes)",
-            metadata.len(),
-            MAX_SEGMENT_SIZE
-        ))
-        .into());
-    }
 
     // Handle empty files explicitly to avoid mmap failure on some platforms (e.g. macOS/Windows)
     // A zero-byte file can occur if a crash happens immediately after segment creation.
@@ -1204,8 +1211,7 @@ fn read_segment_with_cipher_tolerant_flagged(
         return Ok((Vec::new(), false));
     }
 
-    // Read the segment bytes (mmap on native, in-memory read on wasm). We have
-    // verified the file size above to prevent excessive allocation / OOB reads.
+    // Read the segment bytes (mmap on native, in-memory read on wasm).
     let mmap = read_segment_bytes(&file)?;
 
     // Use the resulting bytes as a slice

@@ -317,7 +317,7 @@ against the inner tool of `call_tool` (Issue #3916). See
 | **Contradiction** | `contradiction_genealogy`, `find_contradictions` (reconstruct how conflicting claims about a fact evolved across bi-temporal history + provenance, and scan for entity/property contradictions; require the `semantic-temporal` feature; Issue #3352) |
 | **Counterfactual** | `counterfactual_replay` (materialize a read-only counterfactual view excluding a source's writes and report the blast radius; the real DB is never mutated; response carries a `counterfactual: true` marker; requires the `semantic-temporal` feature; Issue #3357) |
 | **Trust** | `trust_breakdown`, `list_trust_policies` (explain a fact's computed confidence as a tree over its derivation lineage, and list the active trust-propagation policies; require the `semantic-reasoning` feature; Issue #3382) |
-| **Hybrid** | `hybrid_query` (combined graph + vector + temporal) |
+| **Hybrid** | `hybrid_query` (combined graph + vector + temporal; every argument applies to every combination, see [the query tool guide](guides/mcp-query-tool.md#hybrid_query-how-the-arguments-combine-issue-4118)) |
 | **Lineage** | `lineage_upstream` / `lineage_downstream` (fact-to-fact derivation closure in both directions; the write tools take an optional `derived_from`) |
 | **Query** | `query` (execute a single read-only Cypher/AQL statement; see below) |
 | **Schema** | `get_schema` (node labels, edge types, and property keys, each with counts; optional bi-temporal `as_of_valid_time`/`as_of_transaction_time`) |
@@ -465,10 +465,12 @@ these tools have no per-call `limits` override in v1). Ordering is cursor
 unchanged under the default config, but the zero-overhead inline path applies
 **only** when the effective timeout is `0` (the `disabled()` config); under the
 *default* config the effective timeout is 30_000 ms, so each covered call runs
-on a timeout-race worker (thread-spawn + mpsc + in-flight-CAS, exactly like the
-`query` tool) — response-identical but not free. The per-call worker-spawn cost
-on hot-path reads (including cheap `get_node_at_time`/`get_edge_at_time`) has a
-quantifying micro-benchmark deferred to Lane-2. The `max_in_flight_queries` cap
+on a timeout-race worker (exactly like the `query` tool) — response-identical
+but not free. Workers come from a per-server pool that reuses its threads
+(`src/mcp/server/worker_pool.rs`, Issue #4104,
+[ADR-0081](adr/0081-mcp-read-worker-pool.md)), so a call pays for a handoff to
+another thread and back, not for a new thread; `benches/mcp_timed_reads.rs`
+measures it. The `max_in_flight_queries` cap
 (default 64) is a **single shared pool** across the `query` tool and these
 wrapped read tools, so a flood of slow calls to one can make the others return
 `UNAVAILABLE` (bounded, retriable); a per-class sub-budget is a Lane-2
@@ -665,7 +667,7 @@ section. Every elision/truncation site carries a **fetch handle**: a concrete
 `get_node`/`get_edge` call with `include_vectors: true` for an elided entity, a
 `get_node_at_time`/`get_edge_at_time` call for an elided history version (parent
 id + that version's own coordinates, not the current state), and for a truncated
-array a concrete `offset`-advancing resume call on paginated tools
+array a concrete resume call for the rest of the requested page on paginated tools
 (`list_nodes`/`traverse`/`find_nodes_at_time`) or an honest "re-request with a
 larger budget" disclosure on non-paginated ones — so nothing is lost: an agent
 following handles reconstructs the full response. `priority_properties` names
@@ -674,8 +676,8 @@ properties to protect; they out-survive unprotected ones at every rung.
 budget (only per-result payloads degrade), and temporal responses never omit
 temporal coordinates. A budget too small for even the minimal rung returns a
 #3234 `INVALID_ARGUMENT` stating a minimum viable budget that is self-consistent
-(re-issuing at the reported `min_viable_tokens` succeeds) — never a silently
-empty success. Omitting the budget parameters reproduces prior behavior exactly,
+(re-issuing at the reported `min_viable_tokens` or `min_viable_bytes` succeeds)
+— never a silently empty success. Omitting the budget parameters reproduces prior behavior exactly,
 and a **misspelled/unknown budget key** (e.g. `max_tokens`) is ignored — the
 full response is returned — so use the exact key names. Write/admin tools are out
 of scope. See
@@ -700,7 +702,7 @@ aggregate at startup (the per-label breakdown remains hot-tier-only). See
 
 **Cursor continuation for large scans (Issue #3360)**: the bounded read tools
 (`list_nodes`, `find_nodes_at_time`, `get_outgoing_edges`,
-`get_incoming_edges`, `traverse`) accept an additive `use_cursor: true` on the
+`get_incoming_edges`, `traverse`) and `query` accept an additive `use_cursor: true` on the
 first call (returning an opaque `cursor` token) and a `cursor` continuation
 token thereafter — passed back **with no other parameters** — for
 **snapshot-anchored** paging that is consistent, duplicate-free, and gap-free
@@ -709,16 +711,15 @@ bi-temporal coordinate captured on the first page (disclosed as
 `snapshot_valid_time`/`snapshot_transaction_time`), leveraging the existing
 point-in-time read semantics: a row **created** after the first page is never
 seen, a row **deleted** after it is still seen, and the union of all pages
-equals exactly the unbounded result at that one moment — **up to the candidate
-cap** (the node scans route through the #3236 finders, capped at
-`max_schema_as_of_entities`, default 50,000, lowest ids; a page with
-`sampled: true` means the scan is bounded by that cap, not exhausted — narrow
-with a property filter for full coverage). The node/adjacency tools use a
-**keyset** (ascending id) that avoids re-emitting prior result pages (no
-dup/gap); candidate enumeration is still O(total) per page in v1 (each page
-re-runs the full candidate/adjacency scan — a true depth-independent keyset
-seek is a follow-up); `traverse` pins the snapshot but continues by an internal
-offset over its deterministic DFS in v1. Note `use_cursor:true` on
+equals exactly the unbounded result at that one moment. A requested transaction
+time that is still ahead is lowered to the moment of the first page (Issue
+#4225). A node-scan page reads
+at most `max_schema_as_of_entities` candidates (default 50,000); a page that
+reaches the cap ends early and still carries a cursor, and `sampled: true`
+means `total_matching` stopped counting there. The node and adjacency tools and
+`query` use a **keyset** (ascending id) and start each page after the last row
+read, so page cost does not grow with depth; `traverse` pins the snapshot but
+walks again from the start by an internal offset (ADR-0084). Note `use_cursor:true` on
 `get_outgoing_edges`/`get_incoming_edges`/`traverse` with no `as_of` answers
 "as of first-page now" via the bi-temporal-at-now path, and therefore
 **excludes future-valid** (`valid_from > now`) edges/nodes that a plain
@@ -736,12 +737,11 @@ the token) with only a tiny in-process registry for cap enforcement. Cursor
 composition with #3353 token budgets is **live** (both features have landed):
 within one call the cursor page is produced first, then the token budget shapes
 that page, so a budget-limited page ends smaller while the cursor still resumes
-the same snapshot-anchored scan (v1 caveat: the continuation key advances by the
-underlying scan, not the last budget-trimmed row, so page a budgeted cursor scan
-losslessly via the budget ladder's offset handle or a larger budget — see the
-guide). Offset paging (#3226)
-remains unchanged for backward compatibility. The `query` tool returns a structured
-`unsupported_construct` error for cursor requests in v1 (no silent fallback);
+the same snapshot-anchored scan. When the budget drops rows, the `cursor` resumes
+at the first dropped row (Issue #4164). Offset paging (#3226)
+remains unchanged for backward compatibility. `query` pages unsorted results
+only: `ORDER BY`, `DISTINCT`, aggregates and vector ranking return a structured
+`unsupported_construct` error (no silent fallback);
 `list_edges` is not cursorable (it does not enumerate edges — use the
 adjacency tools). See
 [docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#paging-large-results-cursor-continuation).
@@ -851,6 +851,10 @@ let results = db.execute_cypher_with_params("MATCH (n:Person {name: $name}) RETU
   earlier variable is rejected, and comma-separated patterns per optional
   clause are rejected (no variable-binding analysis yet -- all three would
   silently produce wrong rows)
+- Single hop: `-[:KNOWS]->` gives one row per matching relationship, as in
+  openCypher. Parallel relationships give one row each and a self-loop gives one
+  row, whether or not the query names the relationship. The hops of one pattern
+  never use the same relationship twice (Issue #4100)
 - Variable-depth: `-[:KNOWS*1..3]->` -- binds the far node to every node
   reachable within the range (Issue #548); `*min..max`, `*..max`, `*min..`,
   `*n`, and bare `*` are all honored. **Known v1 limitations**: (1) matching is
@@ -1023,6 +1027,14 @@ value now and after, and whether it falls below or rises above an optional
 threshold, largest change first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Verification priority (experimental, `semantic-reasoning`):**
+`verification_priority(&VerificationQuery)` answers "which premise should I
+re-check first?" for one conclusion: each live leaf its computed confidence
+reads, with the conclusion's value if a check confirms that premise and if it
+refutes it, ranked by the spread, and whether the answer decides the side of
+an optional threshold. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Trust reach (experimental, `semantic-reasoning`):**
 `trust_dependents(&TrustReachQuery)` lists every live fact whose computed
 confidence reads a given fact, with hop depth and a shortest-path predecessor,
@@ -1040,6 +1052,16 @@ longer read as three independent confirmations. The audit lists every echo,
 largest inflation first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Breaking sets (experimental, `semantic-reasoning`):**
+`breaking_sets(&BreakingSetQuery)` answers "how many premises must be wrong
+before this conclusion falls below a line, and which ones?": the minimal sets of
+premises that, discredited together, put its computed confidence below a
+threshold, smallest first. A conclusion that rests on one source three times
+over has a set of one; three independent sources need two or more failures. The
+search is bounded by set size and by evaluations, and reports the largest size
+it searched completely. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Hidden premises (experimental, `semantic-temporal`):**
 `hidden_premises(&HiddenPremiseQuery)` joins derivation lineage and
 namespaces: for a reader scope it reports each live conclusion the scope can
@@ -1055,6 +1077,21 @@ move on?" for a past conclusion. It joins derivation lineage and bi-temporal
 reads: each cited premise is judged at the moment the citing version is about,
 and is `holds`, `outdated`, `mistaken`, `overlooked`, `withdrawn` or
 `unresolved`. See [belief-revision.md](guides/belief-revision.md#decision-review-was-i-wrong-or-did-the-world-move-on).
+
+**Source track record (experimental, `semantic-temporal`):**
+`source_track_record(&TrackRecordQuery)` answers "how often has this source been
+right?". It joins provenance and version history: each property value a write set
+is a claim that `holds`, is `outdated`, `mistaken` or `withdrawn`. Per source it
+gives the counts, the mistakes, stated confidence against outcome, and the
+confidence the record supports. See
+[belief-revision.md](guides/belief-revision.md#source-track-record-how-often-has-this-source-been-right).
+
+**Recheck schedule (experimental, `semantic-temporal`):**
+`recheck_schedule(&RecheckQuery)` answers "which facts should I check again, and
+when?". It joins knowledge half-life and version history: each fact is dated by
+when the probability that it is still true, given when it was last confirmed,
+falls to a floor. Writing a value again confirms it and moves its date. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#recheck-schedule-which-facts-should-i-check-again-and-when).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
@@ -1131,7 +1168,7 @@ transactions commit — no polling. `poll()` drains non-blocking; `recv_timeout(
 sync `Mutex`+`Condvar` long-poll (no async dep). A `ChangeFilter`
 selects by node label / edge type / change type (unset dimension = match-all on that axis;
 setting only labels excludes edges and vice-versa; `change_types` is a kind-independent AND).
-The broadcast runs in the commit path **after** the write is durable + applied + visible and
+The broadcast runs in the commit path **after** the write is applied, visible and its flush wait is over (Issue #4183), and
 **outside every write-path lock** (the broadcaster's locks are leaves; records are built via a
 targeted O(txn-size) `historical.read()` of just that transaction's versions, so they are
 byte-identical to `list_changes`). Delivery is **best-effort at-least-once**; the durable

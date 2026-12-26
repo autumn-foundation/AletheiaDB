@@ -370,8 +370,11 @@ ALETHEIADB_DATA_DIR=/restore/side-by-side \
 Passing **no target** — a bare `--wal-archive`, or the explicit `--latest` alias —
 performs a **full replay to the archived tail**; `--latest` is mutually exclusive
 with `--as-of`/`--lsn`. The target directory (`ALETHEIADB_DATA_DIR`) must be empty,
-matching plain restore's atomicity posture. The produced directory reopens through
-the canonical `AletheiaDB::open(data_dir)` path with the target state intact.
+matching plain restore's atomicity posture. If no transaction or constraint
+change followed the backup, a full replay restores the base backup, and
+`--dry-run` reports `latest` equal to `earliest` and a null `resolved_stop`.
+The produced directory reopens through the canonical `AletheiaDB::open(data_dir)`
+path with the target state intact.
 
 Rust API:
 
@@ -437,6 +440,8 @@ your original (pre-incident) data directory. The recommended incident flow:
 
 - **Constraints (#3218)** declared before the target are re-established and enforced in the
   restored instance (including declarations that predate the base backup), and survive a reopen.
+  A declaration or drop after the last transaction is part of the archived tail: `--latest`
+  applies it, and `latest` in the `--dry-run` plan is its coordinate.
 - **Provenance (#3224)** on replayed versions is preserved through PITR.
 - **Cold tier (#3238)** coverage of the restored instance depends on what the base backup
   captured; the window bounds are stated in the same terms as `temporal_extent`.
@@ -471,11 +476,10 @@ into the artifact. For databases with millions of cold-tier versions, peak backu
 memory equals the total in-memory size of those version objects. A streaming cold
 scan API that avoids this peak is planned as follow-up work.
 
-### Decompression size limit
+### No size limit
 
-Restore enforces a 5 GiB cap on decompressed payload size to guard against
-decompression-bomb denial-of-service attacks. Artifacts larger than 5 GiB
-uncompressed are rejected with `BackupError::Corrupt`.
+Restore has no limit on the size of a backup (ADR-0085). A crafted artifact can
+make it use a lot of memory, so restore only backups that you trust.
 
 ### Point-in-time restore (v1)
 

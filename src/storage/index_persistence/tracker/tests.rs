@@ -88,3 +88,27 @@ fn test_time_tracking() {
     // or dependency injection. Main goal is ensuring no panics.
     tracker.reset_vector_mutations();
 }
+
+/// On a replica only the applier moves the recorded LSN (Issue #4160).
+#[test]
+fn a_replica_does_not_record_its_local_wal_position() {
+    let tracker = PersistenceTracker::new();
+    tracker.set_start_lsn(9);
+    assert_eq!(tracker.lsn_to_record(9), 9);
+
+    // The resume point can be behind what an earlier persist recorded.
+    tracker.follow_primary(5);
+    assert_eq!(tracker.lsn_to_record(9), 5);
+    for update in [
+        PersistenceTracker::update_vector_lsn,
+        PersistenceTracker::update_graph_lsn,
+        PersistenceTracker::update_temporal_lsn,
+        PersistenceTracker::update_string_lsn,
+    ] {
+        update(&tracker, 7);
+    }
+    assert_eq!(tracker.lsn_to_record(9), 7);
+
+    tracker.stop_following_primary();
+    assert_eq!(tracker.lsn_to_record(9), 9);
+}

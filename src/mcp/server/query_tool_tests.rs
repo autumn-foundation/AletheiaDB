@@ -294,7 +294,7 @@ fn query_checks_run_before_execution() {
         "query",
         json!({"language": "cypher", "query": "MATCH (n) RETURN n", "cursor": "abc"}),
     );
-    assert_eq!(v["error"]["kind"], "unsupported_construct", "{v}");
+    assert_eq!(v["error"]["kind"], "invalid_request", "{v}");
     let v = parse(&server.query(req(
         json!({"language": "cypher", "query": "CREATE (n:Person) RETURN n"}),
     )));
@@ -405,4 +405,170 @@ fn a_ranked_return_of_several_variables_lists_the_score_column() {
     };
     assert_eq!(columns("a, b"), 1);
     assert_eq!(columns("a AS score, b"), columns("a, b"));
+}
+
+/// Two `Doc` nodes with a cosine index, for the scored Cypher `RETURN` tests.
+fn scored_docs() -> AletheiaMcpServer {
+    let (_db, server) = setup();
+    ok(
+        &server,
+        "enable_vector_index",
+        json!({"property_name": "embedding", "dimensions": 2}),
+    );
+    for (n, embedding) in [(1, [1.0, 0.0]), (2, [0.0, 1.0])] {
+        ok(
+            &server,
+            "create_node",
+            json!({"label": "Doc", "properties": {"n": n, "embedding": embedding}}),
+        );
+    }
+    server
+}
+
+fn scored_query(server: &AletheiaMcpServer, tail: &str) -> Value {
+    ok(
+        server,
+        "query",
+        json!({
+            "language": "cypher",
+            "params": {"q": [1.0, 0.0]},
+            "query": format!("MATCH (d:Doc) {tail}"),
+        }),
+    )
+}
+
+/// The reproduction of Issue #4147: the row held the score alone.
+#[test]
+fn a_cypher_score_alias_keeps_the_node() {
+    let server = scored_docs();
+    let out = scored_query(
+        &server,
+        "RETURN d, vector.cosine(d.embedding, $q) AS score ORDER BY score DESC",
+    );
+    assert_eq!(out["row_count"], 2, "{out}");
+    let row = &out["rows"][0];
+    assert_eq!(row["d"]["type"], "node", "{out}");
+    assert_eq!(row["d"]["properties"]["n"], 1, "{out}");
+    assert_eq!(row["score"], 1.0, "{out}");
+    assert_eq!(out["rows"][1]["d"]["properties"]["n"], 2, "{out}");
+}
+
+/// Every item of a scored `RETURN` has one key in the row and one entry in
+/// `columns` (Issue #4147).
+#[test]
+fn a_cypher_score_alias_answers_with_one_key_per_item() {
+    let server = scored_docs();
+    let score = "vector.cosine(d.embedding, $q)";
+    for (tail, expected) in [
+        (
+            format!("RETURN d, {score} AS sim ORDER BY sim DESC LIMIT 1"),
+            vec!["d", "sim"],
+        ),
+        (
+            format!("RETURN d, {score} AS sim ORDER BY {score} DESC"),
+            vec!["d", "sim"],
+        ),
+        (
+            format!("RETURN d.n, {score} AS score ORDER BY score DESC"),
+            vec!["d.n", "score"],
+        ),
+        (
+            format!("RETURN {score} AS score, d.n AS n ORDER BY score DESC"),
+            vec!["score", "n"],
+        ),
+        (
+            format!("RETURN d.gone, {score} AS score ORDER BY score DESC"),
+            vec!["d.gone", "score"],
+        ),
+        (
+            format!("RETURN d AS doc, d AS same, {score} AS s, d.n ORDER BY s DESC"),
+            vec!["doc", "same", "s", "d.n"],
+        ),
+        (
+            format!("RETURN {score} AS score ORDER BY score DESC"),
+            vec!["score"],
+        ),
+        (
+            format!(
+                "WITH d AS e RETURN e, {} AS s ORDER BY s DESC",
+                score.replace("d.", "e.")
+            ),
+            vec!["e", "s"],
+        ),
+        (
+            format!("RETURN d, {score} AS score, source(d) ORDER BY score DESC"),
+            vec!["d", "score", "source(d)"],
+        ),
+    ] {
+        let out = scored_query(&server, &tail);
+        let columns: Vec<&str> = out["columns"]
+            .as_array()
+            .expect("columns")
+            .iter()
+            .filter_map(|column| column["name"].as_str())
+            .collect();
+        assert_eq!(columns, expected, "{tail}");
+        let row = out["rows"][0].as_object().expect("row");
+        assert_eq!(row.len(), expected.len(), "{tail}: {row:?}");
+        for name in &expected {
+            assert!(row.contains_key(*name), "{tail}: {row:?}");
+        }
+    }
+    let out = scored_query(
+        &server,
+        &format!("RETURN d.n, d.gone, {score} AS score ORDER BY score DESC"),
+    );
+    assert_eq!(
+        out["rows"][0],
+        json!({"d.n": 1, "d.gone": null, "score": 1.0})
+    );
+}
+
+/// Without an `ORDER BY` on the score, each row still has the score, and a
+/// node with no vector keeps its row (Issue #4187).
+#[test]
+fn a_cypher_score_needs_no_order_by() {
+    let server = scored_docs();
+    ok(
+        &server,
+        "create_node",
+        json!({"label": "Doc", "properties": {"n": 3}}),
+    );
+    let score = "vector.cosine(d.embedding, $q)";
+    let first = json!({"d.n": 1, "s": 1.0});
+    let second = json!({"d.n": 2, "s": 0.0});
+    let no_vector = json!({"d.n": 3, "s": null});
+    for (order, expected) in [
+        (
+            "ORDER BY d.n DESC",
+            vec![no_vector.clone(), second.clone(), first.clone()],
+        ),
+        (
+            "ORDER BY d.n, d.gone",
+            vec![first, second.clone(), no_vector],
+        ),
+        ("ORDER BY d.n SKIP 1 LIMIT 1", vec![second]),
+    ] {
+        let out = scored_query(&server, &format!("RETURN d.n, {score} AS s {order}"));
+        assert_eq!(out["rows"], json!(expected), "{order}");
+    }
+
+    let out = scored_query(&server, &format!("RETURN d, {score} AS s"));
+    assert_eq!(out["row_count"], 3, "{out}");
+    for row in out["rows"].as_array().expect("rows") {
+        assert_eq!(row["d"]["type"], "node", "{out}");
+        let expected = match row["d"]["properties"]["n"].as_i64() {
+            Some(1) => json!(1.0),
+            Some(2) => json!(0.0),
+            _ => json!(null),
+        };
+        assert_eq!(row["s"], expected, "{out}");
+    }
+    let names: Vec<&str> = out["columns"]
+        .as_array()
+        .expect("columns")
+        .iter()
+        .filter_map(|column| column["name"].as_str())
+        .collect();
+    assert_eq!(names, ["d", "s"]);
 }

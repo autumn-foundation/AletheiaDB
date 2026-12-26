@@ -9,7 +9,7 @@ use crate::core::id::NodeId;
 use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::property::{PropertyMap, PropertyValue};
 use bitcode::{Decode, Encode};
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -389,6 +389,10 @@ pub struct ConstraintRegistry {
     /// a later call, so recovery cannot cancel a later success. Acquired
     /// before `wal`, never while a WAL lock is held.
     unique_ddl_lock: parking_lot::Mutex<()>,
+    /// Pairs that a replicated `DropUniqueConstraint` named (Issue #4059). The
+    /// applier does not write the local WAL, which can still declare them, so
+    /// promotion logs a drop for each one that is not declared again.
+    replicated_drops: DashSet<(InternedString, InternedString)>,
 }
 
 impl ConstraintRegistry {
@@ -400,6 +404,7 @@ impl ConstraintRegistry {
             schema_constraints: DashMap::new(),
             schema_ddl_lock: parking_lot::Mutex::new(()),
             unique_ddl_lock: parking_lot::Mutex::new(()),
+            replicated_drops: DashSet::new(),
         }
     }
 
@@ -436,6 +441,42 @@ impl ConstraintRegistry {
         self.declarations.remove(&(label, property));
         self.reservation_index
             .retain(|k, _| !(k.label == label && k.property == property));
+    }
+
+    /// Make `pairs` the declared set, as a replica recorded it (Issue #4160).
+    ///
+    /// Each other declaration came from the local WAL and was dropped by
+    /// replication, so promotion must log a drop for it.
+    pub(crate) fn restore_replicated_set(&self, pairs: &[(InternedString, InternedString)]) {
+        for pair @ (label, property) in self.declared_pairs() {
+            if !pairs.contains(&pair) {
+                self.undeclare(label, property);
+                self.note_replicated_drop(label, property);
+            }
+        }
+        for (label, property) in pairs {
+            self.declare(*label, *property);
+        }
+    }
+
+    /// Record that replication dropped the constraint on `(label, property)`.
+    pub(crate) fn note_replicated_drop(&self, label: InternedString, property: InternedString) {
+        self.replicated_drops.insert((label, property));
+    }
+
+    /// The pairs that replication dropped and did not declare again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replicated_drops(&self) -> Vec<(InternedString, InternedString)> {
+        self.replicated_drops
+            .iter()
+            .map(|pair| *pair)
+            .filter(|(label, property)| !self.is_constrained(*label, *property))
+            .collect()
+    }
+
+    /// The ids of every active declaration.
+    pub(crate) fn declared_pairs(&self) -> Vec<(InternedString, InternedString)> {
+        self.declarations.iter().map(|entry| *entry.key()).collect()
     }
 
     /// Snapshot the reservations for which `select(key, owner)` is true.
@@ -576,6 +617,12 @@ impl ConstraintRegistry {
         }
 
         Ok(())
+    }
+
+    /// Drop every reservation, before a full rebuild with
+    /// [`rebuild_from_nodes`](Self::rebuild_from_nodes).
+    pub(crate) fn clear_reservations(&self) {
+        self.reservation_index.clear();
     }
 
     /// Rebuild the reservation index from a slice of currently-valid nodes for one

@@ -5,13 +5,12 @@
 //! 13 tools in `RESOURCE_LIMITED_READ_TOOLS` (`traverse`, `hybrid_query`,
 //! `find_similar`, `get_node_at_time`, `get_edge_at_time`,
 //! `find_nodes_at_time`, plus the six #2907 semantic-search analysis tools)
-//! are dispatched through — takes a `std::thread::spawn` + `mpsc` timeout-race
-//! worker path under the *default* config (30s timeout, not the `disabled()`
-//! zero-timeout inline fast path), and says "the per-call worker-spawn cost on
-//! hot-path reads (including cheap `get_node_at_time`/`get_edge_at_time`) has
-//! a quantifying micro-benchmark deferred to Lane-2" (`src/mcp/server.rs`,
-//! `dispatch_read_tool_limited`'s doc comment). No existing benchmark measures
-//! this: `benches/query_resource_limits.rs` profiles the engine-lane
+//! are dispatched through — takes a timeout-race worker path under the
+//! *default* config (30s timeout, not the `disabled()` zero-timeout inline
+//! fast path). Since Issue #4104 the worker is a pooled
+//! thread, so `wrapped` measures the handoff, not a thread spawn.
+//! `benches/mcp_timed_reads.rs` measures the same path in wall time. Of the
+//! other workloads, `benches/query_resource_limits.rs` profiles the engine-lane
 //! `ResourceGuardIterator` (a different, later-landed guard, explicitly *not*
 //! on this MCP dispatch path per that module's own doc comment), and no
 //! `examples/bolt_*.rs` workload calls `dispatch_tool_json` at all.
@@ -22,25 +21,25 @@
 //! `get_node_at_time` — a single O(1)-ish index lookup + anchor+delta
 //! reconstruction, i.e. as cheap as a "read tool" gets — repeatedly against a
 //! small dataset with real version history. `BOLT_MODE` selects between the
-//! two configurations the doc comment above contrasts:
+//! two configurations the text above contrasts:
 //!
 //! - `wrapped` (default): `AletheiaMcpServer::new` — default
 //!   `QueryLimitsConfig` (30_000ms effective timeout), so every call takes the
-//!   `race_deadline` thread-spawn path.
+//!   `race_deadline` worker path.
 //! - `inline`: `.with_query_limits(QueryLimitsConfig::disabled())` — effective
 //!   timeout 0, so `dispatch_read_tool_limited` takes its documented
 //!   zero-overhead inline branch and calls `dispatch_read_tool` directly, no
-//!   thread spawned.
+//!   worker used.
 //!
 //! Both modes call the identical handler (`handle_get_node_at_time`) with
 //! identical arguments against an identical dataset; the only difference is
-//! whether that call is wrapped in a spawned OS thread + `mpsc` channel. This
+//! whether that call is handed to a worker thread. This
 //! isolates the wrapper's own cost from the handler's cost, which is exactly
 //! what the deferred quantifying benchmark needs to answer.
 //!
 //! This is a plain binary, not a criterion benchmark: criterion's
 //! iteration/warmup loop is prohibitively slow stacked under valgrind's own
-//! 20-50x slowdown, and thread creation adds enough real wall-clock cost that
+//! 20-50x slowdown, and the thread handoff adds enough wall-clock noise that
 //! wall-clock timing would be dominated by scheduler noise anyway. Running one
 //! fixed, deterministic pass keeps instruction counts and syscall counts
 //! reproducible run to run.

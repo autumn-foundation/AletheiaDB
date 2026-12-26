@@ -23,6 +23,28 @@ proptest! {
     }
 }
 
+proptest! {
+    /// Two values share a key or a twin exactly when a query says they are
+    /// equal, for values that have a key.
+    #[test]
+    fn numeric_twin_matches_query_eq(a in any_value(), b in any_value()) {
+        let (Some(a), Some(b)) = (a, b) else { return Ok(()) };
+        let (Some(ka), Some(kb)) = (value_key(&a), value_key(&b)) else { return Ok(()) };
+        let same = ka == kb || ka.numeric_twin() == Some(kb);
+        prop_assert_eq!(same, crate::core::property::numeric::query_eq(&a, &b));
+    }
+}
+
+#[test]
+fn numeric_twin_needs_an_exact_value() {
+    let twin = |v: PropertyValue| value_key(&v).and_then(|k| k.numeric_twin());
+    assert_eq!(twin(PropertyValue::Float(-0.0)), Some(ValueKey::Int(0)));
+    assert_eq!(twin(PropertyValue::Int(0)), Some(ValueKey::Float(0)));
+    assert_eq!(twin(PropertyValue::Float(0.5)), None);
+    assert_eq!(twin(PropertyValue::Int((1 << 53) + 1)), None);
+    assert_eq!(twin(PropertyValue::from("1")), None);
+}
+
 #[test]
 fn same_value_key_is_true_for_one_shared_string() {
     let v = PropertyValue::from("x");

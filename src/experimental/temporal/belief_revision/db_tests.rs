@@ -1,5 +1,6 @@
 //! End-to-end tests exercising the real write path + `db.belief_revisions`.
 use super::*;
+use crate::api::transaction::WriteOps;
 use crate::core::PropertyMapBuilder;
 use crate::core::id::NodeId;
 
@@ -171,4 +172,126 @@ fn edge_belief_revisions() {
         .unwrap();
     assert!(log.revisions.len() >= 2);
     assert_eq!(log.revisions[0].class, RevisionClass::InitialAssertion);
+}
+
+fn city(name: &str) -> PropertyMap {
+    PropertyMapBuilder::new().insert("city", name).build()
+}
+
+/// `count` instants a second apart, all in the past.
+fn past_seconds(count: i64) -> Vec<Timestamp> {
+    let base = time::now().wallclock() - 1_000_000_000;
+    (0..count)
+        .map(|i| Timestamp::new(base + i * 1_000_000, 0).unwrap())
+        .collect()
+}
+
+fn audit(db: &AletheiaDB, entity: EntityId) -> Vec<Revision> {
+    db.belief_revisions(entity, &RevisionOptions::default())
+        .unwrap()
+        .revisions
+}
+
+fn classes(revisions: &[Revision]) -> Vec<RevisionClass> {
+    revisions.iter().map(|r| r.class).collect()
+}
+
+fn change(prior: Option<&str>, new: Option<&str>) -> Vec<PropertyChange> {
+    vec![PropertyChange {
+        key: "city".to_string(),
+        prior: prior.map(PropertyValue::from),
+        new: new.map(PropertyValue::from),
+    }]
+}
+
+#[test]
+fn backdated_correction_before_a_later_value_is_a_correction() {
+    use RevisionClass::*;
+    let db = AletheiaDB::new().unwrap();
+    let t = past_seconds(6);
+    let id = db
+        .create_node_with_valid_time("Place", city("a"), Some(t[0]))
+        .unwrap();
+    db.update_node_with_valid_time(id, city("c"), Some(t[5]))
+        .unwrap();
+    db.update_node_with_valid_time(id, city("b"), Some(t[0]))
+        .unwrap();
+    db.update_node_with_valid_time(id, city("b2"), Some(t[2]))
+        .unwrap();
+
+    let log = audit(&db, EntityId::Node(id));
+    assert_eq!(
+        classes(&log),
+        [InitialAssertion, WorldChange, Correction, Correction]
+    );
+    assert_eq!(log[2].valid_to, Some(t[5]));
+    assert_eq!(log[2].changes, change(Some("c"), Some("b")));
+
+    // As of the correction itself, the answer is the same.
+    let scoped = RevisionOptions::new().with_as_of_transaction_time(log[2].transaction_time);
+    let then = db.belief_revisions(EntityId::Node(id), &scoped).unwrap();
+    assert_eq!(
+        classes(&then.revisions),
+        [InitialAssertion, WorldChange, Correction]
+    );
+}
+
+#[test]
+fn backdated_edge_correction_is_a_correction() {
+    use RevisionClass::*;
+    let db = AletheiaDB::new().unwrap();
+    let t = past_seconds(6);
+    let a = db
+        .create_node_with_valid_time("Place", city("a"), Some(t[0]))
+        .unwrap();
+    let b = db
+        .create_node_with_valid_time("Place", city("b"), Some(t[0]))
+        .unwrap();
+    let e = db
+        .create_edge_with_valid_time(a, b, "ROAD", city("x"), Some(t[0]))
+        .unwrap();
+    db.update_edge_with_valid_time(e, city("z"), Some(t[5]))
+        .unwrap();
+    db.update_edge_with_valid_time(e, city("y"), Some(t[0]))
+        .unwrap();
+    assert_eq!(
+        classes(&audit(&db, EntityId::Edge(e))),
+        [InitialAssertion, WorldChange, Correction]
+    );
+}
+
+#[test]
+fn writes_after_a_backdated_correction_compare_with_the_current_value() {
+    use RevisionClass::*;
+    let db = AletheiaDB::new().unwrap();
+    let t = past_seconds(8);
+    let nodes: Vec<_> = (0..3)
+        .map(|_| {
+            let id = db
+                .create_node_with_valid_time("Place", city("a"), Some(t[0]))
+                .unwrap();
+            db.update_node_with_valid_time(id, city("c"), Some(t[5]))
+                .unwrap();
+            db.update_node_with_valid_time(id, city("b"), Some(t[0]))
+                .unwrap();
+            id
+        })
+        .collect();
+    db.update_node_with_valid_time(nodes[0], city("d"), Some(t[6]))
+        .unwrap();
+    db.retract_node(nodes[1], t[7]).unwrap();
+    db.write(|tx| tx.delete_node(nodes[2])).unwrap();
+
+    for (id, last, new) in [
+        (nodes[0], WorldChange, Some("d")),
+        (nodes[1], Retraction, None),
+        (nodes[2], Retraction, None),
+    ] {
+        let log = audit(&db, EntityId::Node(id));
+        assert_eq!(
+            classes(&log),
+            [InitialAssertion, WorldChange, Correction, last]
+        );
+        assert_eq!(log[3].changes, change(Some("c"), new));
+    }
 }

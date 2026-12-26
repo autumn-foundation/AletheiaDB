@@ -197,6 +197,7 @@ let config = AletheiaDBConfig::builder()
 ```
 data/indexes/
 ├── manifest.idx              # Index registry + LSN
+├── replicated_constraints.idx  # Unique constraints (replicas only)
 ├── strings/
 │   └── interner.idx          # String deduplication
 ├── graph/

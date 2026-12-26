@@ -299,11 +299,13 @@ impl AletheiaDB {
         spill_backlog_in_background(&temporal_index);
 
         // Pre-anchor hooks keep vector snapshots in step with graph anchors.
+        // They only ask for a snapshot: the vectors of the commit are not all
+        // in the index yet. The commit makes it (Issue #4227).
         // Append them: each temporal index needs its own hook.
         let hook: crate::storage::historical::PreAnchorHook = {
             let index = Arc::clone(&temporal_index);
             Arc::new(move |_entity_type, _entity_id, timestamp, _properties| {
-                index.create_snapshot_for_anchor(timestamp)
+                Ok(index.request_snapshot_for_anchor(timestamp))
             })
         };
         historical.add_pre_node_anchor_hook(Arc::clone(&hook));
@@ -683,7 +685,7 @@ impl AletheiaDB {
     ///
     /// * `query` - A [`SimilarityQuery`] built via [`SimilarityQuery::from_node`]
     ///   or [`SimilarityQuery::from_embedding`] and refined with `.k()`,
-    ///   `.with_label()`, and `.at_time()`.
+    ///   `.property()`, `.with_label()`, and `.at_time()`.
     ///
     /// # Returns
     ///
@@ -696,11 +698,10 @@ impl AletheiaDB {
     /// supported (currently: a node-based temporal search, or a label-filtered
     /// temporal search).
     ///
-    /// Note: a temporal search built with `.at_time(..)` has no property
-    /// selector; with multiple temporal vector indexes enabled it queries the
-    /// alphabetically first indexed property. Use
-    /// [`find_similar_as_of_in`](Self::find_similar_as_of_in) to target a
-    /// specific property.
+    /// Note: without [`.property(..)`](SimilarityQuery::property) the search
+    /// uses the alphabetically first indexed property (for `.at_time(..)`, the
+    /// first with a temporal index). Name the property when more than one
+    /// vector index is enabled.
     ///
     /// # Example
     ///
@@ -723,22 +724,33 @@ impl AletheiaDB {
         let _span = crate::observability::vector_search_span("similarity_search", "").entered();
 
         let k = query.limit();
-        let label = query.label();
-        let timestamp = query.timestamp();
+        let current = &self.current;
 
-        let result = match (query.source(), label, timestamp) {
-            (SimilaritySource::Node(node_id), None, None) => self.current.find_similar(*node_id, k),
-            (SimilaritySource::Node(node_id), Some(label), None) => {
-                self.current.find_similar_with_label(*node_id, label, k)
+        let result = match (query.source(), query.label(), query.timestamp()) {
+            (SimilaritySource::Node(node_id), None, None) => match query.property_name() {
+                Some(property) => current.find_similar_in(property, *node_id, k),
+                None => current.find_similar(*node_id, k),
+            },
+            (SimilaritySource::Node(node_id), Some(label), None) => match query.property_name() {
+                Some(property) => current.find_similar_in_with_label(property, *node_id, label, k),
+                None => current.find_similar_with_label(*node_id, label, k),
+            },
+            (SimilaritySource::Embedding(embedding), None, None) => match query.property_name() {
+                Some(property) => current.find_similar_by_embedding_in(property, embedding, k),
+                None => current.find_similar_by_embedding(embedding, k),
+            },
+            (SimilaritySource::Embedding(embedding), Some(label), None) => {
+                match query.property_name() {
+                    Some(property) => current
+                        .find_similar_by_embedding_in_with_label(property, embedding, label, k),
+                    None => current.find_similar_by_embedding_with_label(embedding, label, k),
+                }
             }
-            (SimilaritySource::Embedding(embedding), None, None) => {
-                self.current.find_similar_by_embedding(embedding, k)
-            }
-            (SimilaritySource::Embedding(embedding), Some(label), None) => self
-                .current
-                .find_similar_by_embedding_with_label(embedding, label, k),
             (SimilaritySource::Embedding(embedding), None, Some(ts)) => {
-                self.current.find_similar_as_of(embedding, k, ts)
+                match query.property_name() {
+                    Some(property) => current.find_similar_as_of_in(property, embedding, k, ts),
+                    None => current.find_similar_as_of(embedding, k, ts),
+                }
             }
             (SimilaritySource::Node(_), _, Some(_)) => Err(crate::core::error::Error::Vector(
                 crate::core::error::VectorError::IndexError(

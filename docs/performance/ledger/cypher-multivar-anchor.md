@@ -93,8 +93,8 @@ wins. Each node of the bucket still goes through the element check (all
 labels, all inline properties) and the pushed conjuncts, then the memo is
 sorted by id as before, so the candidate list is the same list.
 
-Not anchors: numbers (`=` coerces `Int` and `Float`; the index holds no
-`Float`, so the `Int` bucket misses a stored `1.0`), `null`, a conjunct that
+Not anchors: numbers (`=` coerces `Int` and `Float`, so the `Int` bucket
+misses a stored `1.0`), `null`, a conjunct that
 reads another variable, `OR`/`NOT`, and any conjunct when pushdown is off
 (a fallible conjunct: the full predicate then runs on every candidate, and a
 smaller set could hide its error). No index is added; this uses the

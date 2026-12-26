@@ -7,10 +7,9 @@
 //!
 //! # SQL Identifier Case Convention
 //!
-//! SQL normalizes unquoted identifiers to lowercase. When using `FROM Person`,
-//! the SQL converter lowercases this to `"person"`. Node labels are case-sensitive,
-//! so nodes must be created with lowercase labels to match SQL label-filtered queries.
-//! Use `FROM nodes` (no label filter) to query nodes regardless of label case.
+//! Node labels are case-sensitive, so `FROM Person` and `FROM person` read
+//! different labels, quoted or not. Only the reserved tables `nodes` and
+//! `edges` are matched without case.
 //!
 //! # Executor Support
 //!
@@ -66,9 +65,7 @@ fn setup_person_db() -> AletheiaDB {
 
 /// Create a database with lowercase labels for SQL label-filtered queries.
 ///
-/// SQL normalizes `FROM Person` to label `"person"`, so nodes must use
-/// lowercase labels to match. This helper creates a database suitable for
-/// `SELECT * FROM person` style queries.
+/// Suitable for `SELECT * FROM person` style queries.
 fn setup_sql_label_db() -> AletheiaDB {
     let db = AletheiaDB::new().expect("Failed to create database");
 
@@ -235,8 +232,7 @@ mod select_by_label {
     #[test]
     fn select_from_specific_label() {
         let db = setup_sql_label_db();
-        // SQL lowercases "Person" to "person", matching our lowercase-labeled nodes
-        let query = parse_sql("SELECT * FROM Person").expect("Failed to parse SQL");
+        let query = parse_sql("SELECT * FROM person").expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
 
@@ -252,7 +248,7 @@ mod select_by_label {
     #[test]
     fn select_from_document_label() {
         let db = setup_sql_label_db();
-        let query = parse_sql("SELECT * FROM Document").expect("Failed to parse SQL");
+        let query = parse_sql("SELECT * FROM document").expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
 
@@ -274,32 +270,6 @@ mod select_by_label {
         assert_eq!(
             count, 0,
             "Querying a nonexistent label should return zero results"
-        );
-    }
-
-    #[test]
-    fn sql_lowercases_table_names() {
-        // Verify that FROM Person and FROM person produce the same query behavior.
-        // Both should scan for nodes with lowercase label "person".
-        let db = setup_sql_label_db();
-
-        let query_upper = parse_sql("SELECT * FROM Person").expect("Failed to parse");
-        let count_upper = db
-            .execute_query(query_upper)
-            .expect("Failed to execute")
-            .count_all()
-            .expect("Failed to count");
-
-        let query_lower = parse_sql("SELECT * FROM person").expect("Failed to parse");
-        let count_lower = db
-            .execute_query(query_lower)
-            .expect("Failed to execute")
-            .count_all()
-            .expect("Failed to count");
-
-        assert_eq!(
-            count_upper, count_lower,
-            "FROM Person and FROM person should return the same count"
         );
     }
 }
@@ -389,7 +359,7 @@ mod where_filter {
     #[test]
     fn where_equals_on_labeled_table() {
         let db = setup_sql_label_db();
-        let query = parse_sql("SELECT * FROM Document WHERE title = 'Rust Guide'")
+        let query = parse_sql("SELECT * FROM document WHERE title = 'Rust Guide'")
             .expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
@@ -557,6 +527,28 @@ mod order_by {
             vec!["Carol".to_string(), "Bob".to_string(), "Alice".to_string()],
             "ORDER BY name DESC must return names in descending order"
         );
+    }
+
+    /// Issue #4084: the projection dropped `age` before the sort read it.
+    #[test]
+    fn order_by_reads_a_column_that_select_does_not_name() {
+        let db = setup_person_db();
+        for (sql, expected) in [
+            (
+                "SELECT name FROM nodes ORDER BY age DESC",
+                vec!["Carol", "Alice", "Bob"],
+            ),
+            (
+                "SELECT name FROM nodes ORDER BY age DESC LIMIT 1 OFFSET 1",
+                vec!["Alice"],
+            ),
+        ] {
+            let query = parse_sql(sql).expect("Failed to parse SQL");
+            let results = db.execute_query(query).expect("ORDER BY should execute");
+            let rows = results.collect_all().expect("Failed to collect results");
+            assert_eq!(names(&rows), expected, "{sql}");
+            assert!(ages(&rows).is_empty(), "{sql} returns only the name");
+        }
     }
 }
 
@@ -1262,8 +1254,7 @@ mod complex_queries {
     #[test]
     fn label_filter_combined_with_where() {
         let db = setup_sql_label_db();
-        // SQL lowercases "Person" to "person", matching our lowercase-labeled nodes
-        let query = parse_sql("SELECT * FROM Person WHERE age > 28").expect("Failed to parse SQL");
+        let query = parse_sql("SELECT * FROM person WHERE age > 28").expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
 
@@ -1570,7 +1561,7 @@ mod real_world_patterns {
     #[test]
     fn label_filter_with_string_equality() {
         let db = setup_sql_label_db();
-        let query = parse_sql("SELECT * FROM Document WHERE title = 'Rust Guide'")
+        let query = parse_sql("SELECT * FROM document WHERE title = 'Rust Guide'")
             .expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
@@ -1642,20 +1633,20 @@ mod consistency_with_rust_api {
     fn sql_label_scan_matches_api_label_scan() {
         let db = setup_sql_label_db();
 
-        // SQL scan by label (SQL lowercases "Person" to "person")
-        let query = parse_sql("SELECT * FROM Person").expect("Failed to parse SQL");
+        // SQL scan by label
+        let query = parse_sql("SELECT * FROM person").expect("Failed to parse SQL");
         let sql_count = db
             .execute_query(query)
             .expect("Failed to execute SQL query")
             .count_all()
             .expect("Failed to count SQL results");
 
-        // Rust API scan by the same lowercase label
+        // Rust API scan by the same label
         let api_count = db.scan_nodes_by_label("person").count();
 
         assert_eq!(
             sql_count, api_count,
-            "SQL SELECT * FROM Person count ({sql_count}) should match scan_nodes_by_label(\"person\") count ({api_count})"
+            "SQL SELECT * FROM person count ({sql_count}) should match scan_nodes_by_label(\"person\") count ({api_count})"
         );
     }
 
@@ -1684,5 +1675,292 @@ mod consistency_with_rust_api {
             sql_ids, api_ids,
             "SQL query should return the same node IDs as the API"
         );
+    }
+}
+
+// =============================================================================
+// Vector clauses and column aliases without MATCH (Issues #4158, #4168)
+// =============================================================================
+
+mod vector_clauses_and_aliases {
+    use super::*;
+    use aletheiadb::core::property::PropertyValue;
+    use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
+    use aletheiadb::sql::SqlError;
+
+    const NEAR_A: &str = "'[1.0, 0.0]'::vector";
+
+    fn add(db: &AletheiaDB, label: &str, name: &str, age: i64, vec: [f32; 2]) {
+        let props = PropertyMapBuilder::new()
+            .insert("name", name)
+            .insert("age", age)
+            .insert_vector("vec", &vec)
+            .build();
+        db.create_node(label, props).expect("node");
+    }
+
+    /// Cosine similarity to `[1, 0]`: A and T 1.0, D 0.8, C 0.6, B 0.0. T is
+    /// a `thing`, the rest are `person` nodes.
+    fn vector_db() -> AletheiaDB {
+        let db = AletheiaDB::new().expect("db");
+        db.vector_index("vec")
+            .hnsw(HnswConfig::new(2, DistanceMetric::Cosine))
+            .enable()
+            .expect("vector index");
+        add(&db, "person", "A", 40, [1.0, 0.0]);
+        add(&db, "person", "B", 30, [0.0, 1.0]);
+        add(&db, "person", "C", 20, [0.6, 0.8]);
+        add(&db, "person", "D", 10, [0.8, 0.6]);
+        add(&db, "thing", "T", 50, [1.0, 0.0]);
+        db
+    }
+
+    /// The properties of each returned node, in row order.
+    fn values(db: &AletheiaDB, sql: &str, key: &str) -> Vec<Option<PropertyValue>> {
+        let query = parse_sql(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        db.execute_query(query)
+            .and_then(|rows| rows.collect_nodes())
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+            .iter()
+            .map(|node| node.properties.get(key).cloned())
+            .collect()
+    }
+
+    fn names(db: &AletheiaDB, sql: &str) -> Vec<String> {
+        values(db, sql, "name")
+            .into_iter()
+            .map(|value| match value {
+                Some(PropertyValue::String(ref name)) => name.to_string(),
+                other => panic!("{sql}: name is {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn similar_to_returns_the_rows_that_reach_the_threshold() {
+        let db = vector_db();
+        for (rest, want) in [
+            // The most similar row comes first.
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5)",
+                &["A", "D", "C"][..],
+            ),
+            ("person WHERE SIMILAR_TO(vec, $v, 0.7)", &["A", "D"]),
+            ("person AS p WHERE SIMILAR_TO(p.vec, $v, 0.7)", &["A", "D"]),
+            ("thing WHERE SIMILAR_TO(vec, $v, 0.5)", &["T"]),
+            // Joined with AND, on either side.
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) AND age < 40",
+                &["D", "C"],
+            ),
+            (
+                "person WHERE age < 40 AND SIMILAR_TO(vec, $v, 0.5) AND age > 10",
+                &["C"],
+            ),
+            (
+                "person WHERE (SIMILAR_TO(vec, $v, 0.5)) AND (age = 20 OR age = 30)",
+                &["C"],
+            ),
+            // Sort and pagination act on the rows that pass.
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) ORDER BY age",
+                &["D", "C", "A"],
+            ),
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) LIMIT 1 OFFSET 1",
+                &["D"],
+            ),
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) \
+                 ORDER BY vec <=> '[0.0, 1.0]'::vector LIMIT 2",
+                &["C", "D"],
+            ),
+            (
+                "KNN('person', 'vec', $v, 5) WHERE SIMILAR_TO(vec, $v, 0.7)",
+                &["A", "D"],
+            ),
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            assert_eq!(names(&db, &sql), want, "{sql}");
+        }
+        let sql = format!("SELECT name FROM nodes WHERE SIMILAR_TO(vec, {NEAR_A}, 0.9)");
+        let mut all = names(&db, &sql);
+        all.sort_unstable();
+        assert_eq!(all, ["A", "T"]);
+    }
+
+    #[test]
+    fn similar_to_tests_every_row() {
+        // It used to look at the 100 nearest nodes only.
+        let db = vector_db();
+        for i in 0..150 {
+            add(&db, "person", &format!("P{i}"), 60, [1.0, 0.0]);
+        }
+        let sql = format!("SELECT * FROM person WHERE SIMILAR_TO(vec, {NEAR_A}, 0.5)");
+        assert_eq!(names(&db, &sql).len(), 153);
+        let ranked = format!("{sql} ORDER BY vec <=> {NEAR_A} LIMIT 120 OFFSET 40");
+        assert_eq!(names(&db, &ranked).len(), 113);
+    }
+
+    #[test]
+    fn similar_to_is_refused_where_it_cannot_be_applied() {
+        for rest in [
+            "person WHERE age = 10 OR SIMILAR_TO(vec, $v, 0.5)",
+            "person WHERE SIMILAR_TO(vec, $v, 0.5) OR age = 10",
+            "person WHERE SIMILAR_TO(vec, $v, 0.5) AND age = 10 OR age = 20",
+            "person WHERE NOT SIMILAR_TO(vec, $v, 0.5)",
+            "edges WHERE SIMILAR_TO(vec, $v, 0.5)",
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            match parse_sql(&sql) {
+                Err(SqlError::UnsupportedFeature(message)) => {
+                    assert!(message.contains("SIMILAR_TO"), "{sql}: {message}");
+                }
+                other => panic!("{sql}: expected UnsupportedFeature, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_vector_order_by_ranks_the_rows_of_the_query() {
+        let db = vector_db();
+        for (rest, want) in [
+            // Only rows of the table count toward LIMIT.
+            ("thing ORDER BY vec <=> $v LIMIT 3", &["T"][..]),
+            ("person ORDER BY vec <=> $v LIMIT 3", &["A", "D", "C"]),
+            ("person ORDER BY vec <-> $v LIMIT 3", &["A", "D", "C"]),
+            ("person ORDER BY vec <=> $v", &["A", "D", "C", "B"]),
+            ("person ORDER BY vec <=> $v LIMIT 2 OFFSET 1", &["D", "C"]),
+            ("nosuch ORDER BY vec <=> $v LIMIT 3", &[]),
+            (
+                "person ORDER BY vec <=> $v LIMIT 18446744073709551615 OFFSET 2",
+                &["C", "B"],
+            ),
+            // WHERE runs before LIMIT and OFFSET.
+            (
+                "person WHERE age < 40 ORDER BY vec <=> $v LIMIT 2",
+                &["D", "C"],
+            ),
+            (
+                "person WHERE age < 40 ORDER BY vec <-> $v LIMIT 2",
+                &["D", "C"],
+            ),
+            (
+                "person WHERE age < 40 ORDER BY vec <=> $v LIMIT 1 OFFSET 1",
+                &["C"],
+            ),
+            ("nodes WHERE age < 40 ORDER BY vec <=> $v LIMIT 1", &["D"]),
+            // KNN(...) takes k rows of its table. WHERE filters those rows.
+            ("KNN('thing', 'vec', $v, 1)", &["T"]),
+            ("KNN('person', 'vec', $v, 3)", &["A", "D", "C"]),
+            ("KNN('person', 'vec', $v, 2) WHERE age < 40", &["D"]),
+            (
+                "KNN('person', 'vec', $v, 3) ORDER BY vec <=> '[0.0, 1.0]'::vector LIMIT 2",
+                &["C", "D"],
+            ),
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            assert_eq!(names(&db, &sql), want, "{sql}");
+        }
+        // SELECT need not name the vector.
+        let sql = format!("SELECT name FROM person ORDER BY vec <=> {NEAR_A} LIMIT 2");
+        assert_eq!(names(&db, &sql), ["A", "D"]);
+        let mut all = names(
+            &db,
+            &format!("SELECT * FROM nodes ORDER BY vec <=> {NEAR_A} LIMIT 2"),
+        );
+        all.sort_unstable();
+        assert_eq!(all, ["A", "T"]);
+    }
+
+    /// More near nodes of another label than one index search looks at.
+    #[test]
+    fn a_vector_order_by_finds_the_rows_of_a_rare_label() {
+        let db = vector_db();
+        for i in 0..1_500 {
+            add(&db, "noise", &format!("N{i}"), 1, [1.0, 0.0]);
+        }
+        for rest in [
+            "person ORDER BY vec <=> $v LIMIT 3",
+            "KNN('person', 'vec', $v, 3)",
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            assert_eq!(names(&db, &sql), ["A", "D", "C"], "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_vector_order_by_keeps_the_table_at_a_past_time() {
+        use aletheiadb::index::vector::temporal::TemporalVectorConfig;
+
+        // With and without a temporal vector index.
+        for temporal_index in [false, true] {
+            let db = vector_db();
+            if temporal_index {
+                let hnsw = HnswConfig::new(2, DistanceMetric::Cosine);
+                db.enable_temporal_vector_index(
+                    "vec",
+                    TemporalVectorConfig::default_with_hnsw(hnsw),
+                )
+                .expect("temporal vector index");
+                add(&db, "person", "E", 5, [0.0, 1.0]);
+            }
+            let then = aletheiadb::core::temporal::time::now().wallclock();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            add(&db, "thing", "U", 60, [1.0, 0.0]);
+            for (rest, want) in [
+                ("thing $t ORDER BY vec <=> $v LIMIT 3", &["T"][..]),
+                (
+                    "person $t WHERE age < 40 ORDER BY vec <=> $v LIMIT 2",
+                    &["D", "C"],
+                ),
+                ("KNN('thing', 'vec', $v, 3) $t", &["T"]),
+            ] {
+                let sql = format!("SELECT * FROM {rest}")
+                    .replace("$v", NEAR_A)
+                    .replace("$t", &format!("FOR SYSTEM_TIME AS OF TIMESTAMP '{then}'"));
+                assert_eq!(names(&db, &sql), want, "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_vector_search_over_edges_is_refused() {
+        for rest in [
+            "edges ORDER BY vec <=> $v LIMIT 3",
+            "edges WHERE since > 1 ORDER BY vec <-> $v LIMIT 3",
+            "KNN('edges', 'vec', $v, 3)",
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            match parse_sql(&sql) {
+                Err(SqlError::UnsupportedFeature(message)) => {
+                    assert!(message.contains("FROM edges"), "{sql}: {message}");
+                }
+                other => panic!("{sql}: expected UnsupportedFeature, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_aliased_column_keeps_its_value() {
+        let db = vector_db();
+        for (sql, want) in [
+            (
+                "SELECT name AS n FROM person ORDER BY n DESC",
+                ["D", "C", "B", "A"],
+            ),
+            (
+                "SELECT p.name AS n FROM person AS p ORDER BY p.name",
+                ["A", "B", "C", "D"],
+            ),
+            // ORDER BY can read a column that SELECT does not return.
+            (
+                "SELECT name AS n FROM person ORDER BY age",
+                ["D", "C", "B", "A"],
+            ),
+        ] {
+            assert_eq!(names(&db, sql), want, "{sql}");
+            assert_eq!(values(&db, sql, "age"), vec![None; 4], "{sql}");
+        }
     }
 }

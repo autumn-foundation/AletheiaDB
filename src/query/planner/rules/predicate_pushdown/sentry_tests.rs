@@ -38,7 +38,7 @@ fn test_pushdown_traverse() {
         UnaryOp::Filter(Predicate::eq("a", 1)),
         LogicalOp::unary(
             UnaryOp::Traverse {
-                label: None,
+                labels: vec![],
                 direction: crate::query::ir::Direction::Outgoing,
                 depth: crate::query::ir::TraversalDepth::Exact(1),
             },

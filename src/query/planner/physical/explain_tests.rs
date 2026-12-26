@@ -214,7 +214,7 @@ fn explain_tree_shows_traversal_label_and_annotations_in_preorder() {
             transaction_time: ts(6),
         }),
         direction: Direction::Incoming,
-        label: Some("KNOWS".to_string()),
+        labels: vec!["KNOWS".to_string()],
         min_depth: 1,
         depth: 2,
         temporal_context: None,
@@ -297,16 +297,59 @@ fn op_explain_shows_traversal_as_of_context() {
     let traversal = PhysicalOp::IndexedTraversal {
         input: Box::new(PhysicalOp::Empty),
         direction: Direction::Outgoing,
-        label: None,
+        labels: vec![],
         min_depth: 1,
         depth: 1,
-        temporal_context: Some((ts(3), ts(4))),
+        temporal_context: Some(ReadTime::At {
+            valid_time: ts(3),
+            transaction_time: ts(4),
+        }),
     };
     let out = traversal.explain();
     assert!(
         out.contains(&format!(", as_of: ({}, {})", ts(3), ts(4))),
         "{out}"
     );
+}
+
+#[test]
+fn explain_shows_a_range_lookup_and_traversal() {
+    let valid_range = crate::core::TimeRange::new(ts(1), ts(2)).unwrap();
+    let lookup = PhysicalOp::TemporalNodeRangeLookup {
+        node_ids: vec![NodeId::new(7).unwrap()],
+        valid_range,
+        transaction_time: ts(3),
+    };
+    assert!(lookup.is_leaf());
+    let root = PhysicalOp::IndexedTraversal {
+        input: Box::new(lookup),
+        direction: Direction::Outgoing,
+        labels: Vec::new(),
+        min_depth: 1,
+        depth: 1,
+        temporal_context: Some(ReadTime::During {
+            valid_range,
+            transaction_time: ts(3),
+        }),
+    };
+    assert_eq!(root.depth(), 2);
+
+    let range = format!("valid: [{}, {}), tt: {}", ts(1), ts(2), ts(3));
+    let out = root.explain();
+    assert!(out.contains(&format!("depth: 1..1, {range})")), "{out}");
+    assert!(
+        out.contains(&format!("TemporalNodeRangeLookup (nodes: 1, {range})")),
+        "{out}"
+    );
+
+    let out = plan(root, None, false).explain();
+    let want = format!(
+        "TemporalNodeRangeLookup (rows: 1, valid=[{}, {}), tt={})",
+        ts(1),
+        ts(2),
+        ts(3)
+    );
+    assert!(out.contains(&want), "{out}");
 }
 
 #[test]
@@ -321,4 +364,26 @@ fn explain_shows_each_variable_step() {
     let text = plan(root, None, false).explain();
     assert!(text.contains(r#"Variables (Save("a"))"#), "{text}");
     assert!(text.contains("EdgeScan"), "{text}");
+}
+
+#[test]
+fn explain_exact_vector_search_names_its_metric_and_input() {
+    let plan = PhysicalOp::ExactVectorSearch {
+        input: Box::new(PhysicalOp::NodeScan {
+            label: None,
+            estimated_rows: 7,
+        }),
+        embedding: std::sync::Arc::from([1.0_f32, 0.0]),
+        k: 3,
+        property_key: "vec".to_string(),
+        metric: crate::core::vector::DistanceMetric::Euclidean,
+    };
+    let text = plan.explain();
+    assert!(
+        text.starts_with("ExactVectorSearch (k: 3, metric: euclidean, prop: vec)\n"),
+        "{text}"
+    );
+    assert!(text.contains("NodeScan"), "{text}");
+    assert!(!plan.is_leaf());
+    assert_eq!(plan.depth(), 2);
 }

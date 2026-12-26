@@ -58,6 +58,8 @@ const DEFAULT_JOIN_SELECTIVITY: f64 = 0.1;
 const NULL_CHECK_SELECTIVITY: f64 = 0.1;
 /// Selectivity for existence checks (0.1). Assumes checking for a specific property filters well.
 const EXISTENCE_CHECK_SELECTIVITY: f64 = 0.1;
+/// Selectivity for label checks (0.1), the default of an equality.
+const LABEL_SELECTIVITY: f64 = 0.1;
 /// Selectivity for `IN` predicates (0.15).
 const IN_PREDICATE_SELECTIVITY: f64 = 0.15;
 /// Selectivity for string matching (Contains/StartsWith/EndsWith) (0.2).
@@ -332,6 +334,9 @@ impl OperationReordering {
             // traversed edge; estimate from the wrapped predicate so an edge
             // equality still orders ahead of an edge range, etc.
             Predicate::EdgeScoped(inner) => self.estimate_filter_selectivity(inner, stats),
+            // At most one node has the id.
+            Predicate::HasNodeId(_) => FALSE_SELECTIVITY,
+            Predicate::HasLabel(_) => LABEL_SELECTIVITY,
             Predicate::Ne { .. } => NOT_EQUALS_SELECTIVITY,
             Predicate::In { .. } => IN_PREDICATE_SELECTIVITY,
             Predicate::Exists(_) | Predicate::NotExists(_) => EXISTENCE_CHECK_SELECTIVITY,

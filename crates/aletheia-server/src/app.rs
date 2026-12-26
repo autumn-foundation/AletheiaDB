@@ -21,6 +21,7 @@ use crate::metrics_exposition;
 use crate::namespace_tools;
 use crate::node_tools;
 use crate::schema_batch_tools;
+use crate::security::as_of_gate::guard_tool_routes;
 use crate::security::{self, SecurityConfig};
 use crate::state::ServerState;
 use crate::traverse_temporal_tools;
@@ -71,7 +72,7 @@ pub fn try_build_server_testapp(
     let init_cfg = cfg.clone();
 
     let app = TestApp::new()
-        .routes(all_routes())
+        .routes(guard_tool_routes(all_routes(), &cfg))
         .openapi(OpenApiConfig::new("AletheiaDB", env!("CARGO_PKG_VERSION")))
         .mount_mcp("/mcp")
         .mcp_instructions(aletheiadb::mcp::SERVER_INSTRUCTIONS);

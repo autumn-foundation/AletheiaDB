@@ -15,21 +15,27 @@ use crate::core::error::Result;
 use crate::core::graph::Node;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{NamespaceScope, ResolvedScope};
+use crate::core::property::numeric::cmp_int_float;
 use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::vector::DistanceMetric as VectorMetric;
 use crate::core::{EdgeId, NodeId, Timestamp};
+use crate::index::vector::temporal::search::index_score;
 use crate::query::ir::{
     AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Direction, Predicate,
     PredicateValue, ProvenanceField, ProvenancePredicate, ProvenanceProjection, ScoreThreshold,
-    SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc,
+    SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc, WindowAggregateSpec,
 };
 use crate::query::ir::{AlignNodeSource, TemporalAlignSpec};
+use crate::query::metric::to_index_metric;
+use crate::query::planner::physical::ReadTime;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
 
-use super::results::{EntityId, EntityResult, QueryRow};
+pub(crate) use range_traversal::{RangeHops, RangeTraversalIterator};
+
+use super::results::{CrossedEdge, EntityId, EntityResult, QueryRow};
 
 /// Trait for result iteration (pull-based).
 ///
@@ -1266,7 +1272,7 @@ impl ResultIterator for TemporalNodeScanIterator {
 /// (Issues #550/#551) treats as "not in the result set" rather than a hard
 /// failure. A per-node lookup, where the caller explicitly named the id, keeps
 /// propagating these as errors.
-fn is_missing_at_time(err: &crate::core::error::Error) -> bool {
+pub(crate) fn is_missing_at_time(err: &crate::core::error::Error) -> bool {
     use crate::core::error::{Error, TemporalError};
     matches!(
         err,
@@ -1417,52 +1423,20 @@ impl TemporalNodeRangeScanIterator {
         let mut results: Vec<Result<QueryRow>> = Vec::new();
 
         for node_id in node_ids {
-            // Walk the version chain from the head backwards.
-            let Some(head) = guard.get_current_node_version(node_id) else {
-                continue;
-            };
-            let mut selected = Vec::new();
-            let mut cursor = Some(head);
-            while let Some(vid) = cursor {
-                let Some(version) = guard.get_node_version(vid) else {
-                    break;
-                };
-                cursor = version.prev_version;
-
-                // Label filter (label can change across versions).
-                if let Some(lbl) = interned_label
-                    && version.label != lbl
-                {
-                    continue;
-                }
-                // Keep only versions BELIEVED at the observation transaction time
-                // -- the exact same tx-visibility predicate the point-in-time
-                // `AS OF` selector (`find_node_version_at_time`) uses. This makes
-                // the range scan an as-of-TT snapshot ACROSS the valid range:
-                // versions whose transaction interval was closed by a later
-                // correction or retraction (beliefs no longer held at TT) are
-                // excluded, exactly as a point `AS OF` would exclude them. Because
-                // at a fixed TT there is at most one version per valid instant,
-                // this also yields no duplicate rows.
-                if !version
-                    .temporal
-                    .transaction_time()
-                    .contains(transaction_time)
-                {
-                    continue;
-                }
-                // Keep versions whose valid interval overlaps the range.
-                // (`overlaps` already excludes empty tombstone intervals.)
-                if !version.temporal.valid_time().overlaps(&range) {
-                    continue;
-                }
-                selected.push((
-                    version.temporal.valid_time().start(),
-                    version.node_id,
-                    version.label,
-                    vid,
-                ));
-            }
+            // The versions believed at `transaction_time` that overlap the
+            // range; the label can change from one version to the next.
+            let mut selected: Vec<_> = guard
+                .node_versions_during(node_id, range, transaction_time)
+                .filter(|version| interned_label.is_none_or(|label| version.label == label))
+                .map(|version| {
+                    (
+                        version.temporal.valid_time().start(),
+                        version.node_id,
+                        version.label,
+                        version.id,
+                    )
+                })
+                .collect();
 
             // Deterministic per-node ordering: oldest valid_from first.
             selected.sort_by(|a, b| a.0.cmp(&b.0).then(a.3.cmp(&b.3)));
@@ -1503,9 +1477,22 @@ impl ResultIterator for TemporalNodeRangeScanIterator {
 
 /// Iterator for graph traversal using BFS.
 ///
+/// # One row per edge for a single hop
+///
+/// A single fixed-length hop (`min == max == 1`) gives one row per matching
+/// edge, as in openCypher. Parallel edges to one target give one row each, and
+/// a self-loop gives one row, also for [`Direction::Both`]. What the query
+/// reads (an edge property, a count, only the target) does not change the row
+/// count (Issue #4100).
+///
+/// The hops of one pattern do not cross the same edge twice: a hop skips the
+/// edges that the earlier single hops of its row crossed. The edges inside a
+/// variable-length hop are not recorded, because that hop keeps only one of
+/// the paths to each node.
+///
 /// # Variable-length depth-range semantics (`*min..max`)
 ///
-/// For a variable-length pattern this iterator binds each **distinct** reachable
+/// For any other depth range this iterator binds each **distinct** reachable
 /// target node **once**, at its **shortest** hop-distance from the anchor, and
 /// emits it iff `min <= shortestDepth <= max`. Because the per-input `visited`
 /// set is populated when a node is first enqueued (its shortest BFS depth), a
@@ -1552,6 +1539,43 @@ struct PathLink {
     entity: EntityId,
 }
 
+/// The path steps of one traversal, linked from each step to its parent.
+#[derive(Default)]
+struct PathArena(Vec<PathLink>);
+
+impl PathArena {
+    /// Push one step, returning its index (Issue #3794).
+    ///
+    /// Amortized O(1): the arena grows geometrically, so enqueueing an edge
+    /// costs two pushes instead of cloning the whole accumulated path.
+    fn push(&mut self, parent: Option<usize>, entity: EntityId) -> usize {
+        let idx = self.0.len();
+        self.0.push(PathLink { parent, entity });
+        idx
+    }
+
+    /// Reconstruct the full path of an emitted row by walking the chain from
+    /// `head` back to the start node (Issue #3794). `capacity` pre-sizes it.
+    ///
+    /// Only rows that are actually yielded pay this O(depth) walk; frontier
+    /// entries that exist purely for further expansion never materialize.
+    fn materialize(&self, head: usize, capacity: usize) -> Vec<EntityId> {
+        let mut path = Vec::with_capacity(capacity);
+        let mut next = Some(head);
+        while let Some(idx) = next {
+            let step = &self.0[idx];
+            path.push(step.entity.clone());
+            next = step.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// A BFS frontier entry: the node to visit, the head of its path chain in
 /// the arena, and its depth.
 struct FrontierEntry {
@@ -1562,7 +1586,9 @@ struct FrontierEntry {
 pub struct TraversalIterator {
     input: Box<dyn ResultIterator>,
     direction: Direction,
-    label: Option<String>,
+    /// Edge labels to follow: an edge with any of them matches. Empty means
+    /// every edge. No label is listed twice (see [`Self::new`]).
+    labels: Vec<String>,
     /// Minimum depth (inclusive) at which a reached node is emitted. A node is
     /// bound iff `min_depth <= shortestDepth <= depth` (node-distinct /
     /// shortest-path reachability; see the struct-level docs).
@@ -1579,8 +1605,15 @@ pub struct TraversalIterator {
     /// [`QueryRow::edge`] side channel, for edge-property `WHERE` / `ORDER BY`
     /// (Issue #3622). Set by the executor only when the physical plan references
     /// an edge variable (a `Predicate::EdgeScoped` / `SortKey::EdgeProperty`),
-    /// so the overwhelming common case pays zero extra edge fetches.
+    /// so the overwhelming common case pays zero extra edge fetches. It does not
+    /// change which rows the traversal emits.
     bind_edge: bool,
+    /// Whether emitted rows record the edge they crossed, for the later hops
+    /// of the pattern ([`QueryRow::crossed`]). The executor sets it only when
+    /// the plan has more than one hop.
+    record_crossed: bool,
+    /// The edges that the earlier hops crossed to reach the current input row.
+    crossed: Option<Arc<CrossedEdge>>,
     /// Whether emitted rows carry their path (`QueryRow::path`). Defaults
     /// on. The executor turns it off when no reader in the plan sees the
     /// path, so a row does not allocate a path that is then dropped.
@@ -1604,7 +1637,7 @@ pub struct TraversalIterator {
     /// no per-edge allocation); the full path is reconstructed only for
     /// rows that are actually emitted. Cleared per input node alongside
     /// `visited`.
-    path_arena: Vec<PathLink>,
+    path_arena: PathArena,
     // `NodeId` is an internal sequential id, not untrusted input -- see
     // `IdHashBuilder`'s docs. This set is rebuilt/cleared once per traversed
     // start node and probed once per candidate neighbor, so it is on the hot
@@ -1629,32 +1662,39 @@ impl TraversalIterator {
     /// This is the core engine for `MATCH (a)-[*]->(b)` operations. It manages
     /// a frontier of visited nodes to prevent infinite loops in cyclic graphs,
     /// and conditionally queries the historical storage if a temporal context is present.
+    ///
+    /// An edge is followed if it has any label in `labels`, or if `labels` is
+    /// empty. A repeated label counts once.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         input: Box<dyn ResultIterator>,
         direction: Direction,
-        label: Option<String>,
+        mut labels: Vec<String>,
         min_depth: usize,
         depth: usize,
         current: Arc<CurrentStorage>,
         historical: Arc<RwLock<HistoricalStorage>>,
         temporal_context: Option<(Timestamp, Timestamp)>,
     ) -> Self {
+        labels.sort_unstable();
+        labels.dedup();
         TraversalIterator {
             input,
             direction,
-            label,
+            labels,
             min_depth,
             depth,
             current,
             historical,
             temporal_context,
             bind_edge: false,
+            record_crossed: false,
+            crossed: None,
             emit_paths: true,
             scope: None,
             resolved_scope: ResolvedScope::All,
             frontier: VecDeque::new(),
-            path_arena: Vec::new(),
+            path_arena: PathArena::default(),
             visited: HashSet::default(),
             neighbor_buf: Vec::new(),
             saved_variables: None,
@@ -1722,6 +1762,21 @@ impl TraversalIterator {
         self
     }
 
+    /// Set whether emitted rows record the edge they crossed, so that a later
+    /// hop of the pattern does not cross it again (Issue #4100). Defaults off:
+    /// a pattern with one hop has no later hop.
+    #[must_use]
+    pub(crate) fn record_crossed(mut self, enabled: bool) -> Self {
+        self.record_crossed = enabled;
+        self
+    }
+
+    /// Whether this is a single fixed-length hop, which emits one row per edge
+    /// (see the struct-level docs).
+    fn is_single_hop(&self) -> bool {
+        self.min_depth == 1 && self.depth == 1
+    }
+
     /// Set whether emitted rows carry their path in [`QueryRow::path`].
     /// Defaults on. With it off, a row's path is `None`, unless the
     /// traversal binds edges ([`Self::bind_edges`]), which reads the path.
@@ -1769,32 +1824,23 @@ impl TraversalIterator {
         }
     }
 
-    /// Push one step onto the path arena, returning its index (Issue #3794).
-    ///
-    /// Amortized O(1): the arena grows geometrically, so enqueueing an edge
-    /// costs two pushes instead of cloning the whole accumulated path.
-    fn push_path_step(&mut self, parent: Option<usize>, entity: EntityId) -> usize {
-        let idx = self.path_arena.len();
-        self.path_arena.push(PathLink { parent, entity });
-        idx
-    }
-
-    /// Reconstruct the full path for an emitted row by walking the arena
-    /// chain from `head` back to the start node (Issue #3794).
-    ///
-    /// Only rows that are actually yielded pay this O(depth) walk; frontier
-    /// entries that exist purely for further expansion never materialize.
-    fn materialize_path(&self, head: usize) -> Vec<EntityId> {
-        // A path is [Node(start), (Edge, Node) * depth]: pre-size exactly.
-        let mut path = Vec::with_capacity(2 * self.depth + 1);
-        let mut next = Some(head);
-        while let Some(idx) = next {
-            let step = &self.path_arena[idx];
-            path.push(step.entity.clone());
-            next = step.parent;
+    /// The edges a row at arena step `head` crossed: the earlier hops' edges,
+    /// and this hop's edge when it is a single hop. `None` when no later hop
+    /// reads them.
+    fn crossed_by(&self, head: usize) -> Option<Arc<CrossedEdge>> {
+        if !self.record_crossed {
+            return None;
         }
-        path.reverse();
-        path
+        let last_edge = self.path_arena.0[head]
+            .parent
+            .map(|step| &self.path_arena.0[step].entity);
+        match last_edge {
+            Some(EntityId::Edge(edge)) if self.is_single_hop() => Some(Arc::new(CrossedEdge {
+                edge: *edge,
+                earlier: self.crossed.clone(),
+            })),
+            _ => self.crossed.clone(),
+        }
     }
 
     /// Append the `(neighbor, edge)` pairs of one hop from `node_id` to `out`.
@@ -1818,7 +1864,7 @@ impl TraversalIterator {
     /// The candidates are the edges in the temporal adjacency index and the
     /// edges in the current adjacency. The index finds an edge that was deleted
     /// after the coordinate. The current adjacency finds an edge that has no
-    /// index entry (no index, or a full node). Both sources filter on the label.
+    /// index entry (no index, or a full node). Both sources filter on the labels.
     /// The edge version that is visible at the coordinate gives the endpoints.
     /// In each direction, edges come in ascending id order.
     fn temporal_neighbors(
@@ -1829,12 +1875,10 @@ impl TraversalIterator {
         out: &mut Vec<(NodeId, EdgeId)>,
     ) {
         // A label that is not interned matches no edge.
-        let label = match self.label.as_deref() {
-            Some(label) => match GLOBAL_INTERNER.get_id(label) {
-                Some(id) => Some((label, id)),
-                None => return,
-            },
-            None => None,
+        let labels = || {
+            self.labels
+                .iter()
+                .filter_map(|label| Some((label.as_str(), GLOBAL_INTERNER.get_id(label)?)))
         };
         // One read lock for all edges of this hop.
         let historical = self.historical.read();
@@ -1850,49 +1894,55 @@ impl TraversalIterator {
             Some((far, edge_id))
         };
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
-            let mut ids = match label {
-                Some((name, id)) => {
-                    let mut ids = historical
-                        .get_outgoing_edges_with_label_at_time(node_id, id, valid_time, tx_time);
-                    ids.extend(
-                        self.current
-                            .get_outgoing_edges_with_label_iter(node_id, name),
-                    );
-                    ids
-                }
-                None => {
-                    let mut ids =
-                        historical.get_outgoing_edges_at_time(node_id, valid_time, tx_time);
-                    ids.extend(self.current.get_outgoing_edges_iter(node_id));
-                    ids
-                }
-            };
+            let mut ids = Vec::new();
+            if self.labels.is_empty() {
+                ids = historical.get_outgoing_edges_at_time(node_id, valid_time, tx_time);
+                ids.extend(self.current.get_outgoing_edges_iter(node_id));
+            }
+            for (name, id) in labels() {
+                ids.extend(
+                    historical
+                        .get_outgoing_edges_with_label_at_time(node_id, id, valid_time, tx_time),
+                );
+                ids.extend(
+                    self.current
+                        .get_outgoing_edges_with_label_iter(node_id, name),
+                );
+            }
             ids.sort_unstable();
             ids.dedup();
             out.extend(ids.into_iter().filter_map(|id| hop(id, true)));
         }
         if matches!(self.direction, Direction::Incoming | Direction::Both) {
-            let mut ids = match label {
-                Some((name, id)) => {
-                    let mut ids = historical
-                        .get_incoming_edges_with_label_at_time(node_id, id, valid_time, tx_time);
-                    ids.extend(
-                        self.current
-                            .get_incoming_edges_with_label_iter(node_id, name),
-                    );
-                    ids
-                }
-                None => {
-                    let mut ids =
-                        historical.get_incoming_edges_at_time(node_id, valid_time, tx_time);
-                    ids.extend(self.current.get_incoming_edges_iter(node_id));
-                    ids
-                }
-            };
+            let mut ids = Vec::new();
+            if self.labels.is_empty() {
+                ids = historical.get_incoming_edges_at_time(node_id, valid_time, tx_time);
+                ids.extend(self.current.get_incoming_edges_iter(node_id));
+            }
+            for (name, id) in labels() {
+                ids.extend(
+                    historical
+                        .get_incoming_edges_with_label_at_time(node_id, id, valid_time, tx_time),
+                );
+                ids.extend(
+                    self.current
+                        .get_incoming_edges_with_label_iter(node_id, name),
+                );
+            }
             ids.sort_unstable();
             ids.dedup();
-            out.extend(ids.into_iter().filter_map(|id| hop(id, false)));
+            out.extend(
+                ids.into_iter()
+                    .filter_map(|id| hop(id, false))
+                    .filter(|&(far, _)| !self.is_second_view_of_loop(node_id, far)),
+            );
         }
+    }
+
+    /// Whether an incoming edge from `source` is a self-loop on `node_id` that
+    /// the outgoing half of a [`Direction::Both`] hop already gave.
+    fn is_second_view_of_loop(&self, node_id: NodeId, source: NodeId) -> bool {
+        self.direction == Direction::Both && source == node_id
     }
 
     /// Append one hop from `node_id` from the current adjacency (fast path)
@@ -1903,34 +1953,40 @@ impl TraversalIterator {
         // Zero-copy: only the far endpoint's NodeId is read, not the full Edge
         // (Issue #190). Iterators avoid an intermediate Vec (Issue #187).
         let outgoing = |edge_id| current.get_edge_target(edge_id).ok().map(|t| (t, edge_id));
-        let incoming = |edge_id| current.get_edge_source(edge_id).ok().map(|s| (s, edge_id));
-        let label = self.label.as_deref();
+        let incoming = |edge_id| {
+            let source = current.get_edge_source(edge_id).ok()?;
+            (!self.is_second_view_of_loop(node_id, source)).then_some((source, edge_id))
+        };
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
-            match label {
-                Some(label) => out.extend(
-                    current
-                        .get_outgoing_edges_with_label_iter(node_id, label)
-                        .filter_map(outgoing),
-                ),
-                None => out.extend(
+            if self.labels.is_empty() {
+                out.extend(
                     current
                         .get_outgoing_edges_iter(node_id)
                         .filter_map(outgoing),
-                ),
+                );
+            }
+            for label in &self.labels {
+                out.extend(
+                    current
+                        .get_outgoing_edges_with_label_iter(node_id, label)
+                        .filter_map(outgoing),
+                );
             }
         }
         if matches!(self.direction, Direction::Incoming | Direction::Both) {
-            match label {
-                Some(label) => out.extend(
-                    current
-                        .get_incoming_edges_with_label_iter(node_id, label)
-                        .filter_map(incoming),
-                ),
-                None => out.extend(
+            if self.labels.is_empty() {
+                out.extend(
                     current
                         .get_incoming_edges_iter(node_id)
                         .filter_map(incoming),
-                ),
+                );
+            }
+            for label in &self.labels {
+                out.extend(
+                    current
+                        .get_incoming_edges_with_label_iter(node_id, label)
+                        .filter_map(incoming),
+                );
             }
         }
     }
@@ -1957,6 +2013,7 @@ impl ResultIterator for TraversalIterator {
                     let mut neighbors = std::mem::take(&mut self.neighbor_buf);
                     neighbors.clear();
                     self.get_neighbors(node_id, &mut neighbors);
+                    let single_hop = self.is_single_hop();
                     for &(target, edge_id) in &neighbors {
                         // Namespace scope boundary (Issue #3349, PR2): skip this
                         // edge entirely when the edge's or the target's namespace
@@ -1967,6 +2024,11 @@ impl ResultIterator for TraversalIterator {
                         if !self.boundary_allows(edge_id, target) {
                             continue;
                         }
+                        // Relationship uniqueness (Issue #4100): an earlier
+                        // hop of this pattern crossed this edge.
+                        if CrossedEdge::contains(self.crossed.as_ref(), edge_id) {
+                            continue;
+                        }
                         // Node-distinct / shortest-path reachability: a node is
                         // enqueued (and thus later emitted) once, at its shortest
                         // BFS depth. This also makes cyclic graphs terminate. It
@@ -1975,24 +2037,20 @@ impl ResultIterator for TraversalIterator {
                         // marked visited here and never re-emitted deeper (see the
                         // struct-level docs).
                         //
-                        // Relationship-distinct exception (Issue #3622): when an
-                        // edge variable is bound (`bind_edge`), emit ONE row per
-                        // traversed edge -- parallel edges to the same target (and
-                        // a self-loop) each surface with their own edge bound,
-                        // matching openCypher/Cypher per-edge semantics. This is
-                        // safe because `bind_edge` is only ever set on a single
-                        // fixed-length hop (the AQL converter rejects edge-var
-                        // refs on multi-hop / variable-length patterns), so the
-                        // depth-1 frontier never re-expands and cannot loop.
-                        let enqueue = self.visited.insert(target) || self.bind_edge;
+                        // A single hop is relationship-distinct instead: one
+                        // row per edge (Issue #4100). It never re-expands, so
+                        // it needs no `visited` set to terminate.
+                        let enqueue = single_hop || self.visited.insert(target);
                         if enqueue {
                             // Issue #3794: push two arena steps instead of
                             // cloning the whole path into a fresh Vec per
                             // enqueued edge (O(depth) copy per edge).
-                            let edge_step =
-                                self.push_path_step(Some(path_head), EntityId::Edge(edge_id));
-                            let node_step =
-                                self.push_path_step(Some(edge_step), EntityId::Node(target));
+                            let edge_step = self
+                                .path_arena
+                                .push(Some(path_head), EntityId::Edge(edge_id));
+                            let node_step = self
+                                .path_arena
+                                .push(Some(edge_step), EntityId::Node(target));
                             self.frontier.push_back(FrontierEntry {
                                 node: target,
                                 path_head: node_step,
@@ -2004,11 +2062,9 @@ impl ResultIterator for TraversalIterator {
                 }
 
                 // Then, if this node's depth falls within [min_depth, depth],
-                // yield it. The depth-0 start node is never emitted.
-                if current_depth >= 1
-                    && current_depth >= self.min_depth
-                    && current_depth <= self.depth
-                {
+                // yield it. The start node is at depth 0, so only a minimum of
+                // 0 (`*0..n`) yields it.
+                if current_depth >= self.min_depth && current_depth <= self.depth {
                     // Reconstruct the target node at the query's bi-temporal
                     // coordinate (Issue #3622 F3): under a temporal context the
                     // node is read AS-OF the coordinate, symmetric with the
@@ -2026,7 +2082,10 @@ impl ResultIterator for TraversalIterator {
                     // only for rows that are actually emitted, and only when
                     // a reader sees it (the bound-edge lookup below reads it).
                     let mut row = if self.emit_paths || self.bind_edge {
-                        let path = self.materialize_path(path_head);
+                        let path = self
+                            .path_arena
+                            // A path is [Node(start), (Edge, Node) * depth].
+                            .materialize(path_head, 2 * self.depth + 1);
                         QueryRow::with_path(EntityResult::Node(node), path)
                     } else {
                         QueryRow::from_entity(EntityResult::Node(node))
@@ -2044,6 +2103,7 @@ impl ResultIterator for TraversalIterator {
                         }
                     }
                     row.bindings.clone_from(&self.saved_variables);
+                    row.crossed = self.crossed_by(path_head);
                     return Some(Ok(row));
                 }
                 continue;
@@ -2060,8 +2120,9 @@ impl ResultIterator for TraversalIterator {
                         self.visited.clear();
                         self.path_arena.clear();
                         self.saved_variables = row.bindings;
+                        self.crossed = row.crossed;
                         self.visited.insert(node_id);
-                        let head = self.push_path_step(None, EntityId::Node(node_id));
+                        let head = self.path_arena.push(None, EntityId::Node(node_id));
                         self.frontier.push_back(FrontierEntry {
                             node: node_id,
                             path_head: head,
@@ -2299,7 +2360,11 @@ impl ResolvedKeys {
                 }
             }
             Predicate::Not(inner) | Predicate::EdgeScoped(inner) => self.collect(inner),
-            Predicate::True | Predicate::False | Predicate::Provenance(_) => {}
+            Predicate::True
+            | Predicate::False
+            | Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_) => {}
         }
     }
 
@@ -2531,6 +2596,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_node_provenance(node)
             })),
+            Predicate::HasLabel(label) => Some(node.has_label_str(label)),
+            Predicate::HasNodeId(id) => Some(node.id == *id),
             Predicate::And(preds) => kleene_and(
                 preds
                     .iter()
@@ -2593,7 +2660,7 @@ impl FilterIterator {
     /// Evaluate the property/structural leaves of a predicate against a bare
     /// [`PropertyMap`], shared by the node and edge (Issue #3622) paths. Returns
     /// `Some(truth)` for a property leaf, `None` for a leaf that needs entity
-    /// context (provenance) or a logical combinator, which the caller handles
+    /// context (a label, an id, provenance) or a logical combinator, which the caller handles
     /// with the appropriate entity-aware resolver.
     ///
     /// A missing property is null, so every comparison on it is null.
@@ -2632,9 +2699,11 @@ impl FilterIterator {
                 Some(prop) => self.value_leaf_truth(predicate, prop),
                 None => None,
             },
-            // Provenance / logical combinators / edge-scoped wrappers need
-            // entity context (resolved by the caller).
-            Predicate::Provenance(_)
+            // Labels, ids, provenance, logical combinators and edge-scoped
+            // wrappers need entity context (resolved by the caller).
+            Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_)
             | Predicate::And(_)
             | Predicate::Or(_)
             | Predicate::Not(_)
@@ -2718,6 +2787,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_edge_provenance(edge)
             })),
+            Predicate::HasLabel(label) => Some(edge.has_label_str(label)),
+            Predicate::HasNodeId(_) => Some(false),
             Predicate::And(preds) => {
                 kleene_and(preds.iter().map(|p| self.edge_truth(p, edge, prov_cache)))
             }
@@ -2797,10 +2868,11 @@ impl FilterIterator {
         })
     }
 
-    /// `=` on a stored value and a literal. Floats compare with exact IEEE 754
-    /// equality, as openCypher, [`PropertyValue`]'s `==`, the fused
-    /// `PropertyScan` and the multi-pattern Cypher evaluator do: `NaN` equals
-    /// nothing and `-0.0 = 0.0`. An absolute tolerance such as `f64::EPSILON`
+    /// `=` on a stored value and a literal. It agrees with
+    /// [`query_eq`](crate::core::property::numeric::query_eq), which the fused
+    /// `PropertyScan` and the multi-pattern Cypher evaluator use: an integer
+    /// and a float compare by exact value (`30 = 30.0`, Issue #4068), and
+    /// floats use IEEE 754 equality, so `NaN` equals nothing and `-0.0 = 0.0`. An absolute tolerance such as `f64::EPSILON`
     /// is wrong at both ends of the range: above 2.0 it is below one ULP, so
     /// it is exact anyway, and near zero it is wider than the values
     /// themselves, so `1e-300 = 2e-300` held.
@@ -2809,6 +2881,10 @@ impl FilterIterator {
             (PropertyValue::Bool(a), PredicateValue::Bool(b)) => a == b,
             (PropertyValue::Int(a), PredicateValue::Int(b)) => a == b,
             (PropertyValue::Float(a), PredicateValue::Float(b)) => a == b,
+            (PropertyValue::Int(i), PredicateValue::Float(f))
+            | (PropertyValue::Float(f), PredicateValue::Int(i)) => {
+                cmp_int_float(*i, *f) == Some(std::cmp::Ordering::Equal)
+            }
             (PropertyValue::String(a), PredicateValue::String(b)) => a.as_ref() == b.as_str(),
             (PropertyValue::Null, PredicateValue::Null) => true,
             _ => false,
@@ -2846,19 +2922,20 @@ fn kleene_or(truths: impl Iterator<Item = Truth>) -> Truth {
 }
 
 /// Order a stored value against a predicate literal for `<`, `<=`, `>`,
-/// `>=`. Integers and floats compare numerically with each other (as the
+/// `>=`. Integers and floats compare by exact value with each other (as the
 /// multi-pattern Cypher evaluator does), strings compare lexicographically,
 /// and `false < true`.
 /// Any other pair, and NaN, is unordered, so every range comparison on it is
 /// null.
-#[allow(clippy::cast_precision_loss)] // i64 -> f64 is the openCypher numeric widening
 fn ordering(prop: &PropertyValue, value: &PredicateValue) -> Option<std::cmp::Ordering> {
     match (prop, value) {
         (PropertyValue::Int(a), PredicateValue::Int(b)) => Some(a.cmp(b)),
         (PropertyValue::Float(a), PredicateValue::Float(b)) => a.partial_cmp(b),
         (PropertyValue::Bool(a), PredicateValue::Bool(b)) => Some(a.cmp(b)),
-        (PropertyValue::Int(a), PredicateValue::Float(b)) => (*a as f64).partial_cmp(b),
-        (PropertyValue::Float(a), PredicateValue::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (PropertyValue::Int(a), PredicateValue::Float(b)) => cmp_int_float(*a, *b),
+        (PropertyValue::Float(a), PredicateValue::Int(b)) => {
+            cmp_int_float(*b, *a).map(std::cmp::Ordering::reverse)
+        }
         (PropertyValue::String(a), PredicateValue::String(b)) => Some(a.as_ref().cmp(b.as_str())),
         _ => None,
     }
@@ -2910,6 +2987,8 @@ impl FilterIterator {
             | Predicate::Contains { .. }
             | Predicate::StartsWith { .. }
             | Predicate::EndsWith { .. } => false,
+            // A null binding has no label and no id.
+            Predicate::HasLabel(_) | Predicate::HasNodeId(_) => false,
             // A null OPTIONAL MATCH binding carries no traversed edge either, so
             // an edge-scoped leaf is not-true (Issue #3622).
             Predicate::EdgeScoped(_) => false,
@@ -3042,8 +3121,9 @@ impl ResultIterator for SeedRowIterator {
 /// matched/unmatched decision, per openCypher semantics.
 ///
 /// When the first step is a `Scan` the iterator is *standalone* (a leading
-/// `OPTIONAL MATCH` with no prior rows): the sub-pipeline runs exactly once
-/// from its own node scan, and an empty result yields one null row.
+/// `OPTIONAL MATCH` with no prior rows): `input` is the pattern's node scan,
+/// the sub-pipeline runs exactly once over all of its rows, and an empty result
+/// yields one null row.
 ///
 /// A null seed row (from a preceding unmatched optional) traverses to nothing,
 /// so a chained `OPTIONAL MATCH` over it yields another null row -- null
@@ -3054,8 +3134,8 @@ pub struct OptionalApplyIterator {
     current: Arc<CurrentStorage>,
     historical: Arc<RwLock<HistoricalStorage>>,
     /// Optional namespace scope (Issue #3349, PR2). Threaded from the executor so
-    /// the sub-pipeline built per seed row (its `Scan` source leaf and every
-    /// `Traverse` hop) honors the same scope boundary as the outer plan — else a
+    /// the sub-pipeline built per seed row (every `Traverse` hop; the executor
+    /// scopes `input`) honors the same scope boundary as the outer plan — else a
     /// scoped `OPTIONAL MATCH` would leak cross-namespace bindings. `None` ⇒ prior
     /// namespace-agnostic behavior. Unreachable until PR3 wires Cypher/AQL scope
     /// to `OPTIONAL MATCH`, but wired here (defense in depth) so it can never be
@@ -3093,7 +3173,8 @@ impl OptionalApplyIterator {
     /// Create an OptionalApplyIterator whose sub-pipeline honors a namespace
     /// scope (Issue #3349, PR2). `scope` is the outer plan's scope and `resolved`
     /// its once-resolved interned-id form; both are threaded into the per-seed
-    /// sub-pipeline so its source leaf and traversal hops are scope-bounded. A
+    /// sub-pipeline so its traversal hops are scope-bounded. The caller must
+    /// pass an `input` that the scope already bounds. A
     /// `None` / [`ResolvedScope::All`] scope reproduces the namespace-agnostic
     /// behavior of [`new`](Self::new).
     #[must_use]
@@ -3106,7 +3187,7 @@ impl OptionalApplyIterator {
         resolved: ResolvedScope,
     ) -> Self {
         use crate::query::planner::physical::OptionalPhysicalStep;
-        let standalone = matches!(steps.first(), Some(OptionalPhysicalStep::Scan { .. }));
+        let standalone = matches!(steps.first(), Some(OptionalPhysicalStep::Scan));
         Self {
             input,
             steps,
@@ -3129,53 +3210,73 @@ impl OptionalApplyIterator {
             .filter(|s| !matches!(s.as_ref(), NamespaceScope::All))
     }
 
-    /// Build the optional sub-pipeline for one seed row (or, for the
-    /// standalone form, from the leading scan step).
-    fn build_pipeline(&self, seed: Option<QueryRow>) -> Box<dyn ResultIterator> {
+    /// Build the optional sub-pipeline over `source`: one seed row or, for the
+    /// standalone form, the rows of the leading scan.
+    fn build_pipeline(&self, source: Box<dyn ResultIterator>) -> Box<dyn ResultIterator> {
         use crate::query::planner::physical::OptionalPhysicalStep;
 
-        let mut iter: Box<dyn ResultIterator> = match seed {
-            Some(row) => Box::new(SeedRowIterator::new(row)),
-            None => Box::new(EmptyIterator),
-        };
-
+        let record_crossed = self
+            .steps
+            .iter()
+            .filter(|step| matches!(step, OptionalPhysicalStep::Traverse { .. }))
+            .count()
+            > 1;
+        let mut iter = source;
         for step in &self.steps {
             iter = match step {
-                OptionalPhysicalStep::Scan { label } => {
-                    // Source step (standalone form): replaces the seed input. When
-                    // scoped (Issue #3349, PR2), wrap it in the source-leaf
-                    // namespace filter exactly as the main pipeline does.
-                    let mut scan: Box<dyn ResultIterator> = Box::new(NodeScanIterator::new(
-                        label.clone(),
-                        Arc::clone(&self.current),
-                    ));
-                    if let Some(scope) = self.restricting_scope() {
-                        scan = Box::new(ScopeFilterIterator::new(
-                            scan,
-                            Arc::clone(scope),
-                            self.resolved_scope.clone(),
-                            Arc::clone(&self.current),
-                        ));
-                    }
-                    scan
-                }
+                // `source` is already the scan.
+                OptionalPhysicalStep::Scan => iter,
                 OptionalPhysicalStep::Traverse {
                     direction,
-                    label,
+                    labels,
                     min_depth,
                     depth,
                     temporal_context,
                 } => {
+                    let as_of = match *temporal_context {
+                        None => None,
+                        Some(ReadTime::At {
+                            valid_time,
+                            transaction_time,
+                        }) => Some((valid_time, transaction_time)),
+                        Some(ReadTime::During {
+                            valid_range,
+                            transaction_time,
+                        }) => {
+                            let hops = RangeHops {
+                                direction: *direction,
+                                labels: labels.clone(),
+                                min_depth: *min_depth,
+                                max_depth: *depth,
+                                valid_range,
+                                transaction_time,
+                            };
+                            let mut traversal = RangeTraversalIterator::new(
+                                iter,
+                                hops,
+                                Arc::clone(&self.current),
+                                Arc::clone(&self.historical),
+                            )
+                            .record_crossed(record_crossed);
+                            if self.restricting_scope().is_some() {
+                                traversal =
+                                    traversal.with_namespace_scope(self.resolved_scope.clone());
+                            }
+                            iter = Box::new(traversal);
+                            continue;
+                        }
+                    };
                     let mut traversal = TraversalIterator::new(
                         iter,
                         *direction,
-                        label.clone(),
+                        labels.clone(),
                         *min_depth,
                         *depth,
                         Arc::clone(&self.current),
                         Arc::clone(&self.historical),
-                        *temporal_context,
-                    );
+                        as_of,
+                    )
+                    .record_crossed(record_crossed);
                     // Namespace boundary (Issue #3349, PR2): a scoped optional
                     // traversal never crosses an out-of-scope edge/node.
                     if let Some(scope) = self.restricting_scope() {
@@ -3241,8 +3342,10 @@ impl ResultIterator for OptionalApplyIterator {
             }
 
             if self.standalone {
-                // Leading OPTIONAL MATCH: run the scan pipeline exactly once.
-                self.inner = Some(self.build_pipeline(None));
+                // Leading OPTIONAL MATCH: run the pipeline exactly once, over
+                // the whole scan.
+                let scan = std::mem::replace(&mut self.input, Box::new(EmptyIterator));
+                self.inner = Some(self.build_pipeline(scan));
                 self.inner_matched = false;
                 self.done = true;
                 continue;
@@ -3250,9 +3353,11 @@ impl ResultIterator for OptionalApplyIterator {
 
             // Pull the next seed row from the input.
             match self.input.next() {
-                Some(Ok(seed)) => {
+                Some(Ok(mut seed)) => {
+                    // A new clause may cross the edges of the previous one.
+                    seed.crossed = None;
                     self.current_seed = Some(seed.clone());
-                    self.inner = Some(self.build_pipeline(Some(seed)));
+                    self.inner = Some(self.build_pipeline(Box::new(SeedRowIterator::new(seed))));
                     self.inner_matched = false;
                 }
                 Some(Err(e)) => return Some(Err(e)),
@@ -3312,8 +3417,11 @@ pub struct VectorRerankIterator {
     _current: Arc<CurrentStorage>,
     /// Vector property name, or None if no vector index is configured
     vector_property: Option<String>,
-    /// Metric used to score each candidate row (Cosine reproduces the historical default).
+    /// Metric used to score each candidate row.
     metric: VectorMetric,
+    /// Score on the scale the vector index uses, and skip a vector the index
+    /// would not hold (see [`Self::exact_search`]).
+    index_scores: bool,
     /// Optional similarity-score threshold; rows failing it are dropped.
     threshold: Option<ScoreThreshold>,
     /// When set, the computed score is also materialized as an output column
@@ -3375,9 +3483,37 @@ impl VectorRerankIterator {
             _current: current,
             vector_property,
             metric,
+            index_scores: false,
             threshold,
             score_alias,
         }
+    }
+
+    /// Exact k-NN over `input`: the rows and scores that a vector index with
+    /// `metric` on `property_key` would give, computed row by row.
+    ///
+    /// A vector whose dimension differs from `embedding` is skipped, because
+    /// an index does not hold it.
+    pub(crate) fn exact_search(
+        input: Box<dyn ResultIterator>,
+        embedding: Arc<[f32]>,
+        k: usize,
+        current: Arc<CurrentStorage>,
+        property_key: String,
+        metric: VectorMetric,
+    ) -> Self {
+        let mut iter = Self::with_options(
+            input,
+            embedding,
+            k,
+            current,
+            Some(property_key),
+            metric,
+            None,
+            None,
+        );
+        iter.index_scores = true;
+        iter
     }
 
     /// Compute the similarity score for a query row if it has a vector property.
@@ -3396,9 +3532,16 @@ impl VectorRerankIterator {
         let Some(PropertyValue::Vector(vec)) = node.properties.get(vector_property) else {
             return Ok(None);
         };
-        // A length mismatch is a genuine dimension error (clear message from the
-        // underlying vector op); propagate it instead of swallowing it.
-        let similarity = self.metric.compute_similarity(&self.embedding, vec)?;
+        let similarity = if self.index_scores {
+            if vec.len() != self.embedding.len() {
+                return Ok(None);
+            }
+            index_score(to_index_metric(self.metric), &self.embedding, vec)
+        } else {
+            // A length mismatch is a genuine dimension error (clear message from the
+            // underlying vector op); propagate it instead of swallowing it.
+            self.metric.compute_similarity(&self.embedding, vec)?
+        };
         // Reject NaN/Inf values - these indicate invalid input (e.g., zero-length vectors)
         if !similarity.is_finite() {
             #[cfg(feature = "observability")]
@@ -3492,10 +3635,7 @@ impl ResultIterator for VectorRerankIterator {
             // Materialize the score as a named output column when the query
             // aliased the vector function (Cypher `vector.cosine(...) AS score`),
             // preserving the row's entity (unlike aggregation's Null-entity rows).
-            // NOTE (cross-lane follow-up): the MCP serializer (`query_row_to_json`
-            // in src/mcp/server.rs) currently ignores `QueryRow.columns`, so this
-            // aliased score is NOT yet surfaced through the MCP `query` tool --
-            // same gap as aggregation columns (#558). Lane-4 follow-up.
+            // `VariableOp::ReturnScored` then names the other `RETURN` items.
             if let Some(alias) = score_alias {
                 let col = (alias, PropertyValue::Float(f64::from(item.score)));
                 match row.columns {
@@ -4058,7 +4198,7 @@ pub(crate) fn predicate_to_property_value(pv: &PredicateValue) -> PropertyValue 
 
 /// Iterator for property-based node scans.
 ///
-/// Calls `CurrentStorage::find_nodes_by_property` to get matching node IDs,
+/// Calls `CurrentStorage::find_nodes_by_query_eq` to get matching node IDs,
 /// then resolves each to a full `Node` for the query result.
 pub struct PropertyScanIterator {
     current: Arc<CurrentStorage>,
@@ -4096,7 +4236,7 @@ impl PropertyScanIterator {
             return;
         }
         self.initialized = true;
-        let ids = self.current.find_nodes_by_property(
+        let ids = self.current.find_nodes_by_query_eq(
             &self.label,
             &self.property_key,
             &self.property_value,
@@ -4141,66 +4281,6 @@ fn property_as_f64(value: &PropertyValue) -> Option<f64> {
     }
 }
 
-/// Total order over comparable scalar property values (numbers compared
-/// numerically, strings lexicographically, bools by value). Non-comparable or
-/// mixed pairs compare `Equal` so they retain input order.
-fn compare_property(a: &PropertyValue, b: &PropertyValue) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    match (a, b) {
-        (PropertyValue::Int(x), PropertyValue::Int(y)) => x.cmp(y),
-        (
-            PropertyValue::Int(_) | PropertyValue::Float(_),
-            PropertyValue::Int(_) | PropertyValue::Float(_),
-        ) => match (property_as_f64(a), property_as_f64(b)) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            _ => Ordering::Equal,
-        },
-        (PropertyValue::String(x), PropertyValue::String(y)) => x.as_ref().cmp(y.as_ref()),
-        (PropertyValue::Bool(x), PropertyValue::Bool(y)) => x.cmp(y),
-        _ => Ordering::Equal,
-    }
-}
-
-/// A hashable, `Eq` projection of a scalar property value used both for
-/// grouping keys and for `DISTINCT` deduplication of aggregate arguments.
-/// Floats are keyed by their bit pattern (total order); non-scalar values fall
-/// back to their debug representation. A string shares the property's
-/// allocation, so building a key for a row copies no text.
-#[derive(PartialEq, Eq, Hash)]
-enum GroupKeyValue {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(u64),
-    Str(Arc<str>),
-    Other(String),
-}
-
-impl GroupKeyValue {
-    fn from_property(value: Option<&PropertyValue>) -> Self {
-        match value {
-            None | Some(PropertyValue::Null) => GroupKeyValue::Null,
-            Some(PropertyValue::Bool(b)) => GroupKeyValue::Bool(*b),
-            Some(PropertyValue::Int(i)) => GroupKeyValue::Int(*i),
-            Some(PropertyValue::Float(f)) => Self::float_key(*f),
-            Some(PropertyValue::String(s)) => GroupKeyValue::Str(Arc::clone(s)),
-            Some(other) => GroupKeyValue::Other(format!("{other:?}")),
-        }
-    }
-
-    /// Map a float to a grouping/DISTINCT key, canonicalizing `-0.0 -> 0.0`
-    /// (signed zeros group together) and unifying an integral float with the
-    /// equal integer (so `1` and `1.0` land in the same group / distinct set).
-    fn float_key(f: f64) -> Self {
-        let f = if f == 0.0 { 0.0 } else { f };
-        if f.is_finite() && f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
-            GroupKeyValue::Int(f as i64)
-        } else {
-            GroupKeyValue::Float(f.to_bits())
-        }
-    }
-}
-
 /// The resolved per-row input to one aggregate, computed once per row in
 /// [`AggregateIterator::drain`].
 enum AggInput<'a> {
@@ -4218,7 +4298,7 @@ struct AggAccumulator {
     func: AggregateFunc,
     distinct: bool,
     /// Values already counted, for the `DISTINCT` quantifier.
-    seen: HashSet<GroupKeyValue>,
+    seen: HashSet<ValueKey>,
     count: i64,
     /// Integer running sum (i128 headroom against overflow) for all-integer sums.
     sum_i: i128,
@@ -4273,7 +4353,7 @@ impl AggAccumulator {
         };
 
         if self.distinct {
-            let key = GroupKeyValue::from_property(Some(v));
+            let key = ValueKey::from_property(Some(v));
             if !self.seen.insert(key) {
                 return;
             }
@@ -4295,7 +4375,7 @@ impl AggAccumulator {
             AggregateFunc::Min => {
                 let replace = match &self.min {
                     None => true,
-                    Some(m) => compare_property(v, m) == std::cmp::Ordering::Less,
+                    Some(m) => v.total_order(m) == std::cmp::Ordering::Less,
                 };
                 if replace {
                     self.min = Some(v.clone());
@@ -4304,7 +4384,7 @@ impl AggAccumulator {
             AggregateFunc::Max => {
                 let replace = match &self.max {
                     None => true,
-                    Some(m) => compare_property(v, m) == std::cmp::Ordering::Greater,
+                    Some(m) => v.total_order(m) == std::cmp::Ordering::Greater,
                 };
                 if replace {
                     self.max = Some(v.clone());
@@ -4406,7 +4486,7 @@ impl AggregateIterator {
 
         // Groups in discovery order, and each key tuple's position in it.
         let mut groups: Vec<AggGroup> = Vec::new();
-        let mut positions: HashMap<Vec<GroupKeyValue>, usize> = HashMap::new();
+        let mut positions: HashMap<Vec<ValueKey>, usize> = HashMap::new();
         let new_accumulators = || self.aggregates.iter().map(AggAccumulator::new).collect();
 
         // A global aggregation always yields exactly one row, even over empty
@@ -4420,7 +4500,7 @@ impl AggregateIterator {
         }
 
         // One buffer for the current row's key. Only a new group keeps it.
-        let mut key: Vec<GroupKeyValue> = Vec::with_capacity(self.group_keys.len());
+        let mut key: Vec<ValueKey> = Vec::with_capacity(self.group_keys.len());
         while let Some(row) = input.next() {
             let row = row?;
             let value_of = |name: &str| {
@@ -4431,7 +4511,7 @@ impl AggregateIterator {
             key.extend(
                 self.group_keys
                     .iter()
-                    .map(|gk| GroupKeyValue::from_property(value_of(&gk.property_key))),
+                    .map(|gk| ValueKey::from_property(value_of(&gk.property_key))),
             );
 
             let position = match positions.get(key.as_slice()) {
@@ -4509,6 +4589,13 @@ struct BelievedVersion {
     properties: crate::core::property::PropertyMap,
 }
 
+impl BelievedVersion {
+    /// The version's value for an interned property, if it has both.
+    fn value(&self, key: Option<&PropertyKey>) -> Option<&PropertyValue> {
+        self.properties.get_by_interned_key(key?)
+    }
+}
+
 /// Per-window, per-aggregate accumulator for temporal window aggregation.
 struct WindowAcc {
     func: WindowAggFunc,
@@ -4548,11 +4635,11 @@ impl WindowAcc {
                 _ => {}
             }
             match &self.min {
-                Some(m) if compare_property(v, m) != std::cmp::Ordering::Less => {}
+                Some(m) if v.total_order(m) != std::cmp::Ordering::Less => {}
                 _ => self.min = Some(v.clone()),
             }
             match &self.max {
-                Some(m) if compare_property(v, m) != std::cmp::Ordering::Greater => {}
+                Some(m) if v.total_order(m) != std::cmp::Ordering::Greater => {}
                 _ => self.max = Some(v.clone()),
             }
         }
@@ -4604,6 +4691,10 @@ pub struct TemporalWindowAggregateIterator {
     historical: Arc<RwLock<HistoricalStorage>>,
     output: std::vec::IntoIter<QueryRow>,
     drained: bool,
+    /// Polled once per matched entity while the `historical` read lock is held,
+    /// so a timed-out query stops reconstructing history and releases the lock
+    /// rather than running its whole grid under a detached worker.
+    deadline: Option<DeadlinePoll>,
 }
 
 impl TemporalWindowAggregateIterator {
@@ -4619,7 +4710,17 @@ impl TemporalWindowAggregateIterator {
             historical,
             output: Vec::new().into_iter(),
             drained: false,
+            deadline: None,
         }
+    }
+
+    /// Poll `deadline` while the per-entity drain holds the `historical` read
+    /// lock (see [`DeadlinePoll`]). Without it the drain runs to completion
+    /// under the lock, so a timed-out query's detached worker keeps the lock
+    /// and starves writers.
+    pub(crate) fn with_deadline_poll(mut self, deadline: Option<DeadlinePoll>) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     fn drain(&mut self) -> Result<()> {
@@ -4672,7 +4773,25 @@ impl TemporalWindowAggregateIterator {
 
         {
             let hist = self.historical.read();
+            // Resolved under the read guard: a key that is not interned here is
+            // in no version the guard can show.
+            let keys: Vec<Option<PropertyKey>> = self
+                .spec
+                .aggregates
+                .iter()
+                .map(|a| match &a.arg {
+                    WindowAggArg::Star => None,
+                    WindowAggArg::Property(key) => GLOBAL_INTERNER.get_id(key),
+                })
+                .collect();
             for node_id in &node_ids {
+                // Stop and drop the read lock if the query deadline has passed,
+                // rather than reconstructing every entity's history first.
+                if let Some(deadline) = self.deadline.as_mut()
+                    && let Some(breach) = deadline.breached()
+                {
+                    return Err(breach);
+                }
                 // Reconstruct the entity's valid-time timeline as believed at
                 // the transaction-time coordinate (#3363 AC: later corrections
                 // must not rewrite past analytics). Every version *recorded by*
@@ -4716,46 +4835,7 @@ impl TemporalWindowAggregateIterator {
                     Err(_) => continue,
                 };
 
-                for (w_idx, window) in windows.iter().enumerate() {
-                    // Value sample: the value in effect at the window start --
-                    // the change-point with the greatest `valid_from <= start`.
-                    // `None` => the entity did not yet exist at the window start.
-                    let sample = believed
-                        .iter()
-                        .rev()
-                        .find(|b| b.valid_from <= window.start_micros);
-
-                    for (a_idx, agg) in self.spec.aggregates.iter().enumerate() {
-                        let acc = &mut accs[w_idx][a_idx];
-                        match (agg.func, &agg.arg) {
-                            (WindowAggFunc::Changes, arg) => {
-                                acc.count += changes_in_window(&believed, window, arg);
-                            }
-                            (WindowAggFunc::Count, WindowAggArg::Star) => {
-                                if sample.is_some() {
-                                    acc.count += 1;
-                                }
-                            }
-                            (WindowAggFunc::Count, WindowAggArg::Property(key)) => {
-                                if let Some(v) = sample.and_then(|b| b.properties.get(key.as_str()))
-                                    && property_as_f64(v).is_some()
-                                {
-                                    acc.count += 1;
-                                }
-                            }
-                            // Value aggregates (SUM/AVG/MIN/MAX) over a property.
-                            (_, WindowAggArg::Property(key)) => {
-                                if let Some(v) = sample.and_then(|b| b.properties.get(key.as_str()))
-                                {
-                                    acc.fold_value(v);
-                                }
-                            }
-                            // SUM/AVG/MIN/MAX with a `*` argument is rejected at
-                            // convert time; nothing to fold if it slips through.
-                            (_, WindowAggArg::Star) => {}
-                        }
-                    }
-                }
+                fold_timeline(&believed, &windows, &self.spec.aggregates, &keys, &mut accs);
             }
         }
 
@@ -4786,40 +4866,94 @@ impl TemporalWindowAggregateIterator {
     }
 }
 
-/// Count the versions whose valid interval *starts* within `window`
-/// (`[start, end)`), among the believed versions, for a `CHANGES` aggregate.
+/// Fold one entity's believed timeline into the accumulators of every window.
 ///
-/// - `CHANGES(*)` / `CHANGES(v)` counts every entity version starting in the
-///   window.
-/// - `CHANGES(v.prop)` counts only versions whose value for `prop` differs from
-///   the immediately-preceding believed version's value (a genuine property
-///   change; the first believed version counts as a change from "absent").
-fn changes_in_window(
+/// `believed` and `windows` are both sorted by start, so one pass over the
+/// versions finds, for each version, the windows it matters to:
+///
+/// - It is the **sample** of every window that starts while it holds, that is
+///   from its `valid_from` until the next version's. A window that starts
+///   before the first version has no sample: the entity did not exist yet.
+/// - It is a **change** in the window that contains its `valid_from`.
+///   `CHANGES(*)` / `CHANGES(v)` counts every version. `CHANGES(v.prop)` counts
+///   a version whose value for `prop` differs from the preceding believed
+///   version's (the first version differs from "absent").
+///
+/// `keys[i]` is the interned property of `aggregates[i]`: `None` for `*`, and
+/// for a name that no stored version has.
+fn fold_timeline(
     believed: &[BelievedVersion],
-    window: &crate::query::temporal_window::Window,
-    arg: &WindowAggArg,
-) -> i64 {
-    let in_window = |vf: i64| vf >= window.start_micros && vf < window.end_micros;
-    match arg {
-        WindowAggArg::Star => believed.iter().filter(|b| in_window(b.valid_from)).count() as i64,
-        WindowAggArg::Property(key) => {
-            let mut count = 0i64;
-            for (i, b) in believed.iter().enumerate() {
-                if !in_window(b.valid_from) {
-                    continue;
-                }
-                let cur = b.properties.get(key.as_str());
-                let prev = if i == 0 {
-                    None
-                } else {
-                    believed[i - 1].properties.get(key.as_str())
+    windows: &[crate::query::temporal_window::Window],
+    aggregates: &[WindowAggregateSpec],
+    keys: &[Option<PropertyKey>],
+    accs: &mut [Vec<WindowAcc>],
+) {
+    // The first window at or after `from` that starts at `micros` or later.
+    let first_start = |from: usize, micros: i64| {
+        from + windows[from..].partition_point(|w| w.start_micros < micros)
+    };
+    let mut previous: Option<&BelievedVersion> = None;
+    let mut sampled_from = believed
+        .first()
+        .map_or(0, |first| first_start(0, first.valid_from));
+    for (i, version) in believed.iter().enumerate() {
+        let sampled_to = believed.get(i + 1).map_or(windows.len(), |next| {
+            first_start(sampled_from, next.valid_from)
+        });
+        // The window that contains `valid_from` starts there, or is the one
+        // before. There is none for a version outside the range.
+        let vf = version.valid_from;
+        let changed_in = [Some(sampled_from), sampled_from.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find(|&w| {
+                windows
+                    .get(w)
+                    .is_some_and(|w| w.start_micros <= vf && vf < w.end_micros)
+            });
+
+        for (a_idx, (agg, key)) in aggregates.iter().zip(keys).enumerate() {
+            if agg.func == WindowAggFunc::Changes {
+                let Some(w_idx) = changed_in else { continue };
+                let counts = match agg.arg {
+                    WindowAggArg::Star => true,
+                    WindowAggArg::Property(_) => {
+                        let before = previous.and_then(|p| p.value(key.as_ref()));
+                        !property_values_equal(version.value(key.as_ref()), before)
+                    }
                 };
-                if !property_values_equal(cur, prev) {
-                    count += 1;
-                }
+                accs[w_idx][a_idx].count += i64::from(counts);
+                continue;
             }
-            count
+            if sampled_from == sampled_to {
+                continue;
+            }
+            let sampled = accs[sampled_from..sampled_to]
+                .iter_mut()
+                .map(|window| &mut window[a_idx]);
+            match (agg.func, &agg.arg) {
+                (WindowAggFunc::Count, WindowAggArg::Star) => sampled.for_each(|a| a.count += 1),
+                (WindowAggFunc::Count, WindowAggArg::Property(_)) => {
+                    if version
+                        .value(key.as_ref())
+                        .is_some_and(|v| property_as_f64(v).is_some())
+                    {
+                        sampled.for_each(|a| a.count += 1);
+                    }
+                }
+                // Value aggregates (SUM/AVG/MIN/MAX) over a property.
+                (_, WindowAggArg::Property(_)) => {
+                    if let Some(v) = version.value(key.as_ref()) {
+                        sampled.for_each(|a| a.fold_value(v));
+                    }
+                }
+                // SUM/AVG/MIN/MAX with a `*` argument is rejected at convert
+                // time; nothing to fold if it slips through.
+                (_, WindowAggArg::Star) => {}
+            }
         }
+        previous = Some(version);
+        sampled_from = sampled_to;
     }
 }
 
@@ -4844,13 +4978,28 @@ impl ResultIterator for TemporalWindowAggregateIterator {
     }
 }
 
+/// A participant node's believed timeline, kept between the matched rows that
+/// share the node.
+///
+/// Within one [`TemporalJoinIterator`] drain, a timeline depends on the node
+/// id alone: the transaction-time coordinate is fixed by the spec, and one
+/// `historical` read guard spans every row. A timeline is dropped after the
+/// last row that needs it, so a node matched once is never kept.
+struct SharedTimeline {
+    /// Participant slots, in rows not aligned yet, that name this node.
+    uses_left: usize,
+    /// `None` before the first read and while a row holds the timeline.
+    timeline: Option<crate::query::temporal_join::Timeline>,
+}
+
 /// Temporal join / align iterator (Issue #3379).
 ///
 /// On the first `next()` it drains the upstream matched-participant stream. For
 /// each matched row it extracts each participant's node id (and any gating edge
 /// id) per the spec, reconstructs each participant's believed valid-time
-/// timeline (and gating-edge presence intervals) as of the spec's
-/// transaction-time coordinate, and runs the storage-free
+/// timeline (once per node, not once per row) and gating-edge presence
+/// intervals as of the spec's transaction-time coordinate, and runs the
+/// storage-free
 /// [`crate::query::temporal_join`] alignment for the requested mode. Each
 /// resulting alignment coordinate becomes one computed-column [`QueryRow`]
 /// carrying the coordinate (RFC 3339) followed by the resolved `RETURN` items.
@@ -4860,6 +5009,10 @@ pub struct TemporalJoinIterator {
     historical: Arc<RwLock<HistoricalStorage>>,
     output: std::vec::IntoIter<QueryRow>,
     drained: bool,
+    /// Polled once per matched row while the `historical` read lock is held,
+    /// mirroring [`TemporalWindowAggregateIterator`]: a timed-out join stops
+    /// and releases the lock instead of aligning every row under it.
+    deadline: Option<DeadlinePoll>,
 }
 
 impl TemporalJoinIterator {
@@ -4875,7 +5028,17 @@ impl TemporalJoinIterator {
             historical,
             output: Vec::new().into_iter(),
             drained: false,
+            deadline: None,
         }
+    }
+
+    /// Poll `deadline` while the alignment phase holds the `historical` read
+    /// lock (see [`DeadlinePoll`]). Without it the join runs to completion
+    /// under the lock, so a timed-out query's detached worker keeps the lock
+    /// and starves writers.
+    pub(crate) fn with_deadline_poll(mut self, deadline: Option<DeadlinePoll>) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     /// Extract the node id for a participant from a matched row, per its
@@ -5052,6 +5215,19 @@ impl TemporalJoinIterator {
             }
         }
 
+        // How many participant slots name each node, so that phase 2 reads the
+        // history of a node many rows share (the customer of 300 orders) once.
+        let mut shared: HashMap<NodeId, SharedTimeline> = HashMap::new();
+        for r in resolved_rows.iter().flatten() {
+            shared
+                .entry(r.node_id)
+                .or_insert(SharedTimeline {
+                    uses_left: 0,
+                    timeline: None,
+                })
+                .uses_left += 1;
+        }
+
         // Phase 2: acquire the `historical` read guard in a scoped block and
         // reconstruct each participant's believed timeline / gating-edge
         // presence, run the storage-free alignment, and materialize rows. No
@@ -5059,11 +5235,26 @@ impl TemporalJoinIterator {
         let mut rows: Vec<QueryRow> = Vec::new();
         let hist = self.historical.read();
         for resolved in &resolved_rows {
+            // Stop and drop the read lock if the query deadline has passed.
+            if let Some(deadline) = self.deadline.as_mut()
+                && let Some(breach) = deadline.breached()
+            {
+                return Err(breach);
+            }
             let mut node_ids: Vec<NodeId> = Vec::with_capacity(resolved.len());
             let mut participants: Vec<Participant> = Vec::with_capacity(resolved.len());
             for (p, r) in self.spec.participants.iter().zip(resolved) {
                 node_ids.push(r.node_id);
-                let timeline = Self::node_timeline(&hist, r.node_id, as_of)?;
+                // A second slot of this row that names the same node (a
+                // self-loop) finds the timeline taken, and reads its own.
+                let kept = shared.get_mut(&r.node_id).and_then(|s| {
+                    s.uses_left -= 1;
+                    s.timeline.take()
+                });
+                let timeline = match kept {
+                    Some(timeline) => timeline,
+                    None => Self::node_timeline(&hist, r.node_id, as_of)?,
+                };
                 let gate: Option<PresenceIntervals> = match (p.edge_gate_path_index, r.gate_edge_id)
                 {
                     (Some(_), Some(eid)) => Some(Self::edge_presence(&hist, eid, as_of)?),
@@ -5128,6 +5319,15 @@ impl TemporalJoinIterator {
 
                 rows.push(QueryRow::from_columns(columns));
             }
+
+            // Hand each timeline to the next row that needs it.
+            for (node_id, participant) in node_ids.iter().zip(participants) {
+                if let Some(s) = shared.get_mut(node_id)
+                    && s.uses_left > 0
+                {
+                    s.timeline = Some(participant.timeline);
+                }
+            }
         }
         drop(hist);
 
@@ -5154,8 +5354,9 @@ enum DistinctRowKey {
     /// Keyed by the row's entity identity (node/edge id, or `None` for a null
     /// binding).
     Entity(Option<EntityId>),
-    /// A computed row, keyed by its bound entities and its rendered columns.
-    Computed(Vec<Option<EntityId>>, String),
+    /// A computed row, keyed by its bound entities and its column values. Every
+    /// row of one query has the same columns, so their names add nothing.
+    Computed(Vec<Option<EntityId>>, Vec<ValueKey>),
 }
 
 /// `RETURN DISTINCT` iterator: yields each distinct row once, preserving first
@@ -5184,7 +5385,13 @@ impl DistinctIterator {
             .flatten()
             .map(|(_, entity)| entity.id())
             .collect();
-        DistinctRowKey::Computed(bound, format!("{:?}", row.columns))
+        let columns = row
+            .columns
+            .iter()
+            .flatten()
+            .map(|(_, value)| ValueKey::new(value))
+            .collect();
+        DistinctRowKey::Computed(bound, columns)
     }
 }
 
@@ -5394,16 +5601,18 @@ impl SortValue<'_> {
         }
     }
 
-    /// Order two values of the same key. Properties take openCypher null
-    /// placement (see [`SortIterator::cmp_optional`]).
+    /// Order two values of the same key. Properties take openCypher order and
+    /// null placement (see [`PropertyValue::sort_key_order`]). A NaN score
+    /// orders as no score.
     fn compare(&self, other: &SortValue<'_>, descending: bool) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         let ord = match (self, other) {
             (SortValue::Property(a), SortValue::Property(b)) => {
-                return SortIterator::cmp_optional(a.as_deref(), b.as_deref(), descending);
+                return PropertyValue::sort_key_order(a.as_deref(), b.as_deref(), descending);
             }
             (SortValue::Score(a), SortValue::Score(b)) => {
-                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+                let (a, b) = (a.filter(|s| !s.is_nan()), b.filter(|s| !s.is_nan()));
+                a.partial_cmp(&b).unwrap_or(Ordering::Equal)
             }
             (SortValue::Timestamp(a), SortValue::Timestamp(b)) => a.cmp(b),
             // One key reads one kind of value on every row.
@@ -5723,37 +5932,6 @@ impl SortIterator {
             SortKey::Timestamp => SortValue::Timestamp(row.timestamp.map(|t| t.wallclock())),
         }
     }
-
-    /// Compare two nullable values with openCypher null placement (nulls last
-    /// for ASC, first for DESC), applying `descending` to present-present pairs.
-    fn cmp_optional(
-        x: Option<&PropertyValue>,
-        y: Option<&PropertyValue>,
-        descending: bool,
-    ) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        match (x, y) {
-            (Some(x), Some(y)) => {
-                let ord = compare_property(x, y);
-                if descending { ord.reverse() } else { ord }
-            }
-            (Some(_), None) => {
-                if descending {
-                    Ordering::Greater
-                } else {
-                    Ordering::Less
-                }
-            }
-            (None, Some(_)) => {
-                if descending {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                }
-            }
-            (None, None) => Ordering::Equal,
-        }
-    }
 }
 
 impl ResultIterator for SortIterator {
@@ -5850,6 +6028,9 @@ impl ProvenanceProjectIterator {
             columns: Some(columns),
             bindings,
             edge: row.edge,
+            valid_instants: row.valid_instants,
+            crossed: row.crossed,
+            entity_names: Vec::new(),
         }
     }
 }
@@ -5909,8 +6090,13 @@ impl ResultIterator for CountIterator {
     }
 }
 
+mod range_traversal;
+mod value_key;
 mod variables;
+mod vector_score;
+pub(crate) use value_key::ValueKey;
 pub use variables::VariableIterator;
+pub use vector_score::VectorScoreIterator;
 
 #[cfg(test)]
 mod aggregate_tests;
@@ -5923,4 +6109,8 @@ mod sort_limit_tests;
 #[cfg(test)]
 mod sort_model_tests;
 #[cfg(test)]
+mod temporal_join_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;

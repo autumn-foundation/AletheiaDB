@@ -310,6 +310,39 @@ confidence is never read, so it is not re-rated. The "after" value is what
 confidence `c`. Nothing is written.
 Design: [plan](../plans/2026-12-20-source-rating-preview.md).
 
+## Verification priority: which premise should I re-check first?
+
+The previews above start from evidence and look down. An agent about to act on
+one conclusion, with budget for one or two tool calls to re-check its
+evidence, needs the other direction. `AletheiaDB::verification_priority` (in
+[`retraction_preview.rs`](../../src/experimental/reasoning/retraction_preview.rs))
+ranks the conclusion's premises by how far checking each one could move it:
+
+```rust
+use aletheiadb::experimental::reasoning::retraction_preview::VerificationQuery;
+
+let plan = db.verification_priority(
+    &VerificationQuery::new(conclusion).with_threshold(0.7),
+)?;
+// plan.confidence: the conclusion's computed confidence now.
+for check in &plan.checks {
+    // check.fact (check.source, check.declared), check.depth hops up:
+    // the conclusion becomes check.if_confirmed if the check confirms it and
+    // check.if_refuted if it refutes it; check.swing() is the spread, and
+    // check.decisive says the answer decides the side of 0.7.
+}
+```
+
+The premises are the live leaves the evaluator reads for the conclusion,
+found by walking up the same head-following graph as trust reach. "Confirmed"
+is the premise rewritten with confidence `1.0`; "refuted" is the premise
+retracted. Both values are what `computed_confidence` reports after that real
+write. Under weakest-link, refuting any premise zeroes the conclusion, so the
+weakest premise ranks first; under noisy-OR, a premise with independent
+corroboration swings less than one that carries the conclusion alone.
+Nothing is written.
+Design: [plan](../plans/2026-12-21-verification-priority.md).
+
 ## Trust reach: whose confidence reads this fact?
 
 Derivation lineage is version-pinned; computed confidence is not. The evaluator
@@ -375,6 +408,46 @@ copies of one source the adjusted value is exact: the `0.84` diamond above
 adjusts to `0.6`. It corrects only the fact's own combination; an inflated
 noisy-OR premise is reported as its own finding. Read-only. Design:
 [plan](../plans/2026-12-15-corroboration-audit.md).
+
+## Breaking sets: how many premises must be wrong?
+
+Two conclusions can both compute `0.9` while one hangs from a single source and
+the other survives losing any two. `AletheiaDB::breaking_sets` (in
+[`corroboration.rs`](../../src/experimental/reasoning/corroboration.rs)) tells
+them apart. It is the minimal-cut-set question of fault tree analysis, asked of
+a derivation:
+
+```rust
+use aletheiadb::experimental::reasoning::corroboration::BreakingSetQuery;
+
+let found = db.breaking_sets(&BreakingSetQuery::new(conclusion, 0.7))?;
+match found.resilience() {
+    Some(0) => { /* already below 0.7 */ }
+    Some(n) => { /* n premises must be wrong; found.sets names which */ }
+    None => { /* more than found.searched_size premises must be wrong */ }
+}
+```
+
+The premises are the live leaves the evaluator reads for the conclusion. A
+**breaking set** is a set of them that, discredited together, puts the
+conclusion strictly below the threshold; the sets listed are minimal, so no
+member can be left out. "Discredited" means read at confidence `0.0`, and
+`set.confidence` is what `computed_confidence` reports once every member is
+rewritten at `0.0`. That is milder than a retraction, which zeroes every direct
+dependent even under noisy-OR (see
+[the retraction rules](#retraction--missing-confidence-rules)) and so makes any
+directly cited premise a breaking set of one.
+
+Under weakest-link every premise below the conclusion is a breaking set of
+one. Noisy-OR is where the count says something: three summaries of one `0.6`
+source compute `0.936` and still fall with that one source, while three
+independent `0.6` sources (also `0.936`) need two failures to drop below `0.7`.
+
+The number of candidate sets grows combinatorially, so the search is bounded by
+`max_size` (default 3) and `max_evaluations` (default 10,000). Sizes are
+searched in order, and `searched_size` is the largest one finished, so a `None`
+is a proven lower bound. Read-only. Design:
+[plan](../plans/2026-12-22-breaking-sets.md).
 
 ## Performance
 

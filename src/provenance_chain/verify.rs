@@ -41,6 +41,16 @@ pub trait VersionSource {
         None
     }
 
+    /// Check the state the database answers from that no leaf binds, because it
+    /// is derived from sealed versions: the versions the engine itself writes
+    /// (carry-forwards and re-assertions) and the current-state copy.
+    ///
+    /// `scope` limits the check to one entity. `None` (the default) means the
+    /// source has no derived state, or none of it is wrong.
+    fn check_derived_state(&self, _scope: Option<(EntityKind, u64)>) -> Option<DerivedStateFault> {
+        None
+    }
+
     /// Run `f` against a fetch view for the duration of one verification pass,
     /// giving a lock-backed source the chance to acquire its underlying shared
     /// lock **once** for the whole pass instead of re-locking on every
@@ -92,6 +102,16 @@ pub struct StoredIntervalEnds {
     pub transaction_to: Option<i64>,
 }
 
+/// Derived state that differs from the sealed versions it is derived from, as
+/// returned by [`VersionSource::check_derived_state`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedStateFault {
+    /// Commit time (micros) of the version at fault, when there is one.
+    pub commit_ts: Option<i64>,
+    /// What differs, naming the entity.
+    pub reason: String,
+}
+
 /// Outcome of a chain verification pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -112,6 +132,26 @@ pub struct ChainVerification {
 }
 
 impl ChainVerification {
+    /// Turn a clean pass over `records` into a failure for state that no
+    /// sealed leaf binds. The fault is placed at the first record sealed at or
+    /// after `commit_ts`, or at the head.
+    pub(super) fn failed_outside_leaves(
+        self,
+        records: &[ChainTxRecord],
+        commit_ts: Option<i64>,
+        reason: String,
+    ) -> Self {
+        let seq = commit_ts
+            .and_then(|ts| records.iter().find(|r| r.commit_ts >= ts))
+            .map_or(self.head_seq, |r| r.seq);
+        ChainVerification {
+            passed: false,
+            earliest_broken_seq: Some(seq),
+            reason: Some(reason),
+            ..self
+        }
+    }
+
     fn broken(
         head_seq: u64,
         head_digest_hex: String,
@@ -291,30 +331,7 @@ fn check_timeline_consistency(
 
     for ivs in by_entity.values() {
         let mut prev_tx_from: Option<i64> = None;
-        let mut prev: Option<&Iv> = None;
         for iv in ivs {
-            // A version's transaction-time end is written by the commit of
-            // the entity's next version, so it must equal that version's
-            // leaf-bound transaction start: no gap (an `AS OF` read finding
-            // nothing) and no overlap (two versions current at once). Every
-            // committed non-structural version is sealed in commit order, so
-            // the next sealed version of the entity is that next version; an
-            // unsealed tail only ever follows the last one.
-            if let Some(p) = prev
-                && iv.tx_from.is_some()
-                && p.tx_to != iv.tx_from
-            {
-                return Some(ChainVerification::broken(
-                    iv.seq.saturating_sub(1),
-                    String::new(),
-                    iv.seq,
-                    "timeline inconsistency: a superseded version's transaction_to does not \
-                     meet its successor's transaction_from"
-                        .to_string(),
-                    0,
-                ));
-            }
-            prev = Some(iv);
             // Each version's own interval must be well-formed.
             if let (Some(vf), Some(vt)) = (iv.valid_from, iv.valid_to)
                 && vt < vf

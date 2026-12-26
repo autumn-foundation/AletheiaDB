@@ -172,7 +172,6 @@ use std::sync::Arc;
 use crate::core::NodeId;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::temporal::{TimeRange, Timestamp, time};
-use crate::index::vector::DistanceMetric;
 
 use super::ast::{
     AlignClause, AlignMode as AstAlignMode, ComparisonOp, DepthSpec, EmbeddingRef, Expression,
@@ -397,8 +396,11 @@ pub(crate) fn lower_provenance_comparison(
 /// 2. **Source clause**: `MATCH` patterns or vector search → source [`QueryOp`]s
 /// 3. **WHERE clause**: Predicates → [`QueryOp::Filter`]
 /// 4. **RANK clause**: Similarity ranking → [`QueryOp::RankBySimilarity`]
-/// 5. **RETURN clause**: Projections → [`QueryOp::Project`], [`QueryOp::Distinct`]
-/// 6. **Modifiers**: `SKIP`, `LIMIT` → [`QueryOp::Skip`], [`QueryOp::Limit`]
+/// 5. **RETURN DISTINCT**: [`QueryOp::Distinct`]
+/// 6. **ORDER BY clause**: Sort keys → [`QueryOp::Sort`]
+/// 7. **Modifiers**: `SKIP`, `LIMIT` → [`QueryOp::Skip`], [`QueryOp::Limit`]
+/// 8. **RETURN clause**: Projections → [`QueryOp::Project`], last, so that
+///    `ORDER BY` can read a property that `RETURN` does not name
 ///
 /// # Example
 ///
@@ -489,6 +491,9 @@ pub enum ParameterValue {
     /// Supports all predicate value types: null, bool, int, float, string.
     Value(PredicateValue),
 }
+
+/// The inline property key that names the node id in an AQL node pattern.
+const INLINE_ID_KEY: &str = "id";
 
 /// Whether a relationship's depth spec denotes a single, fixed-length hop
 /// (exactly one edge), the only shape whose relationship variable can bind a
@@ -595,6 +600,28 @@ impl EdgeScope {
             variable_depth,
             match_source: true,
         }
+    }
+
+    /// The index in `ops` of each traversal of the last pattern. The filters
+    /// on the node at position `p` run just before traversal `p`, and those on
+    /// the last node at the end of `ops`.
+    fn hop_indexes(&self, ops: &[QueryOp]) -> Vec<usize> {
+        let mut indexes: Vec<usize> = ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| {
+                matches!(
+                    op,
+                    QueryOp::TraverseOut { .. }
+                        | QueryOp::TraverseIn { .. }
+                        | QueryOp::TraverseBoth { .. }
+                        | QueryOp::TraverseAnyOf { .. }
+                )
+            })
+            .map(|(index, _)| index)
+            .collect();
+        // An earlier pattern's traversals come first.
+        indexes.split_off(indexes.len().saturating_sub(self.hops))
     }
 
     /// The hop index at which the `WHERE` condition `expr` can be evaluated:
@@ -916,27 +943,39 @@ impl AstConverter {
 
         // 3b. RANK BY, RETURN and ORDER BY that read a variable other than the
         //     pattern's last node (Issue #4001). Otherwise steps 4 to 6 apply.
+        let mut projection = None;
         if !self.convert_named_variables(ast, &mut ops, &edge_scope)? {
             // 4. Convert RANK BY SIMILARITY clause
             if let Some(ref rank) = ast.rank {
                 self.convert_rank_clause(rank, &mut ops)?;
             }
 
-            // 5. Convert RETURN clause to projection
+            // 5. Convert RETURN clause. Its projection waits for step 8.
             if let Some(ref return_clause) = ast.return_clause {
-                self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
+                projection =
+                    self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
             }
 
             // 6. Convert ORDER BY clause
             if let Some(ref order_clause) = ast.order {
-                self.convert_order_clause(order_clause, &mut ops, &edge_scope)?;
+                self.convert_order_clause(
+                    order_clause,
+                    ast.return_clause.as_ref(),
+                    &mut ops,
+                    &edge_scope,
+                )?;
             }
         }
 
         // 7. Convert SKIP and LIMIT
         self.convert_pagination(ast.skip, ast.limit, &mut ops);
 
-        // 8. Provenance accessor projection (Issue #3354). Emitted LAST so it
+        // 8. Project the returned properties. `Project` drops every other
+        //    property, so it comes after the sorts that may read them, and
+        //    builds only the rows that SKIP and LIMIT keep (Issue #4084).
+        ops.extend(projection);
+
+        // 9. Provenance accessor projection (Issue #3354). Emitted LAST so it
         //    never perturbs entity-based ordering or pagination; it attaches the
         //    projected provenance columns (and preserves a bare entity via the
         //    bindings channel) as the final 1:1 step.
@@ -1323,8 +1362,9 @@ impl AstConverter {
 
         // Validate the range/granularity now (empty range, too many windows)
         // so a malformed spec fails at convert time with a structured error.
-        temporal_window::generate_windows(range_start_micros, range_end_micros, granularity)
-            .map_err(Self::window_error_to_query_error)?;
+        let windows =
+            temporal_window::generate_windows(range_start_micros, range_end_micros, granularity)
+                .map_err(Self::window_error_to_query_error)?;
 
         let as_of_system_time = match &window.as_of_system_time {
             Some(ts) => Timestamp::from(self.window_timestamp_micros(ts)?),
@@ -1336,6 +1376,27 @@ impl AstConverter {
             .iter()
             .map(|item| self.convert_window_agg_item(item, &match_var))
             .collect::<Result<Vec<_>>>()?;
+
+        // The executor allocates one accumulator per (window x aggregate)
+        // before it reads any stored data, so the number of aggregates is as
+        // much a resource dimension as the number of windows. `MAX_WINDOWS`
+        // caps the windows alone; cap their product so a short query naming
+        // many aggregates over a wide range cannot ask for unbounded memory
+        // regardless of what is stored (the accumulator grid stays within the
+        // same envelope as a single aggregate over the full window cap).
+        let cells = windows.len().saturating_mul(aggregates.len());
+        if cells > temporal_window::MAX_WINDOWS {
+            return Err(Error::Query(QueryError::InvalidParameter {
+                parameter: "temporal window".to_string(),
+                reason: format!(
+                    "the window granularity, range and {} aggregate(s) would allocate {cells} \
+                     window accumulators, exceeding the limit of {}; narrow the range, coarsen \
+                     the granularity, or return fewer aggregates",
+                    aggregates.len(),
+                    temporal_window::MAX_WINDOWS
+                ),
+            }));
+        }
 
         Ok(TemporalWindowSpec {
             granularity,
@@ -1491,8 +1552,8 @@ impl AstConverter {
     /// `Filter`, inserted after the hop that binds the node: after the scan
     /// for the first node, before any edge is followed.
     ///
-    /// `ops` must end with the last pattern's traversals, one op for each
-    /// relationship, as `convert_source` leaves it.
+    /// `ops` must end with the ops of the last pattern, as `convert_source`
+    /// leaves it.
     fn convert_where_clause(
         &self,
         where_clause: &super::ast::WhereClause,
@@ -1519,9 +1580,10 @@ impl AstConverter {
         }
 
         // Last position first, so an insert does not move a later target.
-        let end = ops.len();
+        let hop_indexes = scope.hop_indexes(ops);
         for (position, predicate) in by_position.into_iter().rev() {
-            ops.insert(end - (scope.hops - position), QueryOp::Filter(predicate));
+            let index = hop_indexes.get(position).copied().unwrap_or(ops.len());
+            ops.insert(index, QueryOp::Filter(predicate));
         }
         Ok(())
     }
@@ -1532,38 +1594,41 @@ impl AstConverter {
         ops: &mut Vec<QueryOp>,
     ) -> Result<()> {
         let embedding = self.resolve_embedding(&rank.embedding)?;
+        let metric = rank.metric.map(super::metric::rank_metric).transpose()?;
         ops.push(QueryOp::RankBySimilarity {
             embedding,
             top_k: rank.top_k,
             property_key: None,
-            metric: crate::core::vector::DistanceMetric::Cosine,
+            metric,
             threshold: None,
             score_alias: None,
         });
         Ok(())
     }
 
+    /// Lower `COUNT` and `DISTINCT` into `ops`, and return the property
+    /// projection for the caller to emit after `ORDER BY`, `SKIP` and `LIMIT`.
+    ///
+    /// `Distinct` compares the returned entities, not the projected values, so
+    /// each row it keeps still has one value for every sort key.
     fn convert_return_clause_ops(
         &self,
         return_clause: &ReturnClause,
         ops: &mut Vec<QueryOp>,
         scope: &EdgeScope,
-    ) -> Result<()> {
+    ) -> Result<Option<QueryOp>> {
         if let Some(count) = Self::convert_count(return_clause, scope)? {
             ops.push(count);
             if return_clause.distinct {
                 ops.push(QueryOp::Distinct);
             }
-            return Ok(());
-        }
-        let projection = self.convert_return(return_clause)?;
-        if !projection.is_empty() {
-            ops.push(QueryOp::Project(projection));
+            return Ok(None);
         }
         if return_clause.distinct {
             ops.push(QueryOp::Distinct);
         }
-        Ok(())
+        let projection = self.convert_return(return_clause)?;
+        Ok((!projection.is_empty()).then_some(QueryOp::Project(projection)))
     }
 
     /// Lower `RETURN COUNT(...)` to one `count` row, as
@@ -1761,7 +1826,7 @@ impl AstConverter {
                 ops.push(QueryOp::VectorSearch {
                     embedding: emb,
                     k: *limit,
-                    metric: metric.unwrap_or(DistanceMetric::Cosine),
+                    metric: *metric,
                     property_key: None,
                 });
             }
@@ -1787,18 +1852,24 @@ impl AstConverter {
     }
 
     /// Convert a single pattern to query operations.
+    ///
+    /// The first node becomes the source, and each relationship one traversal.
+    /// The label and inline properties of a node become filters right after
+    /// the op that binds the node.
     fn convert_pattern(&self, pattern: &Pattern, ops: &mut Vec<QueryOp>) -> Result<()> {
         let mut is_first = true;
 
         for element in &pattern.elements {
             match element {
+                PatternElement::Node(node) if is_first => {
+                    self.convert_first_node(node, ops)?;
+                    is_first = false;
+                }
                 PatternElement::Node(node) => {
-                    if is_first {
-                        // First node - this is the starting point
-                        self.convert_node_pattern(node, ops)?;
-                        is_first = false;
+                    if let Some(label) = &node.label {
+                        ops.push(QueryOp::FilterLabel(label.clone()));
                     }
-                    // Subsequent nodes are targets of traversals, handled in relationship conversion
+                    self.convert_inline_properties(node, ops)?;
                 }
                 PatternElement::Relationship(rel) => {
                     self.convert_relationship_pattern(rel, ops)?;
@@ -1808,67 +1879,76 @@ impl AstConverter {
         Ok(())
     }
 
-    /// Convert a node pattern to query operations.
-    fn convert_node_pattern(&self, node: &NodePattern, ops: &mut Vec<QueryOp>) -> Result<()> {
-        let mut optimized_start = false;
+    /// Convert the first node of a pattern to the source of the pipeline: a
+    /// lookup when an inline `id` names the node, else a scan.
+    fn convert_first_node(&self, node: &NodePattern, ops: &mut Vec<QueryOp>) -> Result<()> {
+        let inline_id = node
+            .properties
+            .iter()
+            .flatten()
+            .find(|(key, _)| *key == INLINE_ID_KEY);
 
-        // Check for inline property filters that might specify a node ID
-        if let Some(ref props) = node.properties {
-            for (key, value) in props {
-                if key == "id" {
-                    let node_id_res = match value {
-                        PropertyValue::Int(id) => Some(NodeId::new(*id as u64)),
-                        PropertyValue::Parameter(name) => {
-                            // If parameter resolves to a NodeId (or Int), use StartNode optimization
-                            self.parameters
-                                .get(name)
-                                .and_then(|param_val| match param_val {
-                                    ParameterValue::NodeId(id) => Some(Ok(*id)),
-                                    ParameterValue::Value(PredicateValue::Int(id)) => {
-                                        Some(NodeId::new(*id as u64))
-                                    }
-                                    _ => None, // Other types don't support StartNode optimization
-                                })
-                        }
-                        _ => None,
-                    };
-
-                    if let Some(res) = node_id_res {
-                        ops.push(QueryOp::StartNode(res?));
-                        optimized_start = true;
-                    }
-                }
-                if optimized_start {
-                    break;
-                }
+        if let Some((_, value)) = inline_id {
+            ops.push(QueryOp::StartNode(self.inline_node_id(value)?));
+            // The lookup ignores the label (e.g. MATCH (n:Secret {id: 1})).
+            if let Some(label) = &node.label {
+                ops.push(QueryOp::FilterLabel(label.clone()));
             }
-        }
-
-        // Otherwise, scan by label or all nodes
-        if !optimized_start {
+        } else {
             ops.push(QueryOp::ScanNodes {
                 label: node.label.clone(),
             });
-        } else if let Some(ref label) = node.label {
-            // Security: If we optimized to StartNode, we MUST still apply the label check
-            // if one was specified (e.g. MATCH (n:Secret {id: 1})).
-            ops.push(QueryOp::FilterLabel(label.clone()));
         }
 
-        // Add filters for inline properties
-        if let Some(ref props) = node.properties {
-            for (key, value) in props {
-                if key != "id" {
-                    let pred_value = self.convert_property_value(value)?;
-                    ops.push(QueryOp::Filter(Predicate::Eq {
-                        key: key.clone(),
-                        value: pred_value,
-                    }));
-                }
+        for (key, value) in node.properties.iter().flatten() {
+            if key != INLINE_ID_KEY {
+                ops.push(self.inline_property_filter(key, value)?);
             }
         }
-
         Ok(())
+    }
+
+    /// Emit the filters for the inline properties of a node that a traversal
+    /// reached. As on the first node, `id` is the node id.
+    fn convert_inline_properties(&self, node: &NodePattern, ops: &mut Vec<QueryOp>) -> Result<()> {
+        for (key, value) in node.properties.iter().flatten() {
+            ops.push(if key == INLINE_ID_KEY {
+                QueryOp::Filter(Predicate::HasNodeId(self.inline_node_id(value)?))
+            } else {
+                self.inline_property_filter(key, value)?
+            });
+        }
+        Ok(())
+    }
+
+    /// The filter for one inline property, `{key: value}`.
+    fn inline_property_filter(&self, key: &str, value: &PropertyValue) -> Result<QueryOp> {
+        Ok(QueryOp::Filter(Predicate::Eq {
+            key: key.to_string(),
+            value: self.convert_property_value(value)?,
+        }))
+    }
+
+    /// The node id that an inline `{id: value}` names: an integer, or a
+    /// parameter bound to a node id or an integer. Anything else is refused,
+    /// because ignoring it would match every node.
+    fn inline_node_id(&self, value: &PropertyValue) -> Result<NodeId> {
+        let value = match value {
+            PropertyValue::Parameter(name) => {
+                if let Some(ParameterValue::NodeId(id)) = self.parameters.get(name) {
+                    return Ok(*id);
+                }
+                self.resolve_value_param(name)?
+            }
+            literal => self.convert_property_value(literal)?,
+        };
+        match value {
+            PredicateValue::Int(id) => Ok(NodeId::new(id as u64)?),
+            other => Err(Error::Query(QueryError::InvalidParameter {
+                parameter: INLINE_ID_KEY.to_string(),
+                reason: format!("an inline 'id' is a node id, an integer, but got {other:?}"),
+            })),
+        }
     }
 
     /// Convert a relationship pattern to traversal operations.
@@ -2319,23 +2399,27 @@ impl AstConverter {
         Ok(projections)
     }
 
-    /// Convert ORDER BY clause to Sort operations.
+    /// Convert ORDER BY clause to Sort operations. The alias of a returned
+    /// property reads that property.
     fn convert_order_clause(
         &self,
         order_clause: &OrderClause,
+        return_clause: Option<&ReturnClause>,
         ops: &mut Vec<QueryOp>,
         scope: &EdgeScope,
     ) -> Result<()> {
         for item in &order_clause.items {
+            let expression = order_by::resolve_aliases(&item.expression, return_clause)?;
             ops.push(QueryOp::Sort {
-                key: Self::convert_sort_key(&item.expression, scope)?,
+                key: Self::convert_sort_key(&expression, scope)?,
                 descending: item.descending,
             });
         }
         Ok(())
     }
 
-    /// Convert one ORDER BY expression to a sort key.
+    /// Convert one ORDER BY expression to a sort key. The caller has already
+    /// replaced the `RETURN` aliases in it ([`order_by::resolve_aliases`]).
     fn convert_sort_key(expression: &Expression, scope: &EdgeScope) -> Result<SortKey> {
         Ok(match expression {
             // A property key on the single-hop relationship variable orders
@@ -2346,14 +2430,7 @@ impl AstConverter {
                 SortKey::EdgeProperty(prop.property.clone())
             }
             Expression::Property(prop) => SortKey::Property(prop.property.clone()),
-            Expression::Identifier(name) => {
-                // Special identifiers for built-in sort keys
-                match name.as_str() {
-                    "score" => SortKey::Score,
-                    "timestamp" => SortKey::Timestamp,
-                    _ => SortKey::Property(name.clone()),
-                }
-            }
+            Expression::Identifier(name) => scope.bare_sort_key(name)?,
             // ORDER BY a provenance accessor (Issue #3354): the value is
             // resolved per row from the row entity's write-time provenance.
             Expression::FunctionCall { name, args } if provenance_field_name(name).is_some() => {
@@ -2364,7 +2441,10 @@ impl AstConverter {
                     }));
                 };
                 match args.as_slice() {
-                    [Expression::Identifier(_)] => SortKey::Provenance(field),
+                    [Expression::Identifier(var)] => {
+                        scope.check_known_var(var)?;
+                        SortKey::Provenance(field)
+                    }
                     _ => {
                         return Err(Error::Query(QueryError::SyntaxError {
                             message: format!(
@@ -2558,6 +2638,7 @@ pub fn parse_query_with_params(
     converter.convert(&ast)
 }
 
+mod order_by;
 mod variables;
 
 #[cfg(test)]

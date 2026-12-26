@@ -56,6 +56,7 @@ pub mod exec;
 pub mod lexer;
 pub mod multi_pattern;
 pub mod mutation;
+mod order_by;
 pub mod parser;
 
 pub use ast::*;
@@ -70,6 +71,9 @@ pub use parser::CypherParser;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod type_alternation_tests;
 
 #[cfg(test)]
 mod where_pushdown_tests;

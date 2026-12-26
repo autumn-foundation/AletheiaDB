@@ -431,8 +431,9 @@ impl WalDrainer {
 /// batch prefix is not discarded.
 ///
 /// A batch larger than the ring, with a drainer that cannot drain during the
-/// append, never gets here: it fails at once with
-/// [`StorageError::CapacityExceeded`].
+/// append, goes into a separate slot that holds one such batch (Issue #4106).
+/// For that batch, this error means that another batch stayed in the slot for
+/// the bound. `entries_placed` is then 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WalBackpressureTimeout {

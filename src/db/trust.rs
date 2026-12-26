@@ -862,7 +862,24 @@ impl AletheiaDB {
         reference: LineageRef,
         retracted: &dyn Fn(EntityId) -> bool,
     ) -> Result<(f64, f64, bool)> {
-        self.computed_confidence_under(reference, time::now(), Hypothesis::retracting(retracted))
+        self.computed_confidence_if_retracted_at(reference, time::now(), retracted)
+    }
+
+    /// [`computed_confidence_if_retracted`](Self::computed_confidence_if_retracted)
+    /// at transaction time and valid time `tt`, so a caller can pin one
+    /// evaluation coordinate across several previews.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
+    /// to an existing version of its entity.
+    pub(crate) fn computed_confidence_if_retracted_at(
+        &self,
+        reference: LineageRef,
+        tt: Timestamp,
+        retracted: &dyn Fn(EntityId) -> bool,
+    ) -> Result<(f64, f64, bool)> {
+        self.computed_confidence_under(reference, tt, Hypothesis::retracting(retracted))
     }
 
     /// The computed confidence of `reference` at transaction time and valid
@@ -949,8 +966,27 @@ impl AletheiaDB {
             .flat_map(|record| record.sources)
             .map(|reference| reference.entity)
             .collect();
+        self.live_leaf_heads(cited, tt)
+            .into_iter()
+            .filter(|(_, _, leaf_source)| leaf_source.as_deref() == Some(source))
+            .map(|(head, declared, _)| (head, declared))
+            .collect()
+    }
+
+    /// Each of `entities` whose visible head at transaction time and valid
+    /// time `tt` is a live leaf (no visible lineage), with that head, its
+    /// declared confidence and its provenance source, in input order.
+    ///
+    /// A leaf's declared confidence is what the trust evaluator reads for it;
+    /// a terminal head (retracted, deleted, not yet recorded) and a derived
+    /// head are skipped. One `historical` read guard covers the batch.
+    pub(crate) fn live_leaf_heads(
+        &self,
+        entities: impl IntoIterator<Item = EntityId>,
+        tt: Timestamp,
+    ) -> Vec<(LineageRef, Option<f64>, Option<String>)> {
         let historical = self.historical.read();
-        cited
+        entities
             .into_iter()
             .filter_map(|entity| {
                 // `resolve_ref` follows the entity to its head; the pinned
@@ -962,23 +998,22 @@ impl AletheiaDB {
                 {
                     return None;
                 }
-                let from_source = |provenance: Option<&Provenance>| {
-                    provenance.and_then(Provenance::source) == Some(source)
+                let source = |provenance: Option<&Provenance>| {
+                    provenance.and_then(Provenance::source).map(str::to_string)
                 };
-                let matches = match entity {
+                let source = match entity {
                     EntityId::Node(_) => historical
                         .get_node_version(resolved.version)
-                        .is_some_and(|v| from_source(v.provenance.as_deref())),
+                        .and_then(|v| source(v.provenance.as_deref())),
                     EntityId::Edge(_) => historical
                         .get_edge_version(resolved.version)
-                        .is_some_and(|v| from_source(v.provenance.as_deref())),
+                        .and_then(|v| source(v.provenance.as_deref())),
                 };
-                matches.then(|| {
-                    (
-                        LineageRef::new(entity, resolved.version),
-                        resolved.confidence,
-                    )
-                })
+                Some((
+                    LineageRef::new(entity, resolved.version),
+                    resolved.confidence,
+                    source,
+                ))
             })
             .collect()
     }

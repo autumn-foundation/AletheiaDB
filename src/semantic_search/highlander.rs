@@ -46,6 +46,10 @@ impl<'a> HighlanderDetector<'a> {
 
     /// Find potential duplicates for a given node.
     ///
+    /// Compares embeddings of the default (alphabetically first) vector index.
+    /// Use [`find_duplicates_in`](Self::find_duplicates_in) when the database
+    /// has more than one.
+    ///
     /// # Arguments
     /// * `target` - The node to check.
     /// * `threshold` - Minimum similarity score (0.0 to 1.0).
@@ -58,13 +62,27 @@ impl<'a> HighlanderDetector<'a> {
     ) -> Result<Vec<(NodeId, f32)>> {
         self.db
             .similarity_search(crate::SimilarityQuery::from_node(target).k(limit))
-            .map(|candidates| {
-                candidates
-                    .into_iter()
-                    .filter(|&(_, score)| score >= threshold)
-                    .collect()
-            })
+            .map(|candidates| at_or_above(candidates, threshold))
     }
+
+    /// Find potential duplicates for a given node by the embeddings under
+    /// `property`, which must have a vector index.
+    pub fn find_duplicates_in(
+        &self,
+        property: &str,
+        target: NodeId,
+        threshold: f32,
+        limit: usize,
+    ) -> Result<Vec<(NodeId, f32)>> {
+        self.db
+            .find_similar_in(property, target, limit)
+            .map(|candidates| at_or_above(candidates, threshold))
+    }
+}
+
+fn at_or_above(mut candidates: Vec<(NodeId, f32)>, threshold: f32) -> Vec<(NodeId, f32)> {
+    candidates.retain(|&(_, score)| score >= threshold);
+    candidates
 }
 
 /// Merger for combining two nodes into one.

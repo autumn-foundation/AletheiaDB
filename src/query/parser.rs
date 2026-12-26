@@ -741,12 +741,7 @@ impl Parser {
 
         let embedding = self.parse_embedding_ref()?;
 
-        let metric = if self.check(&Token::Using) {
-            self.advance();
-            Some(self.parse_distance_metric()?)
-        } else {
-            None
-        };
+        let metric = self.parse_using_metric()?;
 
         let limit = if self.check(&Token::Limit) {
             self.advance();
@@ -840,6 +835,15 @@ impl Parser {
         }
 
         Ok(values)
+    }
+
+    /// Parse an optional `USING <metric>`.
+    fn parse_using_metric(&mut self) -> Result<Option<DistanceMetric>, ParseError> {
+        if !self.check(&Token::Using) {
+            return Ok(None);
+        }
+        self.advance();
+        self.parse_distance_metric().map(Some)
     }
 
     fn parse_distance_metric(&mut self) -> Result<DistanceMetric, ParseError> {
@@ -1214,7 +1218,7 @@ impl Parser {
     ///
     /// Grammar:
     /// ```text
-    /// rank_clause ::= "RANK BY SIMILARITY TO" embedding ("TOP" integer)?
+    /// rank_clause ::= "RANK BY SIMILARITY TO" embedding ("USING" metric)? ("TOP" integer)?
     /// ```
     fn parse_rank_clause(&mut self) -> Result<Option<RankClause>, ParseError> {
         if !self.check(&Token::Rank) {
@@ -1227,6 +1231,7 @@ impl Parser {
         self.expect(&Token::To)?;
 
         let embedding = self.parse_embedding_ref()?;
+        let metric = self.parse_using_metric()?;
 
         let top_k = if self.check(&Token::Top) {
             self.advance();
@@ -1235,7 +1240,11 @@ impl Parser {
             None
         };
 
-        Ok(Some(RankClause { embedding, top_k }))
+        Ok(Some(RankClause {
+            embedding,
+            metric,
+            top_k,
+        }))
     }
 
     // =========================================================
