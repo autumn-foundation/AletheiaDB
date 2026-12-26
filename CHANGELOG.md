@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **AQL `WINDOW` queries walk each history once, not once per window.** For
+  every window, the query searched all versions of every matched entity and
+  looked each property up by name again, under the history read lock. It now
+  goes through the versions once and reads a property once per version. On the
+  window workload (monthly, weekly and daily windows over 2,000 accounts), the
+  queries run 38% fewer instructions. Results are unchanged.
 - **The MCP `query` tool answers with less than half the work.** Each row of a
   Cypher or AQL result was copied through up to three JSON trees and printed
   twice, once only to measure it. The rows now print once, straight from the
