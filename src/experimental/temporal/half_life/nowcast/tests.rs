@@ -236,6 +236,15 @@ fn facts_older_than_the_first_record_are_not_late() {
     assert_eq!(run(&db, &window(label(), -10, 0)).recorded, 10);
 }
 
+#[test]
+fn a_lag_with_no_known_share_is_not_the_shortest() {
+    // Both facts old enough to tell took two days, so the one recorded at once
+    // stands for nothing.
+    let curve = lag_curve(&[(0, 0), (2, 3), (2, 3)]);
+    assert_eq!(curve.steps, [(0, 0.0), (2, 1.0)]);
+    assert_eq!(curve.shortest(), Some(2));
+}
+
 // ---- what a fact is ----------------------------------------------------
 
 #[test]

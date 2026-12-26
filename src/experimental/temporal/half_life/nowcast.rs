@@ -259,15 +259,15 @@ fn lag_curve(facts: &[(i64, i64)]) -> LagCurve {
     let mut steps = Vec::new();
     let mut share = 1.0;
     let mut within = lags.len();
-    while let Some(&lag) = within.checked_sub(1).and_then(|last| lags.get(last)) {
-        let sooner = lags.partition_point(|&l| l < lag);
+    for tied in lags.chunk_by(|a, b| a == b).rev() {
+        let lag = tied[0];
         // A fact younger than `lag` was recorded sooner than `lag`, so this
         // takes away only facts counted in `within`.
         let at_risk = within - ages.partition_point(|&a| a < lag);
         steps.push((lag, share));
         // Counts, far below the 2^53 an f64 holds exactly.
-        share *= 1.0 - (within - sooner) as f64 / at_risk as f64;
-        within = sooner;
+        share *= 1.0 - tied.len() as f64 / at_risk as f64;
+        within -= tied.len();
     }
     steps.reverse();
     LagCurve { steps }
