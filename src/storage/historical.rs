@@ -39,10 +39,13 @@ use tracing;
 
 mod chain;
 mod hooks;
+mod node_candidates;
 mod reconstruct;
 mod slices;
 mod snapshot_policy;
 mod vector_timeline;
+
+pub(crate) use node_candidates::NodeCandidates;
 
 use chain::{ChainSlot, ChainTables};
 use hooks::{AnchorHookContext, HookMetrics};

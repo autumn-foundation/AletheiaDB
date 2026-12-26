@@ -579,6 +579,23 @@ impl TemporalContext {
         (valid_time, transaction_time)
     }
 
+    /// The point in time a cursor scan of a query with this context is pinned
+    /// to: the `AS OF` point of the query, with `now` for each dimension it
+    /// does not name. `None` for a range (`BETWEEN`), which is no point.
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn snapshot_point(
+        &self,
+        now: (Timestamp, Timestamp),
+    ) -> Option<(Timestamp, Timestamp)> {
+        if self.valid_time_between.is_some() || self.transaction_time_between.is_some() {
+            return None;
+        }
+        Some((
+            self.valid_time_as_of.unwrap_or(now.0),
+            self.transaction_time_as_of.unwrap_or(now.1),
+        ))
+    }
+
     /// Set the missing dimension of a one-dimension `AS OF` to the current
     /// time. A context with no `AS OF` point is returned unchanged.
     ///

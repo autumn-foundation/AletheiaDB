@@ -173,12 +173,15 @@ use super::limits::{
     EffectiveQueryLimits, LimitCounters, LimitCountsSnapshot, LimitDimension, QueryLimitsConfig,
 };
 use super::page::{ChangeRow, PageBody, ScopedTraversalResult, VersionRow};
+use super::resume::{CursorRows, PagePositions, PageRows, PageSource};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
+use query_cursor::QueryScan;
 use worker_pool::{Job, WorkerPool};
 
+mod query_cursor;
 mod worker_pool;
 
 /// The entity a point-in-time read asked for (see `at_time_error`).
@@ -464,8 +467,13 @@ struct CursorPage<'a> {
     tool: &'a str,
     /// The pinned `(valid, transaction)` coordinate every page answers at.
     snapshot: (Timestamp, Timestamp),
-    /// Keyset position: the last id a previous page emitted.
+    /// Keyset position: the last id the previous pages are done with. That is
+    /// the last id they emitted, or the last candidate they read when a page
+    /// stopped at the candidate cap.
     after: Option<u64>,
+    /// `total_matching` and `sampled` of the first page, which counted the
+    /// whole scan. The snapshot is fixed, so they hold for every page.
+    total: Option<(usize, bool)>,
     limit: usize,
     include_vectors: bool,
     /// The cursor id of the page being resumed (empty on the first page), so
@@ -480,9 +488,25 @@ impl<'a> CursorPage<'a> {
             tool,
             snapshot,
             after: None,
+            total: None,
             limit: AletheiaMcpServer::arg_limit(args),
             include_vectors: AletheiaMcpServer::arg_include_vectors(args),
             parent_cid: String::new(),
+        }
+    }
+
+    /// The lowest id this page can return.
+    fn first_id(&self) -> u64 {
+        self.after.map_or(0, |after| after.saturating_add(1))
+    }
+
+    /// How many matches this page looks for. The first page counts them all.
+    /// A later page looks for one more than it returns, to know whether it is
+    /// the last one.
+    fn wanted(&self) -> usize {
+        match self.total {
+            None => usize::MAX,
+            Some(_) => self.limit.saturating_add(1),
         }
     }
 }
@@ -1426,7 +1450,7 @@ impl AletheiaMcpServer {
     pub fn query(&self, req: QueryRequest) -> String {
         let result = self
             .parse_opt_scope(&req.namespace)
-            .and_then(|scope| self.run_query(req, scope, false));
+            .and_then(|scope| self.run_query(req, scope, None));
         Self::extract_text(result.into_call_result())
     }
 
@@ -2636,42 +2660,40 @@ impl AletheiaMcpServer {
             .clamp(1, MAX_RESULT_LIMIT)
     }
 
-    /// Emit one snapshot-anchored keyset page over a set of node candidates
-    /// (shared by `list_nodes` and `find_nodes_at_time` in cursor mode).
+    /// Emit one snapshot-anchored keyset page of a node scan (shared by
+    /// `list_nodes` and `find_nodes_at_time` in cursor mode).
     ///
-    /// `candidates` MUST be sorted ascending by node id (both underlying `db`
-    /// finders guarantee this) and reconstructed at `page.snapshot`. The page
-    /// returns the first `page.limit` candidates whose id is strictly greater
-    /// than `page.after` -- a keyset filter that avoids re-emitting prior result pages (no
-    /// dup/gap). Candidate enumeration is still O(total) per page in v1 (the
-    /// full candidate scan re-runs each page); a true depth-independent keyset
-    /// seek is a follow-up. When more candidates remain, a continuation `cursor` is
-    /// issued carrying the same pinned `snapshot`, so the union of all pages
-    /// equals exactly the unbounded result at that one bi-temporal moment.
+    /// `found` holds the matches from `page.first_id()` on, sorted by id and
+    /// read at `page.snapshot`. The first page reads every candidate up to the
+    /// cap, to report `total_matching`. A later page starts at its first id and
+    /// stops when it is full, so its cost does not depend on its depth. When
+    /// matches or candidates remain, the response carries a `cursor` with the
+    /// same `snapshot`. The union of all pages is the full result at that one
+    /// bi-temporal moment.
+    ///
+    /// A page that reaches the candidate cap before it is full ends there and
+    /// still carries a cursor, so it can have fewer than `limit` rows.
     fn emit_node_cursor_page(
         &self,
-        page: CursorPage<'_>,
+        mut page: CursorPage<'_>,
         filters: serde_json::Value,
-        candidates: crate::db::ops::NodesAtTime,
+        found: crate::db::ops::NodesPage,
         now: Timestamp,
     ) -> ToolResult<CallToolResult> {
-        let sampled = candidates.sampled;
-        let nodes = candidates.nodes;
-        let total_matching = nodes.len();
+        let mut nodes = found.nodes;
+        let (total_matching, sampled) = page
+            .total
+            .unwrap_or((nodes.len(), found.resume_from.is_some()));
+        page.total = Some((total_matching, sampled));
+        let done_with = if nodes.len() > page.limit {
+            nodes.truncate(page.limit);
+            nodes.last().map(|n| n.id.as_u64())
+        } else {
+            found.resume_from.map(|id| id.saturating_sub(1))
+        };
+        let has_more = done_with.is_some();
 
-        // Keyset seek: everything strictly past the last id returned so far
-        // (`after == None` on the first page returns from the beginning).
-        let past = |id: u64| page.after.is_none_or(|a| id > a);
-        let remaining = nodes.iter().filter(|n| past(n.id.as_u64())).count();
-        let rows: Vec<&crate::core::Node> = nodes
-            .iter()
-            .filter(|n| past(n.id.as_u64()))
-            .take(page.limit)
-            .collect();
-        let has_more = remaining > rows.len();
-        let last_id = rows.last().map(|n| n.id.as_u64());
-
-        let responses: Vec<NodeResponse> = rows
+        let responses: Vec<NodeResponse> = nodes
             .iter()
             .map(|n| self.node_to_response(n, page.include_vectors, now))
             .collect();
@@ -2686,20 +2708,22 @@ impl AletheiaMcpServer {
         Self::insert_cursor_snapshot(&mut obj, page.snapshot);
         obj.insert("paging".to_string(), json!("cursor"));
 
-        // `last_id` is Some whenever the page is non-empty; a full page with
-        // more remaining always has a last id.
-        if has_more && let Some(last_id) = last_id {
-            // Continuation key = last id ACTUALLY EMITTED on this page. When
-            // #3353 token budgets land and can trim a page short of `limit`,
-            // `after` MUST still be derived from the last row that survived the
-            // trim (not the limit-th candidate), or the next page would skip
-            // the trimmed-off rows.
-            self.attach_cursor(&mut obj, &page, filters, |payload| {
-                payload.after = Some(last_id);
+        if let Some(done_with) = done_with {
+            // A token budget that cuts the page replaces the cursor (see
+            // `resume.rs`).
+            page.parent_cid = self.attach_cursor(&mut obj, &page, &filters, |payload| {
+                payload.after = Some(done_with);
             })?;
         }
 
-        self.success_page(serde_json::Value::Object(obj), "nodes", &responses)
+        let ids = nodes.iter().map(|n| n.id.as_u64()).collect();
+        let positions = Self::cursor_positions(&page, filters, CursorRows::Ids(ids));
+        self.positioned_page(obj, "nodes", &responses, &positions)
+    }
+
+    /// The coordinate a cursor scan of the current state is pinned to.
+    fn cursor_snapshot(&self) -> ToolResult<(Timestamp, Timestamp)> {
+        self.db.stable_now().map_err(|e| self.db_error(e))
     }
 
     /// Insert the `snapshot_valid_time` / `snapshot_transaction_time` pair a
@@ -2720,23 +2744,18 @@ impl AletheiaMcpServer {
 
     /// Issue the continuation cursor for `page` and insert it, with its TTL,
     /// into the response. `position` sets where the next page resumes
-    /// (`after` for a keyset scan, `off` for traverse).
+    /// (`after` for a keyset scan, `off` for traverse). Returns the cursor id
+    /// of the scan.
     fn attach_cursor(
         &self,
         obj: &mut serde_json::Map<String, serde_json::Value>,
         page: &CursorPage<'_>,
-        filters: serde_json::Value,
+        filters: &serde_json::Value,
         position: impl FnOnce(&mut CursorPayload),
-    ) -> ToolResult<()> {
-        let mut payload = CursorPayload::seed(
-            page.tool,
-            (page.snapshot.0.wallclock(), page.snapshot.1.wallclock()),
-            page.limit,
-            filters,
-        );
+    ) -> ToolResult<String> {
+        let mut payload = Self::cursor_payload(page, filters.clone());
         position(&mut payload);
-        payload.cid = page.parent_cid.clone();
-        let token = self
+        let (token, cid) = self
             .cursors
             .issue(payload)
             .map_err(|e| self.error_result(e))?;
@@ -2745,7 +2764,63 @@ impl AletheiaMcpServer {
             "cursor_ttl_seconds".to_string(),
             json!(self.cursors.ttl().as_secs()),
         );
-        Ok(())
+        Ok(cid)
+    }
+
+    /// The payload of a cursor on `page`'s scan. The caller sets its position.
+    fn cursor_payload(page: &CursorPage<'_>, filters: serde_json::Value) -> CursorPayload {
+        let mut payload = CursorPayload::seed(page.tool, page.snapshot, page.limit, filters);
+        payload.cid = page.parent_cid.clone();
+        payload.total = page.total;
+        payload
+    }
+
+    /// The positions of a cursor page's rows, for a token budget that cuts it
+    /// (Issue #4164).
+    fn cursor_positions(
+        page: &CursorPage<'_>,
+        filters: serde_json::Value,
+        rows: CursorRows,
+    ) -> PagePositions {
+        let mut start = Self::cursor_payload(page, filters);
+        start.after = page.after;
+        PagePositions::Cursor { start, rows }
+    }
+
+    /// [`Self::success_page`] with the scan position of each row.
+    fn positioned_page<T: serde::Serialize + ?Sized>(
+        &self,
+        fields: serde_json::Map<String, serde_json::Value>,
+        key: &'static str,
+        rows: &T,
+        positions: &PagePositions,
+    ) -> ToolResult<CallToolResult> {
+        let mut result = self.success_page(serde_json::Value::Object(fields), key, rows)?;
+        positions.attach_to(&mut result);
+        Ok(result)
+    }
+
+    /// [`Self::success_page`] for an offset page that starts at `offset` and
+    /// may have dropped rows after its window was taken. `offsets` are the
+    /// scan offsets of the rows it kept (Issue #4164).
+    fn success_offset_page<T: serde::Serialize>(
+        &self,
+        fields: serde_json::Value,
+        key: &'static str,
+        rows: &[T],
+        offset: usize,
+        offsets: Vec<u64>,
+    ) -> ToolResult<CallToolResult> {
+        let mut result = self.success_page(fields, key, rows)?;
+        // Without a gap before the last row, row `n` is at `offset + n`, which
+        // is what the shaper assumes.
+        if offsets
+            .last()
+            .is_some_and(|&last| last >= (offset + rows.len()) as u64)
+        {
+            PagePositions::Offsets(offsets).attach_to(&mut result);
+        }
+        Ok(result)
     }
 
     /// Decode a continuation token bound to `tool` into the page it resumes
@@ -2761,8 +2836,9 @@ impl AletheiaMcpServer {
             .map_err(|e| self.error_result(e))?;
         let page = CursorPage {
             tool,
-            snapshot: (Timestamp::from(payload.svt), Timestamp::from(payload.stt)),
+            snapshot: payload.snapshot().map_err(|e| self.error_result(e))?,
             after: payload.after,
+            total: payload.total,
             limit: payload.limit,
             include_vectors: payload.filters["include_vectors"]
                 .as_bool()
@@ -2788,35 +2864,29 @@ impl AletheiaMcpServer {
             serde_json::Value::Null => None,
             v => Some(v.clone()),
         };
-        let candidates =
-            self.fetch_node_candidates(&label, &property_key, &property_value, page.snapshot)?;
-        self.emit_node_cursor_page(page, filters, candidates, now)
+        let found = self.fetch_node_page(&label, &property_key, &property_value, &page)?;
+        self.emit_node_cursor_page(page, filters, found, now)
     }
 
-    /// Fetch the node candidate set for a cursored scan at `snapshot`,
-    /// applying the same optional exact-property filter `list_nodes` /
-    /// `find_nodes_at_time` support. Returns a structured error result on a
-    /// bad property value.
-    fn fetch_node_candidates(
+    /// Fetch the matches of one node-scan page, applying the same optional
+    /// exact-property filter `list_nodes` / `find_nodes_at_time` support.
+    /// Returns a structured error result on a bad property value.
+    fn fetch_node_page(
         &self,
         label: &str,
         property_key: &Option<String>,
         property_value: &Option<serde_json::Value>,
-        snapshot: (Timestamp, Timestamp),
-    ) -> ToolResult<crate::db::ops::NodesAtTime> {
-        let (vt, tt) = snapshot;
-        match (property_key, property_value) {
-            (Some(key), Some(val)) => {
-                let pv = self.property_value_arg(val)?;
-                self.db
-                    .find_nodes_by_property_at(label, key, &pv, vt, tt)
-                    .map_err(|e| self.db_error(e))
-            }
-            _ => self
-                .db
-                .find_nodes_at_time(label, vt, tt)
-                .map_err(|e| self.db_error(e)),
-        }
+        page: &CursorPage<'_>,
+    ) -> ToolResult<crate::db::ops::NodesPage> {
+        let value = match (property_key, property_value) {
+            (Some(_), Some(value)) => Some(self.property_value_arg(value)?),
+            _ => None,
+        };
+        let filter = property_key.as_deref().zip(value.as_ref());
+        let (vt, tt) = page.snapshot;
+        self.db
+            .find_nodes_page_at(label, filter, vt, tt, page.first_id(), page.wanted())
+            .map_err(|e| self.db_error(e))
     }
 
     /// Build the opaque `filters` blob embedded in a node-scan cursor so a
@@ -2839,43 +2909,41 @@ impl AletheiaMcpServer {
     /// by `get_outgoing_edges` / `get_incoming_edges` in cursor mode), ordered
     /// by edge id. The adjacency is read as of the pinned snapshot via the
     /// bi-temporal `get_*_edges_at_time` path, so paging is consistent under
-    /// concurrent writes exactly like the node scans.
+    /// concurrent writes exactly like the node scans. The first page resolves
+    /// every edge, to report `total_matching`. A later page resolves only the
+    /// edges it returns, and one more.
     fn emit_adjacency_cursor_page(
         &self,
-        page: CursorPage<'_>,
+        mut page: CursorPage<'_>,
         node_id: NodeId,
         incoming: bool,
         label: Option<&str>,
         now: Timestamp,
     ) -> ToolResult<CallToolResult> {
         let (vt, tt) = page.snapshot;
-        let edge_ids = if incoming {
+        let mut edge_ids = if incoming {
             self.db.get_incoming_edges_at_time(node_id, vt, tt)
         } else {
             self.db.get_outgoing_edges_at_time(node_id, vt, tt)
         };
 
-        // Resolve each candidate edge once as of the snapshot, applying the
-        // optional label filter, then order by edge id for a stable keyset.
-        let mut resolved: Vec<crate::core::Edge> = edge_ids
+        edge_ids.retain(|id| id.as_u64() >= page.first_id());
+        edge_ids.sort_unstable();
+        edge_ids.dedup();
+
+        let mut edges: Vec<crate::core::Edge> = edge_ids
             .into_iter()
             .filter_map(|eid| self.get_edge_maybe_at(eid, Some((vt, tt))).ok())
             .filter(|e| label.is_none_or(|l| self.matches_label(e.label, l)))
+            .take(page.wanted())
             .collect();
-        resolved.sort_by_key(|e| e.id.as_u64());
+        let (total_matching, _) = page.total.unwrap_or((edges.len(), false));
+        page.total = Some((total_matching, false));
+        let has_more = edges.len() > page.limit;
+        edges.truncate(page.limit);
+        let last_id = edges.last().map(|e| e.id.as_u64());
 
-        let past = |id: u64| page.after.is_none_or(|a| id > a);
-        let total_matching = resolved.len();
-        let remaining = resolved.iter().filter(|e| past(e.id.as_u64())).count();
-        let rows: Vec<&crate::core::Edge> = resolved
-            .iter()
-            .filter(|e| past(e.id.as_u64()))
-            .take(page.limit)
-            .collect();
-        let has_more = remaining > rows.len();
-        let last_id = rows.last().map(|e| e.id.as_u64());
-
-        let responses: Vec<EdgeResponse> = rows
+        let responses: Vec<EdgeResponse> = edges
             .iter()
             .map(|e| self.edge_to_response(e, page.include_vectors, now))
             .collect();
@@ -2887,24 +2955,23 @@ impl AletheiaMcpServer {
         Self::insert_cursor_snapshot(&mut obj, page.snapshot);
         obj.insert("paging".to_string(), json!("cursor"));
 
+        let filters = json!({
+            "node_id": node_id.as_u64(),
+            "label": label,
+            "incoming": incoming,
+            "include_vectors": page.include_vectors,
+        });
         if has_more && let Some(last_id) = last_id {
-            let filters = json!({
-                "node_id": node_id.as_u64(),
-                "label": label,
-                "incoming": incoming,
-                "include_vectors": page.include_vectors,
-            });
-            // Continuation key = last edge id ACTUALLY EMITTED on this page.
-            // When #3353 token budgets land and can trim a page short of
-            // `limit`, `after` MUST still be derived from the last row that
-            // survived the trim (not the limit-th candidate), or the next page
-            // would skip the trimmed-off edges.
-            self.attach_cursor(&mut obj, &page, filters, |payload| {
+            // A token budget that cuts the page replaces the cursor (see
+            // `resume.rs`).
+            page.parent_cid = self.attach_cursor(&mut obj, &page, &filters, |payload| {
                 payload.after = Some(last_id);
             })?;
         }
 
-        self.success_page(serde_json::Value::Object(obj), "edges", &responses)
+        let ids = edges.iter().map(|e| e.id.as_u64()).collect();
+        let positions = Self::cursor_positions(&page, filters, CursorRows::Ids(ids));
+        self.positioned_page(obj, "edges", &responses, &positions)
     }
 
     /// Cursor-mode dispatch shared by `get_outgoing_edges` /
@@ -2928,7 +2995,7 @@ impl AletheiaMcpServer {
         let node_id =
             self.node_id_arg(args.get("node_id").and_then(|v| v.as_u64()).unwrap_or(0))?;
         let label = Self::arg_str(args, "label");
-        let page = CursorPage::first(tool, args, (now, now));
+        let page = CursorPage::first(tool, args, self.cursor_snapshot()?);
         self.emit_adjacency_cursor_page(page, node_id, incoming, label.as_deref(), now)
     }
 
@@ -3512,7 +3579,7 @@ impl AletheiaMcpServer {
             ));
         };
         self.first_node_cursor_page(
-            CursorPage::first("list_nodes", args, (now, now)),
+            CursorPage::first("list_nodes", args, self.cursor_snapshot()?),
             &label,
             &property_key,
             &property_value,
@@ -3530,11 +3597,10 @@ impl AletheiaMcpServer {
         property_value: &Option<serde_json::Value>,
         now: Timestamp,
     ) -> ToolResult<CallToolResult> {
-        let candidates =
-            self.fetch_node_candidates(label, property_key, property_value, page.snapshot)?;
+        let found = self.fetch_node_page(label, property_key, property_value, &page)?;
         let filters =
             Self::node_scan_filters(label, property_key, property_value, page.include_vectors);
-        self.emit_node_cursor_page(page, filters, candidates, now)
+        self.emit_node_cursor_page(page, filters, found, now)
     }
 
     fn handle_list_nodes(&self, args: serde_json::Value) -> CallToolResult {
@@ -3629,7 +3695,8 @@ impl AletheiaMcpServer {
             let total_matching = node_ids.len();
             let include_vectors = req.include_vectors.unwrap_or(false);
             let mut nodes = Vec::with_capacity(limit);
-            for node_id in node_ids.into_iter().skip(offset).take(limit) {
+            let mut offsets = Vec::with_capacity(limit);
+            for (at, node_id) in node_ids.into_iter().enumerate().skip(offset).take(limit) {
                 if let Ok(node) = self.db.get_node(node_id) {
                     let resp = self.node_to_response(&node, include_vectors, now);
                     // Issue #3348: the provenance filter is applied per-page.
@@ -3638,6 +3705,7 @@ impl AletheiaMcpServer {
                     // candidate window, so paging stays gap-free/dup-free (a
                     // page may therefore hold fewer than `limit` rows).
                     if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                        offsets.push(at as u64);
                         nodes.push(resp);
                     }
                 }
@@ -3665,7 +3733,7 @@ impl AletheiaMcpServer {
                 Some(total_matching)
             };
             Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-            return self.success_page(response, "nodes", &nodes);
+            return self.success_offset_page(response, "nodes", &nodes, offset, offsets);
         }
 
         // Without a label filter, we cannot efficiently list all nodes.
@@ -3698,6 +3766,7 @@ impl AletheiaMcpServer {
         // Use iterator-based approach to avoid allocating full Vec
         let include_vectors = req.include_vectors.unwrap_or(false);
         let mut nodes = Vec::with_capacity(limit);
+        let mut offsets = Vec::with_capacity(limit);
         let mut skipped = 0;
         let mut has_more = false;
 
@@ -3718,10 +3787,12 @@ impl AletheiaMcpServer {
                     has_more = true;
                     break;
                 }
+                let at = offset + page_window;
                 page_window += 1;
                 let resp = self.node_to_response(&node, include_vectors, now);
                 // Issue #3348: per-page provenance filter.
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                    offsets.push(at as u64);
                     nodes.push(resp);
                 }
             }
@@ -3738,7 +3809,7 @@ impl AletheiaMcpServer {
             "limit": limit
         });
         Self::attach_completeness(&mut response, offset, page_window, has_more, None);
-        self.success_page(response, "nodes", &nodes)
+        self.success_offset_page(response, "nodes", &nodes, offset, offsets)
     }
 
     /// Namespace-scoped `list_nodes` page (Issue #3349): candidates come from
@@ -3802,11 +3873,14 @@ impl AletheiaMcpServer {
         .map_err(|e| self.db_error(e))?;
 
         let total_matching = node_ids.len();
-        let mut nodes = Vec::with_capacity(limit.min(total_matching.saturating_sub(offset)));
-        for node_id in node_ids.into_iter().skip(offset).take(limit) {
+        let page_rows = limit.min(total_matching.saturating_sub(offset));
+        let mut nodes = Vec::with_capacity(page_rows);
+        let mut offsets = Vec::with_capacity(page_rows);
+        for (at, node_id) in node_ids.into_iter().enumerate().skip(offset).take(limit) {
             if let Ok(node) = self.db.get_node(node_id) {
                 let resp = self.node_to_response(&node, include_vectors, now);
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                    offsets.push(at as u64);
                     nodes.push(resp);
                 }
             }
@@ -3831,7 +3905,7 @@ impl AletheiaMcpServer {
             Some(total_matching)
         };
         Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-        self.success_page(response, "nodes", &nodes)
+        self.success_offset_page(response, "nodes", &nodes, offset, offsets)
     }
 
     fn handle_count_nodes(&self, args: serde_json::Value) -> CallToolResult {
@@ -4517,19 +4591,24 @@ impl AletheiaMcpServer {
         // boundary-enforcing scoped BFS above (all directions, PR3d), which never
         // crosses an out-of-scope edge/node; the two paths differ in shape by
         // design (see `run_traverse_scoped`).
-        if default_only {
-            results.retain(|r| r.node.namespace.is_none());
-        }
-        if let Some(filter) = prov_filter {
-            results.retain(|r| filter.matches(r.node.provenance.as_ref()));
-        }
+        let mut offsets = Vec::with_capacity(page_window);
+        let mut at = page.offset as u64;
+        results.retain(|r| {
+            let keep = (!default_only || r.node.namespace.is_none())
+                && prov_filter.is_none_or(|f| f.matches(r.node.provenance.as_ref()));
+            if keep {
+                offsets.push(at);
+            }
+            at += 1;
+            keep
+        });
 
         let mut response = Self::traverse_page_json(results.len(), temporal);
         // The matching total would require exhausting the traversal, so
         // `total_matching` is omitted; `has_more`/`next_offset` carry the
         // completeness signal.
         Self::attach_completeness(&mut response, page.offset, page_window, has_more, None);
-        self.success_page(response, "results", &results)
+        self.success_offset_page(response, "results", &results, page.offset, offsets)
     }
 
     /// The `{count, as_of_*?}` fields shared by the scoped and unscoped
@@ -4613,7 +4692,13 @@ impl AletheiaMcpServer {
         let total = reachable.len();
         let include_vectors = req.include_vectors.unwrap_or(false);
         let mut results: Vec<ScopedTraversalResult> = Vec::new();
-        for node_id in reachable.into_iter().skip(page.offset).take(page.limit) {
+        let mut offsets = Vec::new();
+        let window = reachable
+            .into_iter()
+            .enumerate()
+            .skip(page.offset)
+            .take(page.limit);
+        for (at, node_id) in window {
             let node = match page.temporal {
                 Some((vt, tt)) => self.db.get_node_at_time(node_id, vt, tt),
                 None => self.db.get_node(node_id),
@@ -4621,6 +4706,7 @@ impl AletheiaMcpServer {
             if let Ok(node) = node {
                 let resp = self.node_to_response(&node, include_vectors, page.now);
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                    offsets.push(at as u64);
                     results.push(ScopedTraversalResult { node: resp });
                 }
             }
@@ -4635,7 +4721,7 @@ impl AletheiaMcpServer {
             has_more,
             Some(total),
         );
-        self.success_page(response, "results", &results)
+        self.success_offset_page(response, "results", &results, page.offset, offsets)
     }
 
     /// The DFS core of `traverse`, shared by the offset path and the
@@ -4760,7 +4846,7 @@ impl AletheiaMcpServer {
 
         // Resolve page parameters, start node, and pinned snapshot, from the
         // token when resuming or from the request on the first page.
-        let (walk, page) = match args.get("cursor").and_then(|v| v.as_str()) {
+        let (walk, mut page) = match args.get("cursor").and_then(|v| v.as_str()) {
             Some(token) => self.resume_traverse_cursor(token, now)?,
             None => self.first_traverse_cursor(args, now)?,
         };
@@ -4774,25 +4860,31 @@ impl AletheiaMcpServer {
         obj.insert("has_more".to_string(), json!(has_more));
         obj.insert("paging".to_string(), json!("cursor"));
 
+        let filters = json!({
+            "start_node_id": walk.start_id.as_u64(),
+            "edge_label": walk.edge_label,
+            "direction": walk.direction,
+            "depth": page.window.depth,
+            "include_vectors": walk.include_vectors,
+        });
         if has_more {
-            let filters = json!({
-                "start_node_id": walk.start_id.as_u64(),
-                "edge_label": walk.edge_label,
-                "direction": walk.direction,
-                "depth": page.window.depth,
-                "include_vectors": walk.include_vectors,
-            });
-            // Continuation offset advances by the number of rows ACTUALLY
-            // EMITTED (`count`). When #3353 token budgets land and can trim a
-            // page short of `limit`, `off` MUST advance by the post-trim row
-            // count (not `limit`), or the next page would skip trimmed rows.
+            // The continuation offset advances by the number of rows emitted.
+            // A token budget that cuts the page replaces the cursor (see
+            // `resume.rs`).
             let off = (page.window.offset + count) as u64;
-            self.attach_cursor(&mut obj, &page.cursor, filters, |payload| {
-                payload.off = off;
-            })?;
+            page.cursor.parent_cid =
+                self.attach_cursor(&mut obj, &page.cursor, &filters, |payload| {
+                    payload.off = off;
+                })?;
         }
 
-        self.success_page(serde_json::Value::Object(obj), "results", &results)
+        let mut start = Self::cursor_payload(&page.cursor, filters);
+        start.off = page.window.offset as u64;
+        let positions = PagePositions::Cursor {
+            start,
+            rows: CursorRows::Offset,
+        };
+        self.positioned_page(obj, "results", &results, &positions)
     }
 
     /// Rebuild a cursor-mode `traverse` page from its continuation token.
@@ -4832,12 +4924,14 @@ impl AletheiaMcpServer {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
         )?;
-        let snapshot = self
-            .resolve_bitemporal_as_of(
-                &Self::arg_str(args, "as_of_valid_time"),
-                &Self::arg_str(args, "as_of_transaction_time"),
-            )?
-            .unwrap_or((now, now));
+        let as_of = self.resolve_bitemporal_as_of(
+            &Self::arg_str(args, "as_of_valid_time"),
+            &Self::arg_str(args, "as_of_transaction_time"),
+        )?;
+        let snapshot = match as_of {
+            Some(point) => point,
+            None => self.cursor_snapshot()?,
+        };
         let cursor = CursorPage::first("traverse", args, snapshot);
         let walk = TraversalWalk {
             start_id,
@@ -9534,9 +9628,11 @@ impl AletheiaMcpServer {
             .and_then(|v| v.as_str())
             .map(|s| s.to_ascii_lowercase());
 
-        // Cursor paging is not supported for the declarative query tool in v1
-        // (Issue #3360); captured before `args` is consumed by deserialization.
-        let cursor_requested = Self::cursor_requested(&args);
+        // A continuation token carries the whole request (Issue #3360).
+        if let Some(token) = args.get("cursor").and_then(|v| v.as_str()) {
+            return self.resume_query(token);
+        }
+        let scan = Self::cursor_requested(&args).then(QueryScan::default);
 
         // Issue #3349: real declarative (AQL/Cypher) namespace scoping. Parse the
         // optional `namespace` read scope as the *programmatic* scope `P`. It is
@@ -9565,17 +9661,17 @@ impl AletheiaMcpServer {
             }
         };
 
-        self.run_query(req, scope, cursor_requested)
-            .into_call_result()
+        self.run_query(req, scope, scan).into_call_result()
     }
 
     /// The `query` tool after its arguments are parsed: the language,
-    /// cursor, read-only and limit checks, then the timed execution.
+    /// read-only and limit checks, then the timed execution. `scan` is set for
+    /// a page of a cursor scan.
     fn run_query(
         &self,
         req: QueryRequest,
         scope: Option<crate::core::namespace::NamespaceScope>,
-        cursor_requested: bool,
+        scan: Option<QueryScan>,
     ) -> ToolResult<CallToolResult> {
         let language = req.language.to_ascii_lowercase();
         if language != "cypher" && language != "aql" {
@@ -9586,26 +9682,6 @@ impl AletheiaMcpServer {
                         "Unsupported query language '{}'. Use \"cypher\" or \"aql\".",
                         req.language
                     ),
-                    None,
-                    Some(&language),
-                )
-                .into());
-        }
-
-        // Cursor paging (Issue #3360) is not supported for the declarative
-        // query tool in v1: arbitrary result shapes (projections, aggregates,
-        // ordering) have no snapshot-anchored keyset to page over. Return a
-        // structured `unsupported_construct` error rather than silently
-        // serving a single truncated page (AC7: no silent fallback). Callers
-        // needing consistent, resumable scans use `list_nodes` /
-        // `find_nodes_at_time`, which are cursor-paged.
-        if cursor_requested {
-            return Err(self
-                .query_error(
-                    "unsupported_construct",
-                    "Cursor paging is not supported for the `query` tool in v1. Use `list_nodes` \
-                     or `find_nodes_at_time` for snapshot-anchored, resumable cursor scans; the \
-                     `query` tool returns a single (optionally `limit`-bounded) result set.",
                     None,
                     Some(&language),
                 )
@@ -9664,7 +9740,7 @@ impl AletheiaMcpServer {
             requested
         };
 
-        Ok(self.run_query_under_timeout(effective, language, req, row_limit, scope))
+        Ok(self.run_query_under_timeout(effective, language, req, row_limit, scope, scan))
     }
 
     /// Run the `query` tool's execution under the effective wall-clock timeout
@@ -9687,11 +9763,18 @@ impl AletheiaMcpServer {
         req: QueryRequest,
         row_limit: usize,
         scope: Option<crate::core::namespace::NamespaceScope>,
+        scan: Option<QueryScan>,
     ) -> CallToolResult {
+        let execute = move |server: &Self, language: &str| match scan {
+            Some(scan) => {
+                server.execute_query_scan(effective, language, &req, row_limit, &scope, scan)
+            }
+            None => server.execute_query_core(effective, language, &req, row_limit, &scope),
+        };
         if effective.timeout_ms == 0 {
             // Inline (unlimited-timeout) path: no worker thread is used, so
             // the in-flight guard does not apply (Issue #3368).
-            return self.execute_query_core(effective, &language, &req, row_limit, &scope);
+            return execute(self, &language);
         }
 
         // Bounded in-flight-query DoS guard (Issue #3368): the timeout race
@@ -9707,9 +9790,8 @@ impl AletheiaMcpServer {
 
         let server = self.clone();
         let lang = language.clone();
-        let outcome = self.race_deadline(effective.timeout_ms, guard, move || {
-            server.execute_query_core(effective, &lang, &req, row_limit, &scope)
-        });
+        let outcome =
+            self.race_deadline(effective.timeout_ms, guard, move || execute(&server, &lang));
         match outcome {
             RaceOutcome::Completed(result) => result,
             RaceOutcome::TimedOut => self.wall_clock_timeout_error(&language, effective.timeout_ms),
@@ -9927,7 +10009,6 @@ impl AletheiaMcpServer {
         row_limit: usize,
         scope: &Option<crate::core::namespace::NamespaceScope>,
     ) -> CallToolResult {
-        let has_params = req.params.as_ref().is_some_and(|p| !p.is_empty());
         let engine_limits = Self::engine_query_limits(effective);
 
         // Issue #3349: the query executes under the *reconciled* namespace read
@@ -9939,14 +10020,8 @@ impl AletheiaMcpServer {
         // filter + traversal boundary the Rust builder uses.
         let execution = match language {
             "aql" => {
-                if has_params {
-                    return self.query_error(
-                        "invalid_request",
-                        "AQL does not support parameter bindings; inline literal values or use \
-                         language \"cypher\" with $params.",
-                        None,
-                        Some("aql"),
-                    );
+                if let Err(result) = self.refuse_aql_params(req) {
+                    return result;
                 }
                 self.db
                     .execute_aql_reconciled_limited(&req.query, scope.clone(), engine_limits)
@@ -9954,44 +10029,18 @@ impl AletheiaMcpServer {
             "cypher" => {
                 #[cfg(feature = "cypher")]
                 {
-                    match self.json_to_cypher_params(req.params.as_ref()) {
-                        Ok(params) => {
-                            match crate::cypher::plan_cypher_with_params(&req.query, params) {
-                                // The parsed plan is the final read-only check:
-                                // the text guard in `handle_query` can be fooled
-                                // by a lexical trick, the parser cannot.
-                                Ok(plan) => {
-                                    if let Some(clause) = plan.write_clause() {
-                                        return self.read_only_violation(clause, language);
-                                    }
-                                    self.db.execute_cypher_execution_reconciled_limited(
-                                        plan,
-                                        scope.clone(),
-                                        engine_limits,
-                                    )
-                                }
-                                Err(e) => Err(e.into()),
-                            }
-                        }
-                        Err((parameter, reason)) => {
-                            return self.query_error(
-                                "invalid_params",
-                                &format!("Invalid parameter '{parameter}': {reason}"),
-                                None,
-                                Some("cypher"),
-                            );
-                        }
+                    match self.plan_cypher_request(req) {
+                        Ok(plan) => self.db.execute_cypher_execution_reconciled_limited(
+                            plan,
+                            scope.clone(),
+                            engine_limits,
+                        ),
+                        Err(result) => return result,
                     }
                 }
                 #[cfg(not(feature = "cypher"))]
                 {
-                    return self.query_error(
-                        "language_unavailable",
-                        "Cypher support is not compiled in (enable the `cypher` feature). Use \
-                         language \"aql\" instead.",
-                        None,
-                        Some("cypher"),
-                    );
+                    return self.cypher_unavailable();
                 }
             }
             _ => unreachable!("language already validated above"),
@@ -10003,11 +10052,82 @@ impl AletheiaMcpServer {
         };
 
         // Collect one extra row to detect (and report) truncation at the cap.
-        let collected = match results.take_n(row_limit.saturating_add(1)) {
+        let mut collected = match results.take_n(row_limit.saturating_add(1)) {
             Ok(rows) => rows,
             Err(e) => return self.map_query_error(e, language),
         };
         let truncated = collected.len() > row_limit;
+        collected.truncate(row_limit);
+        self.query_rows_response(
+            effective,
+            language,
+            collected,
+            truncated,
+            serde_json::Map::new(),
+        )
+    }
+
+    /// Refuse `$param` bindings on an AQL statement.
+    fn refuse_aql_params(&self, req: &QueryRequest) -> Result<(), CallToolResult> {
+        if req.params.as_ref().is_none_or(|p| p.is_empty()) {
+            return Ok(());
+        }
+        Err(self.query_error(
+            "invalid_request",
+            "AQL does not support parameter bindings; inline literal values or use language \
+             \"cypher\" with $params.",
+            None,
+            Some("aql"),
+        ))
+    }
+
+    /// Bind the parameters of a Cypher statement, parse it, and refuse a
+    /// write. The parsed plan is the final read-only check: a lexical trick can
+    /// fool the text guard in `run_query`, but not the parser.
+    #[cfg(feature = "cypher")]
+    fn plan_cypher_request(
+        &self,
+        req: &QueryRequest,
+    ) -> Result<crate::cypher::CypherExecution, CallToolResult> {
+        let params =
+            self.json_to_cypher_params(req.params.as_ref())
+                .map_err(|(parameter, reason)| {
+                    self.query_error(
+                        "invalid_params",
+                        &format!("Invalid parameter '{parameter}': {reason}"),
+                        None,
+                        Some("cypher"),
+                    )
+                })?;
+        let plan = crate::cypher::plan_cypher_with_params(&req.query, params)
+            .map_err(|e| self.map_query_error(e.into(), "cypher"))?;
+        match plan.write_clause() {
+            Some(clause) => Err(self.read_only_violation(clause, "cypher")),
+            None => Ok(plan),
+        }
+    }
+
+    #[cfg(not(feature = "cypher"))]
+    fn cypher_unavailable(&self) -> CallToolResult {
+        self.query_error(
+            "language_unavailable",
+            "Cypher support is not compiled in (enable the `cypher` feature). Use language \
+             \"aql\" instead.",
+            None,
+            Some("cypher"),
+        )
+    }
+
+    /// Serialize the rows of a `query` response and enforce the result-byte
+    /// cap. `paging` holds the extra top-level fields of a cursor page.
+    fn query_rows_response(
+        &self,
+        effective: EffectiveQueryLimits,
+        language: &str,
+        collected: Vec<crate::query::executor::QueryRow>,
+        truncated: bool,
+        paging: serde_json::Map<String, serde_json::Value>,
+    ) -> CallToolResult {
         // Detect computed/aggregate rows (#558): a row carrying named `columns`
         // (e.g. `RETURN count(*)`, `RETURN n.dept, count(*)`) reports its own
         // column schema in projection order. Ordinary entity rows leave this
@@ -10031,7 +10151,7 @@ impl AletheiaMcpServer {
         let mut computed_columns: Option<Vec<String>> = None;
         let mut rows: Vec<serde_json::Value> = Vec::new();
         let mut running_bytes: usize = 0;
-        for row in collected.into_iter().take(row_limit) {
+        for row in collected {
             if computed_columns.is_none() {
                 if let Some(bindings) = &row.bindings {
                     let mut names: Vec<String> =
@@ -10074,13 +10194,16 @@ impl AletheiaMcpServer {
             None => query_columns(),
         };
 
-        let value = json!({
+        let mut value = json!({
             "language": language,
             "columns": columns,
             "rows": rows,
             "row_count": row_count,
             "truncated": truncated,
         });
+        if let Some(obj) = value.as_object_mut() {
+            obj.extend(paging);
+        }
 
         // Protective result-byte cap (Issue #3368): the incremental guard above
         // bounds peak allocation; here we take the exact serialized bytes the
@@ -10201,8 +10324,8 @@ impl AletheiaMcpServer {
             match budget::parse_budget(&args, self.max_priority_properties) {
                 Ok(Some(budget_req)) => {
                     // Retain the original arguments so the rung-4 truncation
-                    // handle can emit a concrete offset-based resume call
-                    // (Issue #3353 F1/F5).
+                    // handle can emit a concrete resume call (Issue #3353
+                    // F1/F5).
                     let orig_args = args.clone();
                     // Resource limits (#3368) run first — the byte cap short-
                     // circuits an oversized response to an error before the
@@ -10215,7 +10338,10 @@ impl AletheiaMcpServer {
                 Err(err) => return self.error_result(err).into(),
             }
         }
-        self.dispatch_read_tool_limited(name, args)
+        let mut result = self.dispatch_read_tool_limited(name, args);
+        // Only the budget shaper reads the row positions.
+        PagePositions::strip(&mut result);
+        result
     }
 
     /// Apply the parsed token budget to a handler's result. Errors pass through
@@ -10228,10 +10354,11 @@ impl AletheiaMcpServer {
     fn apply_budget(
         &self,
         name: &str,
-        result: CallToolResult,
+        mut result: CallToolResult,
         budget_req: &budget::BudgetRequest,
         args: &serde_json::Value,
     ) -> CallToolResult {
+        let positions = PagePositions::take_from(&mut result);
         if result.is_error.unwrap_or(false) {
             return result;
         }
@@ -10260,7 +10387,24 @@ impl AletheiaMcpServer {
                 Err(err) => self.error_result(err).into(),
             };
         }
-        match budget::shape_response(value, budget_req, name, args) {
+        let had_cursor = value.get("cursor").is_some();
+        let source = PageSource {
+            tool: name,
+            args,
+            rows: PageRows::new(positions, &self.cursors),
+        };
+        let shaped = budget::shape_response(value, budget_req, &source).and_then(|shaped| {
+            // A cut gave a cursor to a page that had none, so its scan needs a
+            // live-cursor slot.
+            if let PageRows::Cursor(cursor) = &source.rows
+                && !had_cursor
+                && shaped.get("cursor").is_some()
+            {
+                cursor.register()?;
+            }
+            Ok(shaped)
+        });
+        match shaped {
             Ok(shaped) => self.success_json(shaped),
             Err(err) => self.error_result(err).into(),
         }
@@ -10743,8 +10887,8 @@ fn make_input_schema<T: rmcp::schemars::JsonSchema>()
 /// Inject the snapshot-anchored cursor parameters (`use_cursor`, `cursor`) into
 /// a generated tool `inputSchema` (Issue #3360).
 ///
-/// The five cursorable read tools (`list_nodes`, `find_nodes_at_time`,
-/// `get_outgoing_edges`, `get_incoming_edges`, `traverse`) read `use_cursor` /
+/// The six cursorable read tools (`list_nodes`, `find_nodes_at_time`,
+/// `get_outgoing_edges`, `get_incoming_edges`, `traverse`, `query`) read `use_cursor` /
 /// `cursor` directly off the raw JSON arguments rather than through their typed
 /// request structs, so those two parameters are absent from the derived schema
 /// and would otherwise be undiscoverable to a client/LLM. This programmatically
@@ -11372,8 +11516,12 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
              structured {error:{kind,code,retriable,message,clause?,language,details?}} payload \
              (kinds: invalid_request, read_only_violation, language_unavailable, parse_error, \
              unsupported_construct, invalid_params, runtime_error; code/retriable follow the \
-             uniform MCP error contract) so callers can self-correct.",
-            make_input_schema::<QueryRequest>(),
+             uniform MCP error contract) so callers can self-correct. \
+             To read a result larger than the row cap, set use_cursor: true and pass the \
+             returned `cursor` back alone for each next page; `limit` is the page size. All \
+             pages read one snapshot. ORDER BY, DISTINCT, aggregates, vector ranking and \
+             BETWEEN cannot be paged and return unsupported_construct.",
+            make_cursor_input_schema::<QueryRequest>(),
         ),
         Tool::new(
             "get_schema",

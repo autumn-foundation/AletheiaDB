@@ -75,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confidence `0.0`), put the conclusion's computed confidence below the
   threshold, smallest first, within a size and an evaluation budget.
   Read-only.
+- The MCP `query` tool takes `use_cursor` and `cursor` for unsorted AQL and
+  Cypher results. All pages read one snapshot. `ORDER BY`, `DISTINCT`,
+  aggregates and vector ranking return `unsupported_construct` (Issue #3360,
+  ADR-0084).
+- MCP cursor pages start at the last id of the page before, so a deep page
+  costs about as much as an early one. `list_nodes` and `find_nodes_at_time`
+  cursors also continue past the 50,000-candidate cap; a page that reaches it
+  can be short and still carry a `cursor` (Issue #3360).
 ### Fixed
 
 - A variable-length hop with a minimum of 0 includes the start node, in Cypher
@@ -251,6 +259,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- MCP token budgets: a cut page resumes at the first dropped row in two more
+  cases (Issue #4164). The resume call of a page with a provenance filter
+  returned rows again that the page had kept. On a cursor page, the resume call
+  started the page over, and the page's `cursor` skipped the dropped rows. Both
+  now carry on from the cut, and a cut last page gets a `cursor` too.
 - **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
   Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
   insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
