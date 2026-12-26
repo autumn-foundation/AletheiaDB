@@ -676,80 +676,96 @@
 <a href=#676 id=676 data-nosnippet>676</a>        <span class="self">self</span>.create_snapshot_at(name, valid_now, frontier, description)
 <a href=#677 id=677 data-nosnippet>677</a>    }
 <a href=#678 id=678 data-nosnippet>678</a>
-<a href=#679 id=679 data-nosnippet>679</a>    <span class="doccomment">/// Create a named snapshot pinned to an explicit bi-temporal coordinate
-<a href=#680 id=680 data-nosnippet>680</a>    /// (Issue #3370).
+<a href=#679 id=679 data-nosnippet>679</a>    <span class="doccomment">/// The coordinate a scan that spans several calls reads at: "now", chosen
+<a href=#680 id=680 data-nosnippet>680</a>    /// so that every call sees the same rows.
 <a href=#681 id=681 data-nosnippet>681</a>    ///
-<a href=#682 id=682 data-nosnippet>682</a>    /// Unlike [`create_snapshot`](Self::create_snapshot), the caller supplies
-<a href=#683 id=683 data-nosnippet>683</a>    /// the `(valid_time, transaction_time)` coordinate directly. Backdated
-<a href=#684 id=684 data-nosnippet>684</a>    /// coordinates are permitted and are **not** rejected for falling outside
-<a href=#685 id=685 data-nosnippet>685</a>    /// the current temporal extent — the coordinate is stored as given, and a
-<a href=#686 id=686 data-nosnippet>686</a>    /// coordinate before any recorded history simply resolves to an empty
-<a href=#687 id=687 data-nosnippet>687</a>    /// world.
-<a href=#688 id=688 data-nosnippet>688</a>    ///
-<a href=#689 id=689 data-nosnippet>689</a>    /// # Errors
-<a href=#690 id=690 data-nosnippet>690</a>    ///
-<a href=#691 id=691 data-nosnippet>691</a>    /// Returns a `CONFLICT`-classed error if `name` is already registered.
-<a href=#692 id=692 data-nosnippet>692</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#693 id=693 data-nosnippet>693</a>    </span><span class="kw">pub fn </span>create_snapshot_at(
-<a href=#694 id=694 data-nosnippet>694</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#695 id=695 data-nosnippet>695</a>        name: <span class="kw">impl </span>Into&lt;String&gt;,
-<a href=#696 id=696 data-nosnippet>696</a>        valid_time: Timestamp,
-<a href=#697 id=697 data-nosnippet>697</a>        transaction_time: Timestamp,
-<a href=#698 id=698 data-nosnippet>698</a>        description: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#699 id=699 data-nosnippet>699</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;NamedSnapshot&gt; {
-<a href=#700 id=700 data-nosnippet>700</a>        <span class="kw">let </span>snapshot = NamedSnapshot {
-<a href=#701 id=701 data-nosnippet>701</a>            name: name.into(),
-<a href=#702 id=702 data-nosnippet>702</a>            valid_time,
-<a href=#703 id=703 data-nosnippet>703</a>            transaction_time,
-<a href=#704 id=704 data-nosnippet>704</a>            created_at: <span class="kw">crate</span>::core::temporal::time::now(),
-<a href=#705 id=705 data-nosnippet>705</a>            description,
-<a href=#706 id=706 data-nosnippet>706</a>        };
-<a href=#707 id=707 data-nosnippet>707</a>        <span class="self">self</span>.snapshots.insert(snapshot.clone())<span class="question-mark">?</span>;
-<a href=#708 id=708 data-nosnippet>708</a>        <span class="prelude-val">Ok</span>(snapshot)
-<a href=#709 id=709 data-nosnippet>709</a>    }
-<a href=#710 id=710 data-nosnippet>710</a>
-<a href=#711 id=711 data-nosnippet>711</a>    <span class="doccomment">/// Resolve a named snapshot to a borrowed, read-only [`Snapshot`] handle.
-<a href=#712 id=712 data-nosnippet>712</a>    ///
-<a href=#713 id=713 data-nosnippet>713</a>    /// # Errors
-<a href=#714 id=714 data-nosnippet>714</a>    ///
-<a href=#715 id=715 data-nosnippet>715</a>    /// Returns a `NOT_FOUND`-classed error (with `name` in the message) if no
-<a href=#716 id=716 data-nosnippet>716</a>    /// snapshot with that name is registered.
-<a href=#717 id=717 data-nosnippet>717</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#718 id=718 data-nosnippet>718</a>    </span><span class="kw">pub fn </span>snapshot(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Snapshot&lt;<span class="lifetime">'_</span>&gt;&gt; {
-<a href=#719 id=719 data-nosnippet>719</a>        <span class="kw">let </span>snapshot = <span class="self">self</span>.snapshots.get(name).ok_or_else(|| not_found(name))<span class="question-mark">?</span>;
-<a href=#720 id=720 data-nosnippet>720</a>        <span class="prelude-val">Ok</span>(Snapshot::new(<span class="self">self</span>, snapshot))
-<a href=#721 id=721 data-nosnippet>721</a>    }
-<a href=#722 id=722 data-nosnippet>722</a>
-<a href=#723 id=723 data-nosnippet>723</a>    <span class="doccomment">/// Fetch a named snapshot's coordinate/metadata without a borrowed handle.
-<a href=#724 id=724 data-nosnippet>724</a>    ///
-<a href=#725 id=725 data-nosnippet>725</a>    /// # Errors
-<a href=#726 id=726 data-nosnippet>726</a>    ///
-<a href=#727 id=727 data-nosnippet>727</a>    /// Returns a `NOT_FOUND`-classed error (with `name` in the message) if
-<a href=#728 id=728 data-nosnippet>728</a>    /// absent.
-<a href=#729 id=729 data-nosnippet>729</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#730 id=730 data-nosnippet>730</a>    </span><span class="kw">pub fn </span>get_snapshot(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;NamedSnapshot&gt; {
-<a href=#731 id=731 data-nosnippet>731</a>        <span class="self">self</span>.snapshots.get(name).ok_or_else(|| not_found(name))
-<a href=#732 id=732 data-nosnippet>732</a>    }
-<a href=#733 id=733 data-nosnippet>733</a>
-<a href=#734 id=734 data-nosnippet>734</a>    <span class="doccomment">/// List all registered snapshots in a stable order (creation time, then
-<a href=#735 id=735 data-nosnippet>735</a>    /// name).
-<a href=#736 id=736 data-nosnippet>736</a>    </span><span class="attr">#[must_use]
-<a href=#737 id=737 data-nosnippet>737</a>    </span><span class="kw">pub fn </span>list_snapshots(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;NamedSnapshot&gt; {
-<a href=#738 id=738 data-nosnippet>738</a>        <span class="self">self</span>.snapshots.list()
-<a href=#739 id=739 data-nosnippet>739</a>    }
-<a href=#740 id=740 data-nosnippet>740</a>
-<a href=#741 id=741 data-nosnippet>741</a>    <span class="doccomment">/// Delete a named snapshot.
+<a href=#682 id=682 data-nosnippet>682</a>    /// The transaction time is just before a read snapshot of the commit
+<a href=#683 id=683 data-nosnippet>683</a>    /// clock. Every applied commit is at or before it. A commit in flight and
+<a href=#684 id=684 data-nosnippet>684</a>    /// every later commit are after it, so no later call sees them. The wall
+<a href=#685 id=685 data-nosnippet>685</a>    /// clock does not give that: a commit takes its timestamp before its writes
+<a href=#686 id=686 data-nosnippet>686</a>    /// are visible. The valid time is the wall clock, or the transaction time
+<a href=#687 id=687 data-nosnippet>687</a>    /// if the commit clock is ahead.
+<a href=#688 id=688 data-nosnippet>688</a>    </span><span class="attr">#[cfg_attr(not(feature = <span class="string">"mcp-server"</span>), allow(dead_code))]
+<a href=#689 id=689 data-nosnippet>689</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>stable_now(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(Timestamp, Timestamp)&gt; {
+<a href=#690 id=690 data-nosnippet>690</a>        <span class="kw">let </span>transaction_time = <span class="self">self</span>.current_timestamp.snapshot_for_read()<span class="question-mark">?</span>.just_before();
+<a href=#691 id=691 data-nosnippet>691</a>        <span class="kw">let </span>valid_time = <span class="kw">crate</span>::core::temporal::time::now().max(transaction_time);
+<a href=#692 id=692 data-nosnippet>692</a>        <span class="prelude-val">Ok</span>((valid_time, transaction_time))
+<a href=#693 id=693 data-nosnippet>693</a>    }
+<a href=#694 id=694 data-nosnippet>694</a>
+<a href=#695 id=695 data-nosnippet>695</a>    <span class="doccomment">/// Create a named snapshot pinned to an explicit bi-temporal coordinate
+<a href=#696 id=696 data-nosnippet>696</a>    /// (Issue #3370).
+<a href=#697 id=697 data-nosnippet>697</a>    ///
+<a href=#698 id=698 data-nosnippet>698</a>    /// Unlike [`create_snapshot`](Self::create_snapshot), the caller supplies
+<a href=#699 id=699 data-nosnippet>699</a>    /// the `(valid_time, transaction_time)` coordinate directly. Backdated
+<a href=#700 id=700 data-nosnippet>700</a>    /// coordinates are permitted and are **not** rejected for falling outside
+<a href=#701 id=701 data-nosnippet>701</a>    /// the current temporal extent — the coordinate is stored as given, and a
+<a href=#702 id=702 data-nosnippet>702</a>    /// coordinate before any recorded history simply resolves to an empty
+<a href=#703 id=703 data-nosnippet>703</a>    /// world.
+<a href=#704 id=704 data-nosnippet>704</a>    ///
+<a href=#705 id=705 data-nosnippet>705</a>    /// # Errors
+<a href=#706 id=706 data-nosnippet>706</a>    ///
+<a href=#707 id=707 data-nosnippet>707</a>    /// Returns a `CONFLICT`-classed error if `name` is already registered.
+<a href=#708 id=708 data-nosnippet>708</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#709 id=709 data-nosnippet>709</a>    </span><span class="kw">pub fn </span>create_snapshot_at(
+<a href=#710 id=710 data-nosnippet>710</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#711 id=711 data-nosnippet>711</a>        name: <span class="kw">impl </span>Into&lt;String&gt;,
+<a href=#712 id=712 data-nosnippet>712</a>        valid_time: Timestamp,
+<a href=#713 id=713 data-nosnippet>713</a>        transaction_time: Timestamp,
+<a href=#714 id=714 data-nosnippet>714</a>        description: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#715 id=715 data-nosnippet>715</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;NamedSnapshot&gt; {
+<a href=#716 id=716 data-nosnippet>716</a>        <span class="kw">let </span>snapshot = NamedSnapshot {
+<a href=#717 id=717 data-nosnippet>717</a>            name: name.into(),
+<a href=#718 id=718 data-nosnippet>718</a>            valid_time,
+<a href=#719 id=719 data-nosnippet>719</a>            transaction_time,
+<a href=#720 id=720 data-nosnippet>720</a>            created_at: <span class="kw">crate</span>::core::temporal::time::now(),
+<a href=#721 id=721 data-nosnippet>721</a>            description,
+<a href=#722 id=722 data-nosnippet>722</a>        };
+<a href=#723 id=723 data-nosnippet>723</a>        <span class="self">self</span>.snapshots.insert(snapshot.clone())<span class="question-mark">?</span>;
+<a href=#724 id=724 data-nosnippet>724</a>        <span class="prelude-val">Ok</span>(snapshot)
+<a href=#725 id=725 data-nosnippet>725</a>    }
+<a href=#726 id=726 data-nosnippet>726</a>
+<a href=#727 id=727 data-nosnippet>727</a>    <span class="doccomment">/// Resolve a named snapshot to a borrowed, read-only [`Snapshot`] handle.
+<a href=#728 id=728 data-nosnippet>728</a>    ///
+<a href=#729 id=729 data-nosnippet>729</a>    /// # Errors
+<a href=#730 id=730 data-nosnippet>730</a>    ///
+<a href=#731 id=731 data-nosnippet>731</a>    /// Returns a `NOT_FOUND`-classed error (with `name` in the message) if no
+<a href=#732 id=732 data-nosnippet>732</a>    /// snapshot with that name is registered.
+<a href=#733 id=733 data-nosnippet>733</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#734 id=734 data-nosnippet>734</a>    </span><span class="kw">pub fn </span>snapshot(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Snapshot&lt;<span class="lifetime">'_</span>&gt;&gt; {
+<a href=#735 id=735 data-nosnippet>735</a>        <span class="kw">let </span>snapshot = <span class="self">self</span>.snapshots.get(name).ok_or_else(|| not_found(name))<span class="question-mark">?</span>;
+<a href=#736 id=736 data-nosnippet>736</a>        <span class="prelude-val">Ok</span>(Snapshot::new(<span class="self">self</span>, snapshot))
+<a href=#737 id=737 data-nosnippet>737</a>    }
+<a href=#738 id=738 data-nosnippet>738</a>
+<a href=#739 id=739 data-nosnippet>739</a>    <span class="doccomment">/// Fetch a named snapshot's coordinate/metadata without a borrowed handle.
+<a href=#740 id=740 data-nosnippet>740</a>    ///
+<a href=#741 id=741 data-nosnippet>741</a>    /// # Errors
 <a href=#742 id=742 data-nosnippet>742</a>    ///
-<a href=#743 id=743 data-nosnippet>743</a>    /// # Errors
-<a href=#744 id=744 data-nosnippet>744</a>    ///
-<a href=#745 id=745 data-nosnippet>745</a>    /// Returns a `NOT_FOUND`-classed error (with `name` in the message) if no
-<a href=#746 id=746 data-nosnippet>746</a>    /// snapshot with that name is registered.
-<a href=#747 id=747 data-nosnippet>747</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#748 id=748 data-nosnippet>748</a>    </span><span class="kw">pub fn </span>delete_snapshot(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#749 id=749 data-nosnippet>749</a>        <span class="self">self</span>.snapshots.remove(name)
-<a href=#750 id=750 data-nosnippet>750</a>    }
-<a href=#751 id=751 data-nosnippet>751</a>}
-<a href=#752 id=752 data-nosnippet>752</a>
-<a href=#753 id=753 data-nosnippet>753</a><span class="attr">#[cfg(test)]
-<a href=#754 id=754 data-nosnippet>754</a></span><span class="kw">mod </span>tests;
+<a href=#743 id=743 data-nosnippet>743</a>    /// Returns a `NOT_FOUND`-classed error (with `name` in the message) if
+<a href=#744 id=744 data-nosnippet>744</a>    /// absent.
+<a href=#745 id=745 data-nosnippet>745</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#746 id=746 data-nosnippet>746</a>    </span><span class="kw">pub fn </span>get_snapshot(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;NamedSnapshot&gt; {
+<a href=#747 id=747 data-nosnippet>747</a>        <span class="self">self</span>.snapshots.get(name).ok_or_else(|| not_found(name))
+<a href=#748 id=748 data-nosnippet>748</a>    }
+<a href=#749 id=749 data-nosnippet>749</a>
+<a href=#750 id=750 data-nosnippet>750</a>    <span class="doccomment">/// List all registered snapshots in a stable order (creation time, then
+<a href=#751 id=751 data-nosnippet>751</a>    /// name).
+<a href=#752 id=752 data-nosnippet>752</a>    </span><span class="attr">#[must_use]
+<a href=#753 id=753 data-nosnippet>753</a>    </span><span class="kw">pub fn </span>list_snapshots(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;NamedSnapshot&gt; {
+<a href=#754 id=754 data-nosnippet>754</a>        <span class="self">self</span>.snapshots.list()
+<a href=#755 id=755 data-nosnippet>755</a>    }
+<a href=#756 id=756 data-nosnippet>756</a>
+<a href=#757 id=757 data-nosnippet>757</a>    <span class="doccomment">/// Delete a named snapshot.
+<a href=#758 id=758 data-nosnippet>758</a>    ///
+<a href=#759 id=759 data-nosnippet>759</a>    /// # Errors
+<a href=#760 id=760 data-nosnippet>760</a>    ///
+<a href=#761 id=761 data-nosnippet>761</a>    /// Returns a `NOT_FOUND`-classed error (with `name` in the message) if no
+<a href=#762 id=762 data-nosnippet>762</a>    /// snapshot with that name is registered.
+<a href=#763 id=763 data-nosnippet>763</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#764 id=764 data-nosnippet>764</a>    </span><span class="kw">pub fn </span>delete_snapshot(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#765 id=765 data-nosnippet>765</a>        <span class="self">self</span>.snapshots.remove(name)
+<a href=#766 id=766 data-nosnippet>766</a>    }
+<a href=#767 id=767 data-nosnippet>767</a>}
+<a href=#768 id=768 data-nosnippet>768</a>
+<a href=#769 id=769 data-nosnippet>769</a><span class="attr">#[cfg(test)]
+<a href=#770 id=770 data-nosnippet>770</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
