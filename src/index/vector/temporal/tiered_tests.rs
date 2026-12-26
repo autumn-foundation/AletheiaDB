@@ -409,3 +409,73 @@ proptest! {
         prop_assert!(index.tier_stats().recent_snapshots <= window);
     }
 }
+
+/// What the vectors of a node in a time range look like, as `(time, bits)`.
+type Evolution = Vec<(i64, Vec<u32>)>;
+
+fn evolution(index: &TemporalVectorIndex, node: u64, from: i64, to: i64) -> Evolution {
+    index
+        .semantic_evolution(id(node), TimeRange::new(ts(from), ts(to)).unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|(t, v)| (t.wallclock(), v.iter().map(|x| x.to_bits()).collect()))
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// The evolution of every node, in every kind of range, is what a full
+    /// copy of the state at each snapshot gives: whichever tier holds the
+    /// snapshots, across a retention drop, a compaction and a removal.
+    #[test]
+    fn evolution_matches_a_model(
+        commits in prop::collection::vec(prop::collection::vec(op(), 1..4), 1..60),
+        window in 1usize..8,
+        max_snapshots in 1usize..50,
+        compact_after in prop::option::of(1usize..60),
+        spans in prop::collection::vec((0i64..620, 0i64..620), 1..6),
+    ) {
+        let index =
+            TemporalVectorIndex::with_tiers_at(config(max_snapshots, 4), tiers(window), ts(0))
+                .unwrap();
+        let mut model: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
+        let mut states: Vec<(i64, BTreeMap<u64, Vec<u32>>)> = Vec::new();
+        for (i, ops) in commits.iter().enumerate() {
+            let t = (i as i64 + 1) * 10;
+            for op in ops {
+                match *op {
+                    Op::Add(n, s) => {
+                        index.add(id(n), &vector(s), ts(t)).unwrap();
+                        model.insert(n, vector(s).iter().map(|x| x.to_bits()).collect());
+                    }
+                    Op::Remove(n) => {
+                        index.remove(id(n), ts(t)).unwrap();
+                        model.remove(&n);
+                    }
+                }
+            }
+            index.on_transaction_at(ts(t)).unwrap();
+            states.push((t, model.clone()));
+            if compact_after == Some(i) {
+                index.timeline.write().compact_now().unwrap();
+            }
+        }
+        let retained = &states[states.len().saturating_sub(max_snapshots)..];
+        let all = std::iter::once((0, i64::MAX - 1));
+        for (a, b) in all.chain(spans) {
+            let (from, to) = (a.min(b), a.max(b) + 1);
+            // Node 12 is never written.
+            for node in 1..=12 {
+                let expected: Evolution = retained
+                    .iter()
+                    .filter(|(t, _)| (from..=to).contains(t))
+                    .filter_map(|(t, state)| Some((*t, state.get(&node)?.clone())))
+                    .collect();
+                prop_assert_eq!(
+                    evolution(&index, node, from, to), expected, "node {} {}..={}", node, from, to
+                );
+            }
+        }
+    }
+}

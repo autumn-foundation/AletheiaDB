@@ -238,10 +238,23 @@ impl AletheiaDB {
                 // The node is still read-only here, so no commit can race
                 // the rebuild.
                 self.rebuild_unique_reservations();
-                if let Err(e) = self.log_replicated_constraints() {
-                    report.index_persist_error = Some(format!(
-                        "the replicated unique constraints were not written to the local WAL: {e}"
-                    ));
+                match self.log_replicated_constraints() {
+                    // The WAL holds the set now. A file that stays behind does
+                    // no harm: the WAL records are later than its `local_lsn`.
+                    Ok(()) => {
+                        if let Some(manager) = &self.persistence_manager {
+                            let _ = manager.remove_replicated_constraints();
+                        }
+                    }
+                    Err(e) => {
+                        report.index_persist_error = Some(format!(
+                            "the replicated unique constraints were not written to the local \
+                             WAL: {e}"
+                        ));
+                    }
+                }
+                if let Some(tracker) = &self.persistence_tracker {
+                    tracker.stop_following_primary();
                 }
 
                 if let (Some(manager), Some(tracker)) =

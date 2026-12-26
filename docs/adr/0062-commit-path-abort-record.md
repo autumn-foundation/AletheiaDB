@@ -38,7 +38,9 @@ Some earlier documents said that it did. Those documents are corrected.
    and the commit clock is already released. Other transactions can read the
    writes and commit on top of them. If recovery dropped the band, those
    transactions would refer to missing data. So the outcome stays UNKNOWN,
-   and the error says why.
+   and the error says why. The commit path completes the published state
+   before it returns the error: it keeps the unique-constraint reservations
+   and the write quota, and it sends the changefeed records (Issue #4183).
 4. **Two outcomes.** If the record is durable, the error says "Transaction
    aborted: the abort record is durable". Otherwise (write failed, wait
    failed, or `Async`/`AsyncBatched` mode), it says "The durability status is

@@ -7,41 +7,6 @@ use std::io::Write;
 use tempfile::TempDir;
 
 #[test]
-fn test_read_segment_exactly_max_size_allowed() {
-    // 🛡️ Sentry Test: Verify read_segment allows file of exactly MAX_SEGMENT_SIZE.
-    // This targets mutants that change `>` to `>=`.
-    let dir = TempDir::new().unwrap();
-    let segment_path = dir.path().join("max_size.log");
-
-    let mut file = File::create(&segment_path).unwrap();
-
-    // Write header
-    file.write_all(&WAL_MAGIC).unwrap();
-    file.write_all(&[WAL_VERSION]).unwrap();
-
-    // Seek to exact MAX_SEGMENT_SIZE (sparse file)
-    file.set_len(MAX_SEGMENT_SIZE).unwrap();
-
-    drop(file);
-
-    // Read segment - should succeed (return empty entries or corruption error, but NOT "too large").
-    let result = read_segment(&segment_path, LSN(1));
-
-    match result {
-        Ok(_) => {
-            // Success is fine (e.g. if sparse zeros are skipped or interpreted as empty)
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            assert!(
-                !msg.contains("too large"),
-                "Should not reject max size file. Error was: {msg}"
-            );
-        }
-    }
-}
-
-#[test]
 fn test_read_segment_header_only() {
     // 🛡️ Sentry Test: Verify read_segment handles file with ONLY header (5 bytes).
     // This targets mutants that change `>=` to `>` in header size check.

@@ -21,6 +21,7 @@
 
 use crate::core::changefeed_subscription::{ChangeFilter, ChangefeedConfig, Subscription};
 use crate::core::error::Result;
+use crate::core::temporal::Timestamp;
 use crate::db::AletheiaDB;
 
 impl AletheiaDB {
@@ -100,6 +101,11 @@ impl AletheiaDB {
     /// its timestamp but is neither visible nor due for delivery, which the anchor
     /// then skips. The wait is bounded by the commits ahead in the lock queue. The
     /// broadcaster's registry lock is a leaf, so taking it here keeps the lock order.
+    ///
+    /// On a replica the anchor is the newest replicated commit that live delivery has
+    /// passed, not the commit clock. Each read moves the clock to the local time, and a
+    /// replicated commit keeps the earlier timestamp of the primary, so an anchor from
+    /// the clock skips commits that arrive later (Issue #4184).
     fn subscribe_at_frontier(
         &self,
         principal_key: Option<&str>,
@@ -112,13 +118,31 @@ impl AletheiaDB {
             // so no commit can be in flight and the bare frontier is exact.
             Err(_) => self.current_timestamp.load(),
         };
+        // Held across the registration, like `clock`: the applier does not take
+        // `current_timestamp` while it delivers a batch.
+        let mut replica_frontier = self
+            .is_replica()
+            .then(|| self.changefeed.lock_replica_frontier());
+        let frontier = match replica_frontier.as_deref_mut() {
+            Some(known) => *known.get_or_insert_with(|| self.newest_recorded_commit()),
+            None => frontier,
+        };
         let baseline = crate::core::changefeed::ChangeCursor::baseline_after(frontier);
         self.changefeed.subscribe_with_baseline_and_principal(
             filter,
             Some(baseline),
             principal_key.map(str::to_string),
         )
-        // `clock` drops here, after the registration.
+        // Both guards drop here, after the registration.
+    }
+
+    /// The newest commit in the history of this database, or the epoch if it is empty.
+    /// Too early an answer is safe: a token from it repeats changes, and skips none.
+    pub(crate) fn newest_recorded_commit(&self) -> Timestamp {
+        self.historical
+            .read()
+            .newest_transaction_start()
+            .unwrap_or_else(|| Timestamp::from(0))
     }
 
     /// Live changefeed subscription counts per principal bucket (Issue #3678),

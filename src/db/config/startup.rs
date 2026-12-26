@@ -11,8 +11,10 @@ use super::{
 use crate::api::transaction::TxVisibilityManager;
 use crate::config::{AletheiaDBConfig, ReplicationConfig};
 use crate::core::commit_clock::CommitClock;
-use crate::core::error::Result;
+use crate::core::constraint::ConstraintRegistry;
+use crate::core::error::{Result, StorageError};
 use crate::core::id::{IdGenerator, TxIdGenerator};
+use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::temporal::time;
 use crate::db::AletheiaDB;
 use crate::encryption::EncryptionManager;
@@ -291,6 +293,54 @@ fn is_constraint_declaration(entry: &WalEntry) -> bool {
         entry.operation,
         WalOperation::DeclareUniqueConstraint { .. } | WalOperation::DropUniqueConstraint { .. }
     )
+}
+
+/// The unique constraints that this node had as a replica, and the DDL that it
+/// ran after that as a writable database (Issue #4160).
+struct ReplicatedSet {
+    pairs: Vec<(InternedString, InternedString)>,
+    /// Local constraint records that are later than the recorded set.
+    later_ddl: Vec<WalEntry>,
+}
+
+impl ReplicatedSet {
+    /// Reads the recorded set. `None` if this directory was never a replica,
+    /// or was promoted since. `entries` must hold every constraint declaration
+    /// of the local WAL.
+    fn load(manager: &IndexPersistenceManager, entries: &[WalEntry]) -> Result<Option<Self>> {
+        let Some(set) = manager.load_replicated_constraints().map_err(|e| {
+            StorageError::PersistenceError(format!(
+                "cannot read the unique constraints that this replica received, in {}: {e}. \
+                 Bootstrap the replica again. To open it without those constraints, delete the \
+                 file; the node then accepts duplicates if you promote it.",
+                manager.replicated_constraints_path().display()
+            ))
+        })?
+        else {
+            return Ok(None);
+        };
+        let pairs = set
+            .declared
+            .iter()
+            .map(|d| {
+                Ok((
+                    GLOBAL_INTERNER.intern(&d.label)?,
+                    GLOBAL_INTERNER.intern(&d.property)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let later_ddl = entries
+            .iter()
+            .filter(|e| e.lsn.0 >= set.local_lsn && is_constraint_declaration(e))
+            .cloned()
+            .collect();
+        Ok(Some(Self { pairs, later_ddl }))
+    }
+
+    fn apply(&self, registry: &ConstraintRegistry) {
+        registry.restore_replicated_set(&self.pairs);
+        crate::storage::recovery::apply_constraint_declarations(&self.later_ddl, registry);
+    }
 }
 
 /// The LSN below which the index snapshot replaces the WAL entries.
@@ -691,18 +741,21 @@ impl AletheiaDB {
             &self.constraint_registry,
         );
 
+        let replicated = ReplicatedSet::load(manager, &entries)?;
+
         let start_lsn = self.replay_start_lsn(loaded_lsn);
         if start_lsn < complete_from {
             // The manifest was readable before the load, but the snapshot did
             // not load. Read what the first read released.
             drop(entries);
-            return self.replay_startup_entries(self.wal.read_from(start_lsn)?);
+            return self
+                .replay_with_constraints(self.wal.read_from(start_lsn)?, replicated.as_ref());
         }
         // `entries` is sorted by LSN, so this keeps exactly the suffix that
         // `read_from(start_lsn)` gives. If that sort goes, this split breaks.
         let split = entries.partition_point(|entry| entry.lsn < start_lsn);
         entries.drain(..split);
-        self.replay_startup_entries(entries)
+        self.replay_with_constraints(entries, replicated.as_ref())
     }
 
     /// Applies a loaded manifest LSN: the LSN floor, the replication resume
@@ -760,6 +813,16 @@ impl AletheiaDB {
     /// Replays `entries` into storage, rebuilds the unique-constraint
     /// reservations, and moves the id generators past the replayed ids.
     pub(super) fn replay_startup_entries(&self, entries: Vec<WalEntry>) -> Result<()> {
+        self.replay_with_constraints(entries, None)
+    }
+
+    /// [`Self::replay_startup_entries`], with the constraint set that this
+    /// node recorded as a replica, if it did.
+    fn replay_with_constraints(
+        &self,
+        entries: Vec<WalEntry>,
+        replicated: Option<&ReplicatedSet>,
+    ) -> Result<()> {
         // Issue #3746: refuse a pre-v13 (0.1.x) tail before it can corrupt
         // interned labels.
         refuse_pre_v13_wal_tail(&entries)?;
@@ -776,6 +839,11 @@ impl AletheiaDB {
             )?;
         drop(historical);
 
+        // After the replay: the tail can hold constraint records that are older
+        // than the recorded set.
+        if let Some(replicated) = replicated {
+            replicated.apply(&self.constraint_registry);
+        }
         self.rebuild_unique_reservations();
 
         if let Some(max_nid) = max_node_id {

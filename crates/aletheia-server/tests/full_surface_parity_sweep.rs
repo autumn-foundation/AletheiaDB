@@ -37,9 +37,9 @@ const INVENTORY_JSON: &str = include_str!(concat!(
     "/../../tests/parity/inventory.json"
 ));
 
-/// The five #3360 cursorable tools (CLAUDE.md "Cursor continuation for large
+/// The six #3360 cursorable tools (CLAUDE.md "Cursor continuation for large
 /// scans"): `list_nodes`, `find_nodes_at_time`, `get_outgoing_edges`,
-/// `get_incoming_edges`, `traverse`. Inventory carries a `budgetable` flag but
+/// `get_incoming_edges`, `traverse`, `query`. Inventory carries a `budgetable` flag but
 /// no `cursorable` flag, so the cursorable set is pinned here and cross-checked
 /// against the live surface (each must be routable and — since cursoring is a
 /// slow-read behavior — budgetable).
@@ -49,6 +49,7 @@ const CURSORABLE_TOOLS: &[&str] = &[
     "get_outgoing_edges",
     "get_incoming_edges",
     "traverse",
+    "query",
 ];
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -528,7 +529,7 @@ async fn budgetable_and_cursorable_sets_match_inventory() {
     // Cursorable set (#3360): each is routable and — cursoring being a slow-read
     // behavior — also budgetable, so it composes with the token budget.
     let cursorable: BTreeSet<String> = CURSORABLE_TOOLS.iter().map(|s| s.to_string()).collect();
-    assert_eq!(cursorable.len(), 5, "there are exactly 5 cursorable tools");
+    assert_eq!(cursorable.len(), 6, "there are exactly 6 cursorable tools");
     for name in &cursorable {
         assert!(
             live.contains(name),

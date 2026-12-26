@@ -15939,38 +15939,118 @@ mod budget_tests {
         }
     }
 
-    /// A provenance filter drops rows after the page window is taken, so the
-    /// page holds fewer rows than its window. The resume call must cover the
-    /// rest of the window, not just `omitted_count` candidates (Issue #4094).
+    /// A provenance filter drops rows after the page window is taken, so row
+    /// `n` of the page is not candidate `offset + n`. The resume call must
+    /// start at the first dropped row and stop where the window stopped
+    /// (Issues #4094 and #4164).
     #[test]
-    fn truncated_filtered_page_resume_loses_no_rows() {
+    fn truncated_filtered_page_resume_neither_loses_nor_repeats_rows() {
         let server = create_test_server();
-        for i in 0..24 {
+        let mut ids = Vec::new();
+        for i in 0..25 {
+            let source = if i % 2 == 0 { "noise" } else { "wanted" };
+            let (node, e) = dispatch_json(
+                &server,
+                "create_node",
+                json!({ "label": "P", "properties": { "bio": "x".repeat(400), "k": 1 },
+                        "provenance": { "source": source } }),
+            );
+            assert!(!e, "seed failed: {node}");
+            ids.push(node["id"].as_u64().expect("id"));
+        }
+        for pair in ids.windows(2) {
+            let (edge, e) = dispatch_json(
+                &server,
+                "create_edge",
+                json!({ "source_id": pair[0], "target_id": pair[1], "label": "K",
+                        "properties": {} }),
+            );
+            assert!(!e, "seed edge failed: {edge}");
+        }
+
+        for (tool, mut args) in [
+            ("list_nodes", json!({ "label": "P" })),
+            ("list_nodes", json!({ "label": "P", "namespace": "all" })),
+            (
+                "list_nodes",
+                json!({ "label": "P", "namespace": "all",
+                        "property_key": "k", "property_value": 1 }),
+            ),
+            (
+                "traverse",
+                json!({ "start_node_id": ids[0], "edge_label": "K", "depth": 10 }),
+            ),
+        ] {
+            args["limit"] = json!(8);
+            args["offset"] = json!(1);
+            args["provenance_source"] = json!("wanted");
+            let (page, e) = dispatch_json(&server, tool, args.clone());
+            assert!(!e, "{args}: {page}");
+            let wanted = page_row_ids(&page);
+            assert_eq!(wanted.len(), 4, "{args}: half of the window matches");
+
+            let mut truncated_pages = 0;
+            for tokens in (200..1500).step_by(50) {
+                let mut budgeted = args.clone();
+                budgeted["max_response_tokens"] = json!(tokens);
+                let (cut, e) = dispatch_json(&server, tool, budgeted);
+                let Some(handle) = (!e).then(|| truncation_handle(&cut)).flatten() else {
+                    continue;
+                };
+                truncated_pages += 1;
+                assert_eq!(cut["next_offset"], handle["arguments"]["offset"]);
+                let (rest, e) = dispatch_json(&server, tool, handle["arguments"].clone());
+                assert!(!e, "{args}: resume call failed: {rest}");
+
+                let mut rows = page_row_ids(&cut);
+                rows.extend(page_row_ids(&rest));
+                assert_eq!(rows, wanted, "{args} at {tokens} tokens: {handle}");
+                assert_eq!(rest["next_offset"], page["next_offset"], "{args}");
+            }
+            assert!(truncated_pages > 0, "{args}: no budget cut the page");
+        }
+    }
+
+    /// The scoped `traverse` takes its window before it filters, too.
+    #[test]
+    fn truncated_scoped_traverse_resume_neither_loses_nor_repeats_rows() {
+        let server = create_test_server();
+        let mut ids = Vec::new();
+        for i in 0..13 {
             let source = if i % 2 == 0 { "noise" } else { "wanted" };
             let (node, e) = dispatch_json(
                 &server,
                 "create_node",
                 json!({ "label": "P", "properties": { "bio": "x".repeat(400) },
-                        "provenance": { "source": source } }),
+                        "namespace": "agent:a", "provenance": { "source": source } }),
             );
             assert!(!e, "seed failed: {node}");
+            ids.push(node["id"].as_u64().expect("id"));
         }
-        let args = json!({ "label": "P", "limit": 12, "provenance_source": "wanted" });
-        let (page, _) = dispatch_json(&server, "list_nodes", args.clone());
+        for pair in ids.windows(2) {
+            let (edge, e) = dispatch_json(
+                &server,
+                "create_edge",
+                json!({ "source_id": pair[0], "target_id": pair[1], "label": "K",
+                        "properties": {}, "namespace": "agent:a" }),
+            );
+            assert!(!e, "seed edge failed: {edge}");
+        }
+        let args = json!({ "start_node_id": ids[0], "edge_label": "K", "depth": 10,
+                           "namespace": "agent:a", "limit": 8, "provenance_source": "wanted" });
+        let (page, e) = dispatch_json(&server, "traverse", args.clone());
+        assert!(!e, "{page}");
         let wanted = page_row_ids(&page);
-        assert_eq!(wanted.len(), 6, "half of the window matches");
+        assert_eq!(wanted.len(), 4, "{page}");
 
         let mut budgeted = args;
         budgeted["max_response_tokens"] = json!(700);
-        let (cut, e) = dispatch_json(&server, "list_nodes", budgeted);
+        let (cut, e) = dispatch_json(&server, "traverse", budgeted);
         assert!(!e, "{cut}");
         let handle = truncation_handle(&cut).expect("the budget must cut the page");
-        let (rest, _) = dispatch_json(&server, "list_nodes", handle["arguments"].clone());
-
+        let (rest, _) = dispatch_json(&server, "traverse", handle["arguments"].clone());
         let mut rows = page_row_ids(&cut);
         rows.extend(page_row_ids(&rest));
-        rows.sort_unstable();
-        rows.dedup();
         assert_eq!(rows, wanted, "{handle}");
     }
 
@@ -16742,17 +16822,18 @@ mod cursor_tests {
         assert_eq!(seen, expected);
     }
 
-    // AC7: the query tool refuses cursor paging with a structured
-    // unsupported_construct-class error rather than silently falling back.
+    // AC7: a sorted query has no resumable order, so the query tool refuses to
+    // page it with a structured unsupported_construct-class error rather than
+    // silently falling back.
     #[test]
-    fn query_tool_cursor_is_unsupported_not_silent() {
+    fn query_tool_cursor_over_order_by_is_unsupported_not_silent() {
         let server = create_test_server();
         let v = call(
             &server,
             "query",
             serde_json::json!({
                 "language": "aql",
-                "query": "MATCH (n:Person) RETURN n",
+                "query": "MATCH (n:Person) RETURN n ORDER BY n.name",
                 "use_cursor": true
             }),
         );
@@ -16991,7 +17072,10 @@ mod cursor_tests {
         // name is the pre-update value (snapshot state), not "UPDATED...".
         let mut args = serde_json::json!({"cursor": cursor});
         let mut found_name: Option<String> = None;
+        let mut pages = 0;
         loop {
+            pages += 1;
+            assert!(pages < 100, "the scan does not end");
             let v = call(&server, "list_nodes", args.clone());
             for n in v["nodes"].as_array().unwrap() {
                 if n["id"].as_u64().unwrap() == target {

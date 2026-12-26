@@ -1617,7 +1617,6 @@ impl CurrentStorage {
     /// Such a predicate runs under the read lock of the index. A replica apply
     /// holds the gate while it writes to the index, so a gated read here could
     /// deadlock with it.
-    #[cfg(feature = "mcp-server")]
     #[inline]
     pub(crate) fn node_has_label_ungated(
         &self,
@@ -1738,8 +1737,8 @@ impl CurrentStorage {
         let stats = self.get_or_create_filter_stats(label);
         let multiplier = stats.get_adaptive_multiplier();
         let candidates = ((k as f64 * multiplier) as usize)
-            .max(k + MIN_ABSOLUTE_OVERFETCH)
-            .min(k + MAX_ABSOLUTE_OVERFETCH);
+            .max(k.saturating_add(MIN_ABSOLUTE_OVERFETCH))
+            .min(k.saturating_add(MAX_ABSOLUTE_OVERFETCH));
 
         (candidates, stats)
     }
@@ -2566,6 +2565,19 @@ impl CurrentStorage {
     pub fn on_temporal_vector_transaction_at(&self, commit_time: Timestamp) -> Result<()> {
         for (_, index) in self.collect_temporal_vector_indexes() {
             index.on_transaction_at(commit_time)?;
+        }
+        Ok(())
+    }
+
+    /// Make the vector snapshots that the anchors of the commit at
+    /// `commit_time` asked for (Issue #4227).
+    ///
+    /// Call it for every commit, also one with no vector, when all its writes
+    /// are applied. Hold the `historical` write guard, so that no vector of a
+    /// later commit gets into the snapshot.
+    pub(crate) fn create_requested_vector_snapshots(&self, commit_time: Timestamp) -> Result<()> {
+        for (_, index) in self.collect_temporal_vector_indexes() {
+            index.create_requested_snapshot(commit_time)?;
         }
         Ok(())
     }

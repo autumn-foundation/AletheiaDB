@@ -44,8 +44,10 @@ use crate::core::interning::InternedString;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::Timestamp;
 use crate::core::{EdgeId, NodeId};
+use crate::query::executor::instants::ValidInstants;
 
 use super::iterators::ResultIterator;
+use crate::query::plan::TemporalContext;
 
 /// Score threshold above which results are highlighted green in display output.
 #[cfg(not(target_arch = "wasm32"))]
@@ -211,6 +213,10 @@ pub struct QueryRow {
     /// `None` for the overwhelming common case (no edge variable referenced), so
     /// those rows are byte-identical to their prior form.
     pub edge: Option<Edge>,
+    /// The instants of a `BETWEEN` range at which every node and edge matched
+    /// so far is valid (Issue #4149). A traversal under a range sets it, and
+    /// the next hop starts from it. `None` before the first such hop.
+    pub(crate) valid_instants: Option<Box<ValidInstants>>,
     /// The edges that the earlier hops of this row's pattern crossed. A later
     /// hop does not cross them again (relationship uniqueness, Issue #4100).
     ///
@@ -255,6 +261,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            valid_instants: None,
             crossed: None,
             entity_names: Vec::new(),
         }
@@ -288,6 +295,7 @@ impl QueryRow {
             columns: Some(columns),
             bindings: None,
             edge: None,
+            valid_instants: None,
             crossed: None,
             entity_names: Vec::new(),
         }
@@ -315,6 +323,7 @@ impl QueryRow {
             columns,
             bindings: Some(bindings),
             edge: None,
+            valid_instants: None,
             crossed: None,
             entity_names: Vec::new(),
         }
@@ -342,6 +351,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            valid_instants: None,
             crossed: None,
             entity_names: Vec::new(),
         }
@@ -358,6 +368,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            valid_instants: None,
             crossed: None,
             entity_names: Vec::new(),
         }
@@ -402,12 +413,31 @@ impl QueryRow {
 /// or use convenience methods like `collect_all()` to exhaust it immediately.
 pub struct QueryResults {
     iterator: Box<dyn ResultIterator>,
+    temporal_context: Option<TemporalContext>,
 }
 
 impl QueryResults {
     /// Create a new stream of results from a boxed iterator.
     pub(crate) fn new(iterator: Box<dyn ResultIterator>) -> Self {
-        QueryResults { iterator }
+        QueryResults {
+            iterator,
+            temporal_context: None,
+        }
+    }
+
+    /// Record the time the plan read at.
+    pub(crate) fn with_temporal_context(mut self, context: Option<TemporalContext>) -> Self {
+        self.temporal_context = context;
+        self
+    }
+
+    /// The time the rows were read at, with both dimensions of an `AS OF`
+    /// resolved. `None` for a read of the current state.
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn temporal_context(&self) -> Option<&TemporalContext> {
+        self.temporal_context
+            .as_ref()
+            .filter(|context| context.pins_time())
     }
 
     /// The underlying iterator, to wrap it in another operator (for example
@@ -1010,6 +1040,7 @@ impl QueryResults {
                 columns: row_columns,
                 bindings: _,
                 edge: _,
+                valid_instants: _,
                 crossed: _,
                 entity_names: _,
             } = row;
@@ -1168,6 +1199,7 @@ impl QueryResults {
                 columns: _,
                 bindings: _,
                 edge: _,
+                valid_instants: _,
                 crossed: _,
                 entity_names: _,
             } = row;

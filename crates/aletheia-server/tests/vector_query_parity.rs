@@ -486,16 +486,16 @@ async fn query_parse_error_kind_preserved() {
 }
 
 #[tokio::test]
-async fn query_cursor_request_is_unsupported_construct() {
+async fn query_cursor_over_order_by_is_unsupported_construct() {
     let fx = fixture();
     let client = build_server_client(fx.db.clone(), fx.store.clone(), AuthMode::Required);
     let server = mcp_server(&fx.db);
-    // Cursor paging is not supported for the `query` tool in v1 — no silent
-    // fallback; a structured `unsupported_construct` is returned.
+    // A sorted query cannot be paged — no silent fallback; a structured
+    // `unsupported_construct` is returned.
     assert_query_error_kind(
         &client,
         &server,
-        json!({ "language": "aql", "query": "MATCH (n:Person) RETURN n", "use_cursor": true }),
+        json!({ "language": "aql", "query": "MATCH (n:Person) RETURN n ORDER BY n.name", "use_cursor": true }),
         "unsupported_construct",
     )
     .await;

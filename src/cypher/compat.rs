@@ -846,6 +846,13 @@ fn supported_parse_cases() -> Vec<Case> {
             "MATCH (d:Document) RETURN d, vector.cosine(d.embedding, [0.1, 0.2, 0.3]) AS score ORDER BY score DESC LIMIT 10",
             Parses,
         ),
+        // #4187: the score does not have to be the sort key.
+        Case::new(
+            "vector",
+            "score_alias_projection_unordered",
+            "MATCH (d:Document) RETURN d, vector.cosine(d.embedding, [0.1, 0.2, 0.3]) AS score",
+            Parses,
+        ),
     ]
 }
 

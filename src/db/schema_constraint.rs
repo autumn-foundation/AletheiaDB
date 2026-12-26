@@ -40,9 +40,6 @@ use bitcode::{Decode, Encode};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Maximum sidecar size accepted on load (DoS guard).
-const MAX_SIDECAR_BYTES: u64 = 64 * 1024 * 1024;
-
 /// Current sidecar format version.
 const SIDECAR_VERSION: u16 = 1;
 
@@ -93,8 +90,6 @@ pub(crate) fn load_sidecar(path: &Path, registry: &ConstraintRegistry) {
 
     match crate::storage::index_persistence::common::load_encoded_with_crc::<SchemaConstraintSidecar>(
         path,
-        MAX_SIDECAR_BYTES,
-        "schema constraints",
     ) {
         Ok(sidecar) => {
             // Validate the format version before importing (FIX-3): a

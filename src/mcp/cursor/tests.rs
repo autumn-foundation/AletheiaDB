@@ -3,7 +3,7 @@ use super::*;
 fn seed(tool: &str) -> CursorPayload {
     CursorPayload::seed(
         tool,
-        (1_000, 2_000),
+        (Timestamp::from(1_000), Timestamp::from(2_000)),
         10,
         serde_json::json!({"label": "Person"}),
     )
@@ -12,7 +12,7 @@ fn seed(tool: &str) -> CursorPayload {
 #[test]
 fn round_trips_a_valid_token() {
     let mgr = CursorManager::new();
-    let token = mgr.issue(seed("list_nodes")).expect("issue");
+    let (token, _) = mgr.issue(seed("list_nodes")).expect("issue");
     let decoded = mgr.decode(&token, "list_nodes").expect("decode");
     assert_eq!(decoded.tool, "list_nodes");
     assert_eq!(decoded.svt, 1_000);
@@ -26,7 +26,7 @@ fn round_trips_a_valid_token() {
 #[test]
 fn token_is_printable_bounded_and_escape_free() {
     let mgr = CursorManager::new();
-    let token = mgr.issue(seed("list_nodes")).expect("issue");
+    let (token, _) = mgr.issue(seed("list_nodes")).expect("issue");
     assert!(token.starts_with(TOKEN_PREFIX));
     assert!(token.len() < MAX_TOKEN_LEN);
     // base64url + '.' + prefix chars only: safe to embed verbatim in JSON,
@@ -42,7 +42,7 @@ fn token_is_printable_bounded_and_escape_free() {
 #[test]
 fn tampered_payload_is_rejected_as_invalid_argument() {
     let mgr = CursorManager::new();
-    let token = mgr.issue(seed("list_nodes")).expect("issue");
+    let (token, _) = mgr.issue(seed("list_nodes")).expect("issue");
     // Flip a character in the payload segment.
     let body = token.strip_prefix(TOKEN_PREFIX).unwrap();
     let (payload_b64, sig_b64) = body.split_once('.').unwrap();
@@ -82,7 +82,7 @@ fn garbage_and_wrong_prefix_tokens_are_invalid_argument() {
 fn cursor_from_another_server_fails_signature() {
     let a = CursorManager::new();
     let b = CursorManager::new();
-    let token = a.issue(seed("list_nodes")).expect("issue");
+    let (token, _) = a.issue(seed("list_nodes")).expect("issue");
     // A different process/secret cannot verify a's token.
     let err = b.decode(&token, "list_nodes").expect_err("must reject");
     assert_eq!(err.code(), McpErrorCode::InvalidArgument);
@@ -91,7 +91,7 @@ fn cursor_from_another_server_fails_signature() {
 #[test]
 fn cursor_replayed_against_wrong_tool_is_rejected() {
     let mgr = CursorManager::new();
-    let token = mgr.issue(seed("list_nodes")).expect("issue");
+    let (token, _) = mgr.issue(seed("list_nodes")).expect("issue");
     let err = mgr
         .decode(&token, "find_nodes_at_time")
         .expect_err("must reject cross-tool replay");
@@ -102,7 +102,7 @@ fn cursor_replayed_against_wrong_tool_is_rejected() {
 fn expired_cursor_is_failed_precondition() {
     // Zero TTL -> any token is already expired on decode.
     let mgr = CursorManager::with_config(Duration::from_secs(0), 128);
-    let token = mgr.issue(seed("list_nodes")).expect("issue");
+    let (token, _) = mgr.issue(seed("list_nodes")).expect("issue");
     let err = mgr.decode(&token, "list_nodes").expect_err("must reject");
     assert_eq!(err.code(), McpErrorCode::FailedPrecondition);
     assert!(!err.is_retriable());
@@ -123,11 +123,11 @@ fn continuation_pages_reuse_the_scan_slot_and_do_not_consume_the_cap() {
     // Cap of 1: a single scan must be able to page many times without
     // tripping the cap, because continuation reuses the scan's cursor id.
     let mgr = CursorManager::with_config(DEFAULT_CURSOR_TTL, 1);
-    let first = mgr.issue(seed("list_nodes")).expect("first page");
+    let (first, _) = mgr.issue(seed("list_nodes")).expect("first page");
     let mut decoded = mgr.decode(&first, "list_nodes").expect("decode first");
     for page in 0..50u64 {
         decoded.after = Some(page + 1);
-        let token = mgr
+        let (token, _) = mgr
             .issue(decoded.clone())
             .expect("continuation must not trip the cap");
         decoded = mgr

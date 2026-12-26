@@ -1,7 +1,7 @@
 //! Observers for reacting to storage events.
 //!
 //! This module implements the `StorageObserver` adapter for the temporal vector index,
-//! enabling automatic snapshot creation when graph anchors are created.
+//! which asks for a snapshot when a graph anchor is created.
 
 use super::TemporalVectorIndex;
 use crate::core::error::Result;
@@ -11,12 +11,12 @@ use std::sync::Arc;
 #[cfg(feature = "observability")]
 use tracing;
 
-/// Observer that triggers vector snapshot creation on graph anchor events.
+/// Observer that asks for a vector snapshot on graph anchor events.
 ///
 /// This implements the `StorageObserver` trait to listen for `NodeAnchorCreated`
-/// events from the historical storage layer. When an anchor is created, this
-/// observer ensures a corresponding vector snapshot is created, maintaining
-/// alignment between graph history and vector history.
+/// events from the historical storage layer. An anchor is created in the middle
+/// of a commit, so this observer makes no snapshot. It asks for one, and the
+/// commit makes it when all its vectors are in the index (Issue #4227).
 ///
 /// # Architecture
 ///
@@ -24,7 +24,7 @@ use tracing;
 /// and the vector index (TemporalVectorIndex).
 ///
 /// ```text
-/// HistoricalStorage -> StorageEvent::NodeAnchorCreated -> VectorIndexObserver -> TemporalVectorIndex::create_snapshot_for_anchor
+/// HistoricalStorage -> StorageEvent::NodeAnchorCreated -> VectorIndexObserver -> TemporalVectorIndex::request_snapshot_for_anchor
 /// ```
 pub struct VectorIndexObserver {
     index: Arc<TemporalVectorIndex>,
@@ -47,17 +47,16 @@ impl StorageObserver for VectorIndexObserver {
             } => {
                 #[cfg(feature = "observability")]
                 tracing::debug!(
-                    "VectorIndexObserver: NodeAnchorCreated at {}, triggering snapshot",
+                    "VectorIndexObserver: NodeAnchorCreated at {}, requesting snapshot",
                     timestamp
                 );
 
-                // Trigger snapshot creation aligned with this anchor
-                let snapshot_id = self.index.create_snapshot_for_anchor(*timestamp)?;
+                let snapshot_id = self.index.request_snapshot_for_anchor(*timestamp);
 
                 #[cfg(feature = "observability")]
                 if let Some(id) = snapshot_id {
                     tracing::info!(
-                        "Created vector snapshot {} aligned with anchor version {}",
+                        "Requested vector snapshot {} aligned with anchor version {}",
                         id,
                         version_id
                     );
@@ -75,7 +74,7 @@ impl StorageObserver for VectorIndexObserver {
             StorageEvent::EdgeAnchorCreated { timestamp, .. } => {
                 // Also trigger for edge anchors if we support edge vectors in the future
                 // For now, we sync on edge anchors too to keep time alignment
-                self.index.create_snapshot_for_anchor(*timestamp)?;
+                self.index.request_snapshot_for_anchor(*timestamp);
                 Ok(())
             }
             // Ignore other events

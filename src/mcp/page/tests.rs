@@ -144,7 +144,7 @@ prop_compose! {
         label in ".*",
         transaction_time_range in time_range(),
         valid_time_range in time_range(),
-        namespace in "[a-z]{1,8}",
+        namespace in "[a-z]{1,8}".prop_filter("`all` is reserved", |name| name != "all"),
     ) -> ChangeRecord {
         ChangeRecord {
             entity_id,

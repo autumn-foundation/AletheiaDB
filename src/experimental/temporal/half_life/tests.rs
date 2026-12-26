@@ -1,6 +1,7 @@
 //! Pure-estimator unit tests (no database) for the Kaplan–Meier core and the
 //! `summarize` seam (Issue #3377); the cohort/freshness/staleness/as-of
-//! coverage lives in the gated `tests/half_life_e2e.rs` integration file.
+//! coverage lives in the gated `tests/half_life_e2e.rs` integration file. The
+//! lifespan rules are tested here on hand-made versions.
 //! These assert concrete expected values against the (green) Stage-B
 //! implementation plus the Fix-A correctness/validation hardening.
 
@@ -337,3 +338,85 @@ fn cache_is_bounded_under_many_as_of_entries() {
 // without the flag. That property is enforced by `just check-features` and
 // the CI matrix job that builds *without* `semantic-temporal` — a compile-out
 // guarantee, not something a runtime assertion can observe.
+
+// ---- Lifespans of one entity's versions (Issue #4204) ----------------------
+
+/// A version holding `pairs` from `from_day` until `to_day` (`None` = open).
+fn version(pairs: &[(&str, i64)], from_day: i64, to_day: Option<i64>) -> VersionInfo {
+    use crate::core::id::VersionId;
+    use crate::core::property::PropertyMapBuilder;
+    use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, TimeRange};
+
+    let at = |day: i64| Timestamp::new(day * DAY_US, 0).unwrap();
+    let valid = TimeRange::new(at(from_day), to_day.map_or(TIMESTAMP_MAX, at)).unwrap();
+    VersionInfo {
+        version_number: 1,
+        version_id: VersionId::new(1).unwrap(),
+        temporal: BiTemporalInterval::new(valid, TimeRange::from(at(from_day))),
+        properties: pairs
+            .iter()
+            .fold(PropertyMapBuilder::new(), |b, (k, v)| b.insert(k, *v))
+            .build(),
+        label: "City".to_string(),
+        provenance: None,
+    }
+}
+
+/// The completed lifespans and the start of the running one, in days.
+fn lifespan_days(versions: &[VersionInfo], key: Option<&str>) -> (Vec<i64>, Option<i64>) {
+    let lifespans = lifespans_from_versions(&versions.iter().collect::<Vec<_>>(), key);
+    let completed = lifespans.completed.iter();
+    (
+        completed.map(|o| o.duration_micros / DAY_US).collect(),
+        lifespans.running.map(|start| start / DAY_US),
+    )
+}
+
+#[test]
+fn only_a_changed_record_ends_an_entity_lifespan() {
+    let first = [("pop", 1), ("area", 9)];
+    let then = |pairs| lifespan_days(&[version(&first, 1, None), version(pairs, 5, None)], None);
+
+    assert_eq!(then(&first), (vec![], Some(1)), "restated");
+    assert_eq!(then(&[("pop", 2), ("area", 9)]), (vec![4], Some(5)));
+    assert_eq!(then(&[("pop", 1)]), (vec![4], Some(5)), "removed");
+    assert_eq!(
+        then(&[("pop", 1), ("area", 9), ("mayor", 3)]),
+        (vec![4], Some(5)),
+        "added"
+    );
+}
+
+#[test]
+fn engine_bookkeeping_is_not_part_of_the_record() {
+    use crate::core::namespace::NAMESPACE_KEY;
+    let versions = [
+        version(&[("pop", 1), (NAMESPACE_KEY, 1)], 1, None),
+        version(&[("pop", 1), (NAMESPACE_KEY, 2)], 5, None),
+    ];
+    assert_eq!(lifespan_days(&versions, None), (vec![], Some(1)));
+}
+
+#[test]
+fn only_its_own_value_ends_a_property_lifespan() {
+    let versions = [
+        version(&[("pop", 1)], 1, None),
+        version(&[("pop", 1), ("area", 9)], 5, None),
+        version(&[("pop", 2), ("area", 9)], 8, None),
+    ];
+    assert_eq!(lifespan_days(&versions, Some("pop")), (vec![7], Some(8)));
+    assert_eq!(lifespan_days(&versions, Some("area")), (vec![], Some(5)));
+    assert_eq!(lifespan_days(&versions, Some("mayor")), (vec![], None));
+}
+
+#[test]
+fn the_same_value_after_a_retraction_begins_a_new_lifespan() {
+    let versions = [
+        version(&[("pop", 1)], 1, None),
+        version(&[("pop", 1)], 1, Some(4)),
+        version(&[("pop", 1)], 9, None),
+    ];
+    for key in [None, Some("pop")] {
+        assert_eq!(lifespan_days(&versions, key), (vec![3], Some(9)));
+    }
+}
