@@ -136,6 +136,11 @@ let results = db.query()
 - Graph+Vector hybrid: <20ms
 - Full hybrid (temporal): <30ms
 
+A large query runs on all cores by default: scans, filters, hops, counts,
+aggregates, `DISTINCT`, `ORDER BY ... LIMIT` and vector ranking over a scan. The
+rows and their order do not change
+([ADR-0087](adr/0087-one-query-uses-several-cores.md)).
+
 **See [docs/guides/hybrid-query-guide.md](guides/hybrid-query-guide.md) for complete guide.**
 
 ### Tiered Storage

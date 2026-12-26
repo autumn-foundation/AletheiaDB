@@ -633,6 +633,7 @@ pub(super) fn assemble(
         chain: None,
         // Issue #3368: engine query limits come from the unified config.
         query_limits: config.query_limits.clone(),
+        query_parallelism: config.query_parallelism,
         limit_counters: Arc::new(crate::query::limits::LimitCounters::default()),
         #[cfg(not(target_arch = "wasm32"))]
         replication: Arc::new(std::sync::Mutex::new(None)),

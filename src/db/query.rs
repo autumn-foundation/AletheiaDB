@@ -1,6 +1,7 @@
 //! Query builder and execution entry points.
 //!
 //! Provides access to the query planner, AQL execution, and hybrid search methods.
+use crate::config::QueryParallelism;
 use crate::core::error::{QueryError, Result, ResultExt};
 use crate::core::id::NodeId;
 use crate::core::temporal::Timestamp;
@@ -355,6 +356,7 @@ impl AletheiaDB {
             Arc::clone(&self.current),
             Arc::clone(&self.historical),
             ExecutionConfig {
+                parallel: self.query_parallelism == QueryParallelism::Auto,
                 limits,
                 counters: Some(Arc::clone(&self.limit_counters)),
                 ..ExecutionConfig::default()

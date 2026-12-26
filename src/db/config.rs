@@ -883,6 +883,7 @@ impl AletheiaDB {
                 // engine default (enabled, generous ceilings — a no-op for
                 // any query small enough to appear in a test suite).
                 query_limits: crate::query::limits::EngineQueryLimitsConfig::default(),
+                query_parallelism: crate::config::QueryParallelism::default(),
                 limit_counters: Arc::new(crate::query::limits::LimitCounters::default()),
                 #[cfg(not(target_arch = "wasm32"))]
                 replication: Arc::new(std::sync::Mutex::new(None)),

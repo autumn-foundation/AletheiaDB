@@ -1102,6 +1102,21 @@ impl Default for ReplicationConfigBuilder {
     }
 }
 
+/// Whether a large query runs on several cores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+#[non_exhaustive]
+pub enum QueryParallelism {
+    /// Split a large scan, and the filters and hops over it, across all cores.
+    /// The rows and their order do not change.
+    #[default]
+    Auto,
+    /// Run each query on one core, except one that asks for more with
+    /// [`QueryBuilder::parallel`](crate::query::QueryBuilder::parallel).
+    Off,
+}
+
 /// Unified configuration for AletheiaDB.
 ///
 /// This consolidates all configuration settings for the database,
@@ -1146,6 +1161,8 @@ pub struct AletheiaDBConfig {
     /// Defaults to [`EngineQueryLimitsConfig::default`](crate::query::limits::EngineQueryLimitsConfig::default)
     /// (enabled, generous ceilings) so existing behavior is unaffected.
     pub query_limits: crate::query::limits::EngineQueryLimitsConfig,
+    /// Whether a large query runs on several cores. On by default.
+    pub query_parallelism: QueryParallelism,
     /// Asynchronous replication (TCP transport) configuration (Issue #3355,
     /// Slice C). Disabled by default (both `listen_addr` and `primary_addr`
     /// unset), so a database's behavior is unchanged unless an operator opts
@@ -1249,6 +1266,12 @@ impl AletheiaDBConfigBuilder {
         query_limits_config: crate::query::limits::EngineQueryLimitsConfig,
     ) -> Self {
         self.config.query_limits = query_limits_config;
+        self
+    }
+
+    /// Set whether a large query runs on several cores.
+    pub fn query_parallelism(mut self, query_parallelism: QueryParallelism) -> Self {
+        self.config.query_parallelism = query_parallelism;
         self
     }
 
