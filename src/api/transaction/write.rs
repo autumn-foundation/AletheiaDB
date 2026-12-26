@@ -82,6 +82,7 @@ use std::time::Instant;
 
 mod apply;
 pub(crate) mod cas;
+mod chain_seal;
 mod conflict;
 pub(crate) mod constraint;
 mod in_flight;
@@ -206,6 +207,10 @@ pub struct WriteTransaction {
     /// current or the historical tier.
     #[cfg(feature = "audit-export")]
     pub(crate) sealing: Option<crate::db::crypto_shred::SealingContext>,
+
+    /// Provenance hash chain that seals this transaction's versions
+    /// (Issue #3351). `None` when the chain is off, which is the default.
+    pub(crate) chain: Option<Arc<crate::provenance_chain::ProvenanceChain>>,
 }
 
 impl WriteTransaction {
@@ -350,6 +355,7 @@ impl WriteTransaction {
             changefeed: None,
             #[cfg(feature = "audit-export")]
             sealing: None,
+            chain: None,
         }
     }
 
@@ -431,6 +437,17 @@ impl WriteTransaction {
         sealing: crate::db::crypto_shred::SealingContext,
     ) -> Self {
         self.sealing = Some(sealing);
+        self
+    }
+
+    /// Attach the parent database's provenance hash chain (Issue #3351, called
+    /// by the DB layer), so that every commit is sealed, also one that a caller
+    /// makes with [`commit`](Self::commit) and not through `AletheiaDB::write`.
+    pub(crate) fn with_provenance_chain(
+        mut self,
+        chain: Option<Arc<crate::provenance_chain::ProvenanceChain>>,
+    ) -> Self {
+        self.chain = chain;
         self
     }
 
@@ -1060,6 +1077,14 @@ impl WriteTransaction {
         // written nodes/edges, making them visible to future snapshot readers.
         apply::finalize_current_commit_timestamps(self, commit_timestamp);
 
+        // Issue #4227: an anchor of this commit asked for a vector snapshot.
+        // All vectors of the commit are in the index now, and the guard keeps
+        // out those of the next one. The writes are applied, so an error waits
+        // until the end, as a failed notify does.
+        let anchor_snapshots = self
+            .current
+            .create_requested_vector_snapshots(commit_timestamp);
+
         // The write is now present in current AND historical storage, so it is
         // safe for a lock-free reader to be handed a snapshot strictly after it.
         // Publishing any earlier would let a reader consider this commit visible
@@ -1140,6 +1165,13 @@ impl WriteTransaction {
         // durability is UNKNOWN.
         drop(in_flight_guard.take());
 
+        // Provenance hash chain (Issue #3351): hand the committed versions to
+        // the sealer. Only after the flush, so the chain never binds a version
+        // that a crash can still take back.
+        if let Some(chain) = &self.chain {
+            chain.enqueue_commit(self.pending_chain_tx(commit_timestamp, &closing_version_ids));
+        }
+
         // Notify temporal vector index of transaction completion (for snapshot creation).
         // Only call this if the transaction modified vector properties to avoid unnecessary overhead.
         // No ordering dependency on finalize: the vectors were already added to the
@@ -1216,6 +1248,7 @@ impl WriteTransaction {
         // after the publish. The flush error comes first, because it is the one
         // that puts durability in doubt.
         flushed?;
+        anchor_snapshots?;
         notified?;
 
         #[cfg(feature = "observability")]

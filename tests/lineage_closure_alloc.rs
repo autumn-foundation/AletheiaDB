@@ -17,10 +17,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use aletheiadb::AletheiaDB;
 use aletheiadb::core::PropertyMapBuilder;
 use aletheiadb::core::lineage::{LineageQueryOptions, LineageRef};
 use aletheiadb::core::temporal::time;
+use aletheiadb::{AletheiaDB, WriteOps};
 
 struct CountingAlloc;
 
@@ -141,5 +141,66 @@ fn point_in_time_find_allocations_do_not_grow_per_candidate_node() {
         allocs < 40,
         "a find over {candidates} candidate nodes made {allocs} allocations; \
          expected them not to scale with the number of candidates"
+    );
+}
+
+/// An embedding history of `updates` vectors for one of `docs` documents, most
+/// of it past the in-memory window, so in the spill file. Returns the
+/// allocations of one read of that document's history.
+fn embedding_history_allocs(docs: usize, updates: usize) -> usize {
+    use aletheiadb::core::temporal::TimeRange;
+    use aletheiadb::index::vector::temporal::{SnapshotStrategy, TemporalVectorConfig};
+    use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
+
+    let vector = |seed: usize| [1.0, seed as f32, 0.5, (seed % 7) as f32];
+    let doc = |seed: usize| {
+        PropertyMapBuilder::new()
+            .insert_vector("embedding", &vector(seed))
+            .build()
+    };
+    let db = AletheiaDB::new().expect("db");
+    let hnsw = HnswConfig::new(4, DistanceMetric::Cosine);
+    db.enable_vector_index("embedding", hnsw.clone())
+        .expect("vector index");
+    let config = TemporalVectorConfig {
+        snapshot_strategy: SnapshotStrategy::TransactionInterval(1),
+        ..TemporalVectorConfig::default_with_hnsw(hnsw)
+    };
+    db.enable_temporal_vector_index("embedding", config)
+        .expect("temporal vector index");
+
+    let ids: Vec<_> = db
+        .write(|tx| {
+            (0..docs)
+                .map(|i| tx.create_node("Doc", doc(i)))
+                .collect::<Result<_, aletheiadb::Error>>()
+        })
+        .expect("load");
+    for seed in 0..updates {
+        db.update_node_with_valid_time(ids[0], doc(1_000 + seed), None)
+            .expect("re-embed");
+    }
+
+    let all_time = TimeRange::new(0.into(), i64::MAX.into()).expect("range");
+    let (evolution, allocs) = allocs_during(|| {
+        db.semantic_evolution_in("embedding", ids[0], all_time)
+            .expect("evolution")
+    });
+    assert!(
+        evolution.len() >= updates,
+        "every re-embed has a snapshot, got {}",
+        evolution.len()
+    );
+    allocs
+}
+
+#[test]
+fn an_embedding_history_does_not_load_the_other_nodes() {
+    let few = embedding_history_allocs(10, 100);
+    let many = embedding_history_allocs(500, 100);
+    assert!(
+        many < few + 50,
+        "one node's history made {many} allocations with 500 documents and {few} with 10: \
+         it loads the vectors of the other documents"
     );
 }

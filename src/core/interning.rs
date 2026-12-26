@@ -16,23 +16,14 @@ use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-/// Default maximum number of interned strings (DoS protection).
+/// Default maximum number of interned strings: no limit but the ID space.
 ///
-/// Raised from 100_000 to 10_000_000 (Issue: configurable interner cap): a
-/// legitimately large dataset (e.g. a code graph with high-cardinality file
-/// paths / symbol names as property values) can intern well past 100K unique
-/// strings. This is a **COUNT** cap, not a memory cap: at ~100 bytes of
-/// map/pointer overhead per entry plus the string's own bytes, 10M *short*
-/// entries sit around ~1–1.6 GB (typical case), but the true worst case is
-/// `count × (overhead + string bytes)`, with string bytes bounded only by the
-/// per-string [`crate::storage::index_persistence::MAX_STRING_LENGTH`] (10 MB) —
-/// so it is paired with that per-string cap rather than being a hard memory
-/// ceiling. It remains near-impossible to hit for realistic workloads. The cap
-/// is configurable at runtime via
-/// [`StringInterner::set_max_capacity`] (driven from
-/// `persistence.max_interned_strings`) and via the
-/// [`MAX_INTERNED_STRINGS_ENV`] environment variable.
-pub const DEFAULT_MAX_INTERNED_STRINGS: usize = 10_000_000;
+/// An ID is a `u32`, so this is the largest count there can be. Property
+/// values are interned when they are persisted, so the count grows with the
+/// data. A lower default stopped the index saves of a store that outgrew it
+/// (ADR-0085). A deployment that wants a bound sets
+/// `persistence.max_interned_strings` or [`MAX_INTERNED_STRINGS_ENV`].
+pub const DEFAULT_MAX_INTERNED_STRINGS: usize = u32::MAX as usize;
 
 /// How long get_all_strings() waits for a reserved ID to appear before it
 /// assumes the interner is broken.
@@ -129,7 +120,7 @@ pub struct StringInterner {
     id_to_string: DashMap<InternedString, Arc<str>, IdHashBuilder>,
     /// Next ID to assign.
     next_id: AtomicU32,
-    /// Maximum number of strings to intern (DoS protection).
+    /// Maximum number of strings to intern.
     ///
     /// Atomic so it can be reconfigured at database `open()` time via
     /// [`Self::set_max_capacity`] (driven from `persistence.max_interned_strings`)
@@ -180,7 +171,7 @@ impl StringInterner {
     ///
     /// # Errors
     /// Returns `Error::Storage(StorageError::CapacityExceeded)` if the maximum
-    /// capacity is exceeded (DoS protection). This prevents unbounded memory growth.
+    /// capacity is exceeded.
     pub fn intern<S: AsRef<str>>(
         &self,
         string: S,
@@ -570,11 +561,10 @@ use std::sync::LazyLock;
 
 /// Environment variable to configure the maximum number of interned strings.
 ///
-/// Set `ALETHEIADB_MAX_INTERNED_STRINGS` to override the default limit of
-/// 10,000,000. This seeds the process-global interner for embedded users who
+/// There is no limit by default. Set `ALETHEIADB_MAX_INTERNED_STRINGS` to set
+/// one. This seeds the process-global interner for embedded users who
 /// never open a database; when a database is opened, `open()` reconfigures the
 /// cap from `persistence.max_interned_strings` (which wins).
-/// This is useful for large knowledge graphs with many unique labels or property keys.
 ///
 /// Example: `ALETHEIADB_MAX_INTERNED_STRINGS=1000000`
 pub const MAX_INTERNED_STRINGS_ENV: &str = "ALETHEIADB_MAX_INTERNED_STRINGS";
@@ -591,7 +581,7 @@ pub const MAX_INTERNED_STRINGS_ENV: &str = "ALETHEIADB_MAX_INTERNED_STRINGS";
 /// ## Configuration
 ///
 /// The maximum capacity can be configured via the `ALETHEIADB_MAX_INTERNED_STRINGS`
-/// environment variable. If not set, defaults to 10,000,000. Opening a database
+/// environment variable. If not set, there is no limit. Opening a database
 /// further reconfigures it from `persistence.max_interned_strings`.
 pub static GLOBAL_INTERNER: LazyLock<StringInterner> = LazyLock::new(|| {
     let max_capacity = std::env::var(MAX_INTERNED_STRINGS_ENV)

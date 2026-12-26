@@ -13,6 +13,7 @@
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::PropertyMapBuilder;
+use aletheiadb::WriteOps;
 use aletheiadb::api::transaction::WriteRequestOptions;
 use aletheiadb::core::id::{EdgeId, EntityId, NodeId};
 use aletheiadb::core::property::PropertyMap;
@@ -923,4 +924,352 @@ fn noop_future_valid_time_view_equals_real_current_state() {
         view.get_node(retracted).is_err(),
         "future valid_to retracted node is absent (matches the real current-state index)"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Valid-time supersession (ADR-0061, Issue #4215)
+// ---------------------------------------------------------------------------
+
+/// Microseconds between two steps of the valid-time grid below.
+const STEP: i64 = 1_000_000;
+
+/// Valid time `step` on a grid that ends well before now.
+fn at(step: i64) -> Timestamp {
+    let base = 1_600_000_000_000_000;
+    Timestamp::new(base + step * STEP, 0).expect("grid ts")
+}
+
+fn opts(source: &str, valid_from: Timestamp) -> WriteRequestOptions {
+    WriteRequestOptions::new()
+        .with_provenance(prov(source))
+        .with_valid_from(valid_from)
+}
+
+fn num(key: &str, value: i64) -> PropertyMap {
+    PropertyMapBuilder::new().insert(key, value).build()
+}
+
+fn pop(properties: &PropertyMap) -> Option<i64> {
+    properties.get("pop").and_then(|v| v.as_int())
+}
+
+fn replay_without(db: &AletheiaDB, source: &str) -> CounterfactualView {
+    db.counterfactual_replay(
+        "view",
+        ExclusionPredicate::source(source),
+        CounterfactualConfig::default(),
+    )
+    .expect("view materializes")
+}
+
+/// One entity of each kind, created with `pop = 1` valid from step 0.
+fn node_and_edge(db: &AletheiaDB) -> (NodeId, EdgeId) {
+    let node = db
+        .create_node_with_options("City", num("pop", 1), opts("Y", at(0)))
+        .expect("create node");
+    let edge = db
+        .create_edge_with_options(node, node, "ROAD", num("pop", 1), opts("Y", at(0)))
+        .expect("create edge");
+    (node, edge)
+}
+
+/// Write `pop = value` valid from `step` on both entities.
+fn update_both(db: &AletheiaDB, ids: (NodeId, EdgeId), value: i64, step: i64, source: &str) {
+    db.update_node_with_options(ids.0, num("pop", value), opts(source, at(step)))
+        .expect("update node");
+    db.update_edge_with_options(ids.1, num("pop", value), opts(source, at(step)))
+        .expect("update edge");
+}
+
+/// Assert the current `pop` and the `pop` at each listed step, for both kinds.
+fn assert_view(
+    view: &CounterfactualView,
+    (node, edge): (NodeId, EdgeId),
+    current: Option<i64>,
+    timeline: &[(i64, Option<i64>)],
+) {
+    let now = time::now();
+    let node_pop = view.get_node(node).ok().and_then(|n| pop(&n.properties));
+    let edge_pop = view.get_edge(edge).ok().and_then(|e| pop(&e.properties));
+    assert_eq!((node_pop, edge_pop), (current, current), "current state");
+    for &(step, expected) in timeline {
+        let node_pop = view
+            .get_node_at_time(node, at(step), now)
+            .ok()
+            .and_then(|n| pop(&n.properties));
+        let edge_pop = view
+            .get_edge_at_time(edge, at(step), now)
+            .ok()
+            .and_then(|e| pop(&e.properties));
+        assert_eq!((node_pop, edge_pop), (expected, expected), "at step {step}");
+    }
+}
+
+#[test]
+fn noop_view_keeps_the_time_before_a_later_update() {
+    let db = AletheiaDB::new().expect("db");
+    let ids = node_and_edge(&db);
+    update_both(&db, ids, 3, 5, "Y");
+
+    let view = replay_without(&db, "nobody");
+    assert_view(
+        &view,
+        ids,
+        Some(3),
+        &[(0, Some(1)), (3, Some(1)), (5, Some(3))],
+    );
+}
+
+#[test]
+fn noop_view_keeps_an_entity_with_a_backdated_update() {
+    let db = AletheiaDB::new().expect("db");
+    let ids = node_and_edge(&db);
+    update_both(&db, ids, 3, 5, "Y");
+    update_both(&db, ids, 2, 0, "Y");
+
+    let view = replay_without(&db, "nobody");
+    assert_view(
+        &view,
+        ids,
+        Some(3),
+        &[(0, Some(2)), (3, Some(2)), (5, Some(3))],
+    );
+    assert_eq!(view.report().entities_changed(), 0);
+    assert_eq!(view.report().entities_removed(), 0);
+
+    // A write after the backdated one still has an entity to land on.
+    update_both(&db, ids, 4, 6, "Y");
+    let view = replay_without(&db, "nobody");
+    assert_view(
+        &view,
+        ids,
+        Some(4),
+        &[(3, Some(2)), (5, Some(3)), (6, Some(4))],
+    );
+    assert_eq!(view.report().orphaned_updates(), 0);
+    assert_eq!(view.report().entities_removed(), 0);
+}
+
+#[test]
+fn excluding_a_backdated_update_restores_the_value_it_replaced() {
+    let db = AletheiaDB::new().expect("db");
+    let ids = node_and_edge(&db);
+    update_both(&db, ids, 3, 5, "Y");
+    update_both(&db, ids, 2, 0, "X");
+
+    let view = replay_without(&db, "X");
+    assert_view(&view, ids, Some(3), &[(3, Some(1)), (5, Some(3))]);
+    assert_eq!(view.report().excluded_writes(), 2);
+    assert_eq!(
+        view.report().entities_changed(),
+        0,
+        "current state is equal"
+    );
+}
+
+#[test]
+fn excluding_the_later_value_opens_the_backdated_one() {
+    // The backdated write ends at step 5 only because X wrote there. Without X
+    // nothing ends it, so it is the current state.
+    let db = AletheiaDB::new().expect("db");
+    let ids = node_and_edge(&db);
+    update_both(&db, ids, 3, 5, "X");
+    update_both(&db, ids, 2, 2, "Y");
+
+    let view = replay_without(&db, "X");
+    assert_view(
+        &view,
+        ids,
+        Some(2),
+        &[(0, Some(1)), (2, Some(2)), (9, Some(2))],
+    );
+    assert_eq!(view.report().entities_changed(), 2);
+    assert_eq!(view.report().entities_removed(), 0);
+}
+
+#[test]
+fn a_retraction_without_the_last_update_ends_the_earlier_value() {
+    let db = AletheiaDB::new().expect("db");
+    let ids = node_and_edge(&db);
+    update_both(&db, ids, 3, 5, "X");
+    db.retract_edge(ids.1, at(8)).expect("retract edge");
+    db.retract_node(ids.0, at(8)).expect("retract node");
+
+    let noop = replay_without(&db, "nobody");
+    assert_view(&noop, ids, None, &[(3, Some(1)), (5, Some(3)), (8, None)]);
+    let view = replay_without(&db, "X");
+    assert_view(&view, ids, None, &[(3, Some(1)), (5, Some(1)), (8, None)]);
+}
+
+#[test]
+fn a_retraction_at_the_last_valid_from_keeps_the_earlier_values() {
+    // Its interval is empty, like that of a delete, but a delete withdraws the
+    // entity at every valid time.
+    let db = AletheiaDB::new().expect("db");
+    let retracted = node_and_edge(&db);
+    update_both(&db, retracted, 3, 5, "Y");
+    db.retract_edge(retracted.1, at(5)).expect("retract edge");
+    db.retract_node(retracted.0, at(5)).expect("retract node");
+    let deleted = node_and_edge(&db);
+    update_both(&db, deleted, 3, 5, "Y");
+    db.write(|tx| tx.delete_edge(deleted.1))
+        .expect("delete edge");
+    db.write(|tx| tx.delete_node(deleted.0))
+        .expect("delete node");
+
+    let view = replay_without(&db, "nobody");
+    assert_view(&view, retracted, None, &[(3, Some(1)), (5, None)]);
+    assert_view(&view, deleted, None, &[(3, None), (5, None)]);
+}
+
+#[test]
+fn two_updates_in_one_transaction_replay_as_written() {
+    // The second update merges onto the first one, which is a backfill, so it
+    // carries `note` although the state before the transaction did not.
+    let db = AletheiaDB::new().expect("db");
+    let ids = node_and_edge(&db);
+    update_both(&db, ids, 3, 5, "Y");
+    db.write(|tx| {
+        tx.update_node_with_options(ids.0, num("note", 7), opts("Y", at(2)))?;
+        tx.update_node_with_options(ids.0, num("pop", 4), opts("Y", at(6)))?;
+        tx.update_edge_with_options(ids.1, num("note", 7), opts("Y", at(2)))?;
+        tx.update_edge_with_options(ids.1, num("pop", 4), opts("Y", at(6)))
+    })
+    .expect("two updates per entity");
+
+    let view = replay_without(&db, "nobody");
+    assert_eq!(
+        view.get_node(ids.0).expect("node").properties,
+        db.get_node(ids.0).expect("node").properties
+    );
+    assert_eq!(
+        view.get_edge(ids.1).expect("edge").properties,
+        db.get_edge(ids.1).expect("edge").properties
+    );
+    assert_eq!(view.report().entities_changed(), 0);
+}
+
+/// One randomized write: `(kind, key, step, by_x)`.
+type RandomWrite = (u8, u8, i64, bool);
+
+/// Apply `writes` to a fresh node and edge. Every value is new, so a replay can
+/// tell each write from the ones before it. With `skip_x`, X writes nothing.
+fn seed_random(db: &AletheiaDB, writes: &[RandomWrite], skip_x: bool) -> (NodeId, EdgeId) {
+    let (node, edge) = node_and_edge(db);
+    for (i, &(kind, key, step, by_x)) in writes.iter().enumerate() {
+        if by_x && skip_x {
+            continue;
+        }
+        let source = if by_x { "X" } else { "Y" };
+        let patch = num(["pop", "a", "b"][key as usize], 100 + i as i64);
+        // The last kinds end the entity. A later write to it then fails, and a
+        // retraction before the last valid start is refused: both write nothing.
+        let _ = match kind {
+            0..=11 => db.update_node_with_options(node, patch, opts(source, at(step))),
+            12..=23 => db.update_edge_with_options(edge, patch, opts(source, at(step))),
+            24 => db.retract_node(node, at(step)).map(drop),
+            25 => db.retract_edge(edge, at(step)).map(drop),
+            26 => db.write(|tx| tx.delete_node(node)),
+            _ => db.write(|tx| tx.delete_edge(edge)),
+        };
+    }
+    (node, edge)
+}
+
+/// Properties of both entities at `(valid, tx)` through any reader.
+macro_rules! facts_at {
+    ($reader:expr, $ids:expr, $valid:expr, $tx:expr) => {
+        (
+            $reader
+                .get_node_at_time($ids.0, $valid, $tx)
+                .ok()
+                .map(|n| n.properties),
+            $reader
+                .get_edge_at_time($ids.1, $valid, $tx)
+                .ok()
+                .map(|e| e.properties),
+        )
+    };
+}
+
+/// Current properties of both entities through any reader.
+macro_rules! facts_now {
+    ($reader:expr, $ids:expr) => {
+        (
+            $reader.get_node($ids.0).ok().map(|n| n.properties),
+            $reader.get_edge($ids.1).ok().map(|e| e.properties),
+        )
+    };
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Property: a view that excludes nothing answers every read like the real
+    /// database, at every valid time and at every recorded transaction time.
+    #[test]
+    fn noop_view_equals_the_real_database(
+        writes in prop::collection::vec((0u8..28, 0u8..3, 0i64..8, any::<bool>()), 1..24),
+    ) {
+        let db = AletheiaDB::new().expect("db");
+        let ids = seed_random(&db, &writes, false);
+        let view = replay_without(&db, "nobody");
+
+        prop_assert_eq!(facts_now!(view, ids), facts_now!(db, ids));
+        let node_history = db.get_node_history(ids.0).expect("node history");
+        let edge_history = db.get_edge_history(ids.1).expect("edge history");
+        prop_assert_eq!(
+            format!("{:?}", view.get_node_history(ids.0).expect("history")),
+            format!("{node_history:?}")
+        );
+        prop_assert_eq!(
+            format!("{:?}", view.get_edge_history(ids.1).expect("history")),
+            format!("{edge_history:?}")
+        );
+        let tx_times = node_history
+            .versions
+            .iter()
+            .chain(&edge_history.versions)
+            .map(|v| v.temporal.transaction_time().start())
+            .chain([time::now()]);
+        for tx in tx_times {
+            for step in -1..9 {
+                prop_assert_eq!(
+                    facts_at!(view, ids, at(step), tx),
+                    facts_at!(db, ids, at(step), tx),
+                    "step {} tx {:?}", step, tx
+                );
+            }
+        }
+        let report = view.report();
+        prop_assert_eq!(report.orphaned_updates(), 0);
+        prop_assert_eq!(report.entities_changed() + report.entities_removed(), 0);
+    }
+
+    /// Property: a view without X equals a database that X never wrote to.
+    #[test]
+    fn view_without_a_source_equals_a_database_it_never_wrote_to(
+        writes in prop::collection::vec((0u8..24, 0u8..3, 0i64..8, any::<bool>()), 1..24),
+        ending in prop::option::of(24u8..28),
+    ) {
+        // A retraction at step 8 comes after every valid start.
+        let mut writes = writes;
+        writes.extend(ending.map(|kind| (kind, 0, 8, false)));
+
+        let db = AletheiaDB::new().expect("db");
+        let ids = seed_random(&db, &writes, false);
+        let view = replay_without(&db, "X");
+        let without_x = AletheiaDB::new().expect("db");
+        let other_ids = seed_random(&without_x, &writes, true);
+
+        prop_assert_eq!(facts_now!(view, ids), facts_now!(without_x, other_ids));
+        let now = time::now();
+        for step in -1..9 {
+            prop_assert_eq!(
+                facts_at!(view, ids, at(step), now),
+                facts_at!(without_x, other_ids, at(step), now),
+                "step {}", step
+            );
+        }
+    }
 }
