@@ -762,7 +762,7 @@ impl HistoricalStorage {
     ///    id stored on the anchor), and
     /// 2. the **`NodeAnchorCreated` observer event** delivered right after the
     ///    anchor is stored, which the [`VectorIndexObserver`] reacts to by
-    ///    calling `create_snapshot_for_anchor`.
+    ///    asking for the same snapshot.
     ///
     /// A `Skip` node still forms its graph anchor normally; only these two
     /// vector-snapshot triggers are suppressed. The default policy is

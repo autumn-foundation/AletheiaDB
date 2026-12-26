@@ -1060,6 +1060,14 @@ impl WriteTransaction {
         // written nodes/edges, making them visible to future snapshot readers.
         apply::finalize_current_commit_timestamps(self, commit_timestamp);
 
+        // Issue #4227: an anchor of this commit asked for a vector snapshot.
+        // All vectors of the commit are in the index now, and the guard keeps
+        // out those of the next one. The writes are applied, so an error waits
+        // until the end, as a failed notify does.
+        let anchor_snapshots = self
+            .current
+            .create_requested_vector_snapshots(commit_timestamp);
+
         // The write is now present in current AND historical storage, so it is
         // safe for a lock-free reader to be handed a snapshot strictly after it.
         // Publishing any earlier would let a reader consider this commit visible
@@ -1216,6 +1224,7 @@ impl WriteTransaction {
         // after the publish. The flush error comes first, because it is the one
         // that puts durability in doubt.
         flushed?;
+        anchor_snapshots?;
         notified?;
 
         #[cfg(feature = "observability")]
