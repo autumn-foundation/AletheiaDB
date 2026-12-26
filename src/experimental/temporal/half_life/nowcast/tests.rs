@@ -141,7 +141,7 @@ fn an_empty_window_is_zero_only_once_it_has_settled() {
     let _guard = clock.inject();
     let db = AletheiaDB::new().unwrap();
     let mut facts = ten_a_day(40);
-    facts.retain(|&(d, _)| d != 20 && d != 37);
+    facts.retain(|&(d, _)| d != 20 && d != 33 && d != 37);
     record(&db, &mut clock, &facts, 39);
 
     let old = run(&db, &window(label(), 20, 21));
@@ -149,6 +149,15 @@ fn an_empty_window_is_zero_only_once_it_has_settled() {
     let recent = run(&db, &window(label(), 37, 38));
     assert_eq!((recent.recorded, recent.estimate), (0, None));
     assert_eq!(recent.settled_at, Some(day(44)));
+    // The longest lag is six days, and the end is excluded: this window has
+    // settled on day 39 to the microsecond, and one a microsecond longer has not.
+    let ending = |micros| {
+        let mut query = window(label(), 32, 33);
+        query.from = Timestamp::new(day(33).wallclock() - 1, 0).unwrap();
+        query.to = Timestamp::new(day(33).wallclock() + micros, 0).unwrap();
+        run(&db, &query).estimate.map(|e| e.expected)
+    };
+    assert_eq!((ending(1), ending(2)), (Some(0.0), None));
 }
 
 #[test]

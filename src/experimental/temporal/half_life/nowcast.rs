@@ -341,9 +341,9 @@ impl<'q> Caster<'q> {
             .iter()
             .filter(|a| query.from <= a.began && a.began < query.to)
             .collect();
-        let estimate = match (&lags, horizon) {
-            (Some(curve), Some(horizon)) => self.estimate(&window, curve, horizon)?,
-            _ => None,
+        let estimate = match &lags {
+            Some(curve) => self.estimate(&window, curve)?,
+            None => None,
         };
         let settled_at = lags
             .as_ref()
@@ -372,13 +372,9 @@ impl<'q> Caster<'q> {
     }
 
     /// Count each recorded fact for all those of its age: if a third of them
-    /// are recorded this soon, it stands for three.
-    fn estimate(
-        &self,
-        window: &[&Arrival],
-        curve: &LagCurve,
-        horizon: i64,
-    ) -> Result<Option<NowcastEstimate>> {
+    /// are recorded this soon, it stands for three. One with a lag beyond the
+    /// horizon is older than every lag on the curve, so it stands for itself.
+    fn estimate(&self, window: &[&Arrival], curve: &LagCurve) -> Result<Option<NowcastEstimate>> {
         let Some(shortest) = curve.shortest() else {
             return Ok(None);
         };
@@ -400,7 +396,7 @@ impl<'q> Caster<'q> {
         let (mut expected, mut variance) = (0.0, 0.0);
         for fact in window {
             let heard = curve.heard_within(fact.age(self.now));
-            if fact.began >= measured_to || fact.lag() > horizon {
+            if fact.began >= measured_to {
                 expected += 1.0;
             } else {
                 expected += 1.0 / heard;
