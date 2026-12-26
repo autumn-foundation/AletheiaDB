@@ -176,6 +176,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_edge`, so after a later write it returned the current version, or
   `NOT_FOUND` after a delete. This affected `find_nodes_at_time`, `traverse`,
   `hybrid_query` and `query` at a past time, and cursor pages. (#4224)
+- MCP token budgets: the fetch handle of an entity outside the `default`
+  namespace returns the entity. It answered `NOT_FOUND`, because the handle did
+  not say to read other namespaces. `query` rows, `get_node_history` and
+  `get_edge_history` now show a `namespace` other than `default`, as the other
+  reads do. A node or edge that an AQL `RETURN n.bio` reduces to some of its
+  properties keeps its namespace; it said `default` before. (#4234)
 ### Changed
 
 - **Breaking (Rust API):** `query::ir::Predicate` has two new variants,

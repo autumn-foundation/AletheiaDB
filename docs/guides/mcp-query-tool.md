@@ -51,6 +51,7 @@ as one Cypher/AQL statement. Keep using the structured tools (`create_node`,
 ```
 
 `truncated` is `true` when the result hit the `limit` cap (there were more rows).
+An entity outside the `default` namespace also has a `namespace` field.
 
 ### Structured errors
 
@@ -1646,6 +1647,9 @@ call (`tool` + `arguments`) that retrieves exactly the omitted content.
   version's own `valid_from`/`transaction_from` coordinates. A plain `get_node`
   would return the current state, not the historical version, so the handle uses
   the point-in-time tool instead.
+- The handle of an **entity outside the `default` namespace** has
+  `"namespace": "all"`, because these tools read only `default` when the argument
+  is left out (#4234).
 - A **truncated array** on an offset-paginated tool
   (`list_nodes`/`traverse`/`find_nodes_at_time`) carries a concrete resume call:
   the original arguments with the budget knobs stripped, `offset` advanced to

@@ -95,7 +95,9 @@ db.create_namespace("agent:researcher", Some("Researcher scratch".into()))?;
 ### 2. Write, stamping the namespace
 
 The namespace is stamped onto the entity at creation. It is surfaced back as a
-first-class `namespace` field on reads (`None`/absent means `default`).
+first-class `namespace` field on reads (`None`/absent means `default`). An MCP
+`query` row shows it on each node and edge, and `get_node_history` /
+`get_edge_history` show it once, beside the entity id.
 
 **MCP** (`create_node`, `namespace` write parameter):
 

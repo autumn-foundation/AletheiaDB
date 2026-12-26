@@ -147,6 +147,7 @@ use serde_json::json;
 use crate::api::transaction::WriteOps;
 use crate::core::changefeed::ChangeCursor;
 use crate::core::changefeed_subscription::{ChangeFilter, RecvError, Subscription};
+use crate::core::namespace::namespace_of;
 use crate::core::property::json::{json_to_property_map, json_to_property_value};
 use crate::core::temporal::{TIMESTAMP_MAX, time};
 use crate::core::{
@@ -6983,10 +6984,7 @@ impl AletheiaMcpServer {
             .map(|v| self.version_row(v))
             .collect();
         self.success_page(
-            json!({
-                "node_id": req.node_id,
-                "version_count": versions.len(),
-            }),
+            Self::history_fields("node_id", req.node_id, &history.versions),
             "versions",
             &versions,
         )
@@ -7108,10 +7106,7 @@ impl AletheiaMcpServer {
             .map(|v| self.version_row(v))
             .collect();
         self.success_page(
-            json!({
-                "edge_id": req.edge_id,
-                "version_count": versions.len(),
-            }),
+            Self::history_fields("edge_id", req.edge_id, &history.versions),
             "versions",
             &versions,
         )
@@ -7146,6 +7141,23 @@ impl AletheiaMcpServer {
     }
 
     // Helper methods for converting internal types to response types
+
+    /// The fields of a history response beside its `versions`. A namespace
+    /// other than `default` is shown once, because it never changes.
+    fn history_fields(
+        id_key: &str,
+        id: u64,
+        versions: &[crate::query::VersionInfo],
+    ) -> serde_json::Value {
+        let mut fields = json!({ id_key: id, "version_count": versions.len() });
+        let namespace = versions
+            .iter()
+            .find_map(|v| Self::namespace_field(namespace_of(&v.properties)));
+        if let Some(namespace) = namespace {
+            fields["namespace"] = json!(namespace);
+        }
+        fields
+    }
 
     fn version_row<'a>(&self, info: &'a crate::query::VersionInfo) -> VersionRow<'a> {
         VersionRow::new(info, self.property_map_to_json(&info.properties, true))
@@ -12027,7 +12039,7 @@ mod cursor_tool_tests;
 mod namespace_tool_tests;
 
 #[cfg(test)]
-mod past_fetch_handle_tests;
+mod fetch_handle_tests;
 
 #[cfg(test)]
 mod embedding_tool_tests;
