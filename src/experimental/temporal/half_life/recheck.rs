@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::{
     Cohort, DEFAULT_STALENESS_LIMIT, HalfLifeOptions, KmCurve, Observation, VolatilityStats,
-    invalid_argument, summarize_with_curve,
+    invalid_argument, same_value, summarize_with_curve,
 };
 use crate::core::error::Result;
 use crate::core::history::{EntityHistory, VersionInfo};
@@ -120,9 +120,9 @@ pub struct RecheckSchedule {
     /// Standing facts with no due date: the cohort has too little data, or too
     /// few of its facts have been seen to change at that age to tell.
     pub unscheduled: usize,
-    /// The survival statistics the dates come from. Unlike
-    /// [`knowledge_half_life`](super::AletheiaDB::knowledge_half_life), a write
-    /// that states the same value again does not end a lifespan here.
+    /// The survival statistics the dates come from. Unlike in
+    /// [`knowledge_half_life`](super::AletheiaDB::knowledge_half_life), a
+    /// backdated correction does not end a lifespan here.
     pub stats: VolatilityStats,
     /// Entities left out because their first versions are no longer in the hot
     /// tier.
@@ -169,14 +169,6 @@ impl Tracked<'_> {
             })
         };
         covers(a, b) && covers(b, a)
-    }
-}
-
-fn same_value(a: Option<&PropertyValue>, b: Option<&PropertyValue>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.semantically_equal(b),
-        (None, None) => true,
-        _ => false,
     }
 }
 
