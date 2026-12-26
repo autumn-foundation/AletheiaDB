@@ -46,6 +46,11 @@
 //! - `wait_for_flush`: the writes are already visible, and other transactions
 //!   can depend on them. The commit path writes no record. The error says that
 //!   the durability status is UNKNOWN.
+//!
+//! After `publish_applied`, no failure can undo the writes. So an error there
+//! does not return at once: the commit path first keeps the constraint
+//! reservations and the quota, and sends the changefeed records (Issue #4183).
+//! Then it returns the error.
 
 use super::{
     ReadOps, TransactionSnapshot, TxId, TxMetadata, TxState, TxVisibilityManager, WriteBuffer,
@@ -85,6 +90,8 @@ mod wal;
 
 #[cfg(test)]
 mod abort_record_tests;
+#[cfg(test)]
+mod published_failure_tests;
 
 pub(crate) use in_flight::InFlightLsns;
 
@@ -676,8 +683,8 @@ impl WriteTransaction {
 
         // Issue #3375 (ordered emit, HIGH review fix): the push-changefeed emit ticket.
         // Reserved UNDER the `current_timestamp` lock below (right after the commit timestamp
-        // is assigned) so its sequence totally orders commits by commit timestamp; consumed on
-        // the success path by `EmitTicket::submit`. Declared in the OUTER scope so that if the
+        // is assigned) so its sequence totally orders commits by commit timestamp; consumed by
+        // `EmitTicket::submit` once the writes are published. Declared in the OUTER scope so that if the
         // commit aborts/`?`-returns after reservation but before submit (a WAL failure, or the
         // Issue #3416/#3577 commit-time precondition guards — now run before the WAL append,
         // Issue #3413 — or a storage error during apply), dropping this `Option` releases an
@@ -1115,34 +1122,45 @@ impl WriteTransaction {
         // are already published, and other transactions can have read them
         // and committed on top of them. Dropping this frame at recovery would
         // then break those transactions. The outcome stays UNKNOWN.
-        if let Some(epoch) = wait_epoch
-            && let Some(gc) = self.wal.group_commit_coordinator()
-            && self.durability_mode.waits_for_durability()
-            && let Err(error) = gc.wait_for_flush(epoch)
-        {
-            return Err(disclose_published_failure(error));
-        }
+        //
+        // Issue #4183: do NOT return the error here. The steps below keep the
+        // rest of the database in line with the published writes, so they run
+        // for a failed wait too. The error returns after them.
+        let flushed = match (wait_epoch, self.wal.group_commit_coordinator()) {
+            (Some(epoch), Some(gc)) if self.durability_mode.waits_for_durability() => {
+                gc.wait_for_flush(epoch).map_err(disclose_published_failure)
+            }
+            _ => Ok(()),
+        };
 
-        // Durable AND applied: deregister the in-flight LSN so index persistence
-        // no longer needs to hold the manifest watermark below it. Deregistering
-        // strictly after BOTH finalize and the flush is what lets the watermark
-        // guarantee "every deregistered LSN is durable and in the snapshot".
+        // Applied, and the flush wait is over: deregister the in-flight LSN so
+        // index persistence no longer needs to hold the manifest watermark below
+        // it. After a successful wait, a deregistered LSN is durable and in the
+        // snapshot. After a failed wait it is in the snapshot, and its
+        // durability is UNKNOWN.
         drop(in_flight_guard.take());
 
         // Notify temporal vector index of transaction completion (for snapshot creation).
         // Only call this if the transaction modified vector properties to avoid unnecessary overhead.
         // No ordering dependency on finalize: the vectors were already added to the
         // index during `apply_changes`; this only triggers snapshot creation.
-        if self.buffer.has_vector_operations() {
-            self.current
-                .on_temporal_vector_transaction_at(commit_timestamp)?;
-        }
+        // An error waits until the end, as a failed flush wait does.
+        let notified = if self.buffer.has_vector_operations() {
+            self.notify_temporal_vector_indexes(commit_timestamp)
+        } else {
+            Ok(())
+        };
 
         // Commit the constraint guard before registering with the visibility manager.
         // Committing first ensures that freed old-value slots are released before
         // other transactions observe this commit as visible — otherwise a concurrent
         // delete+create of the same key could see the old reservation still present
         // and raise a spurious UniqueViolation.
+        //
+        // This runs for a published transaction that returns an error too. To
+        // drop the guard would free the keys of visible nodes, so a duplicate
+        // could commit. To drop the admission ticket would give back quota that
+        // the visible writes use.
         if let Some(guard) = constraint_guard {
             guard.commit();
         }
@@ -1157,12 +1175,16 @@ impl WriteTransaction {
         self.state = TxState::Committed;
 
         // Issue #3375: broadcast this transaction's committed change set to push-changefeed
-        // subscribers. This runs on the committed path only (never for an aborted/rolled-back
-        // transaction, which returns early before reaching here), and strictly AFTER the write
-        // is durable (WAL fsynced), applied (current + historical), and visible
-        // (`register_commit`). No write-path lock is held: the records are built via a fresh,
-        // short `historical.read()` (a leaf acquisition — nothing later in the lock order is
-        // held) whose guard is dropped before submitting.
+        // subscribers. This runs for each transaction whose writes are published (never for an
+        // aborted/rolled-back transaction, which returns early before reaching here), and
+        // strictly AFTER the write is applied (current + historical), visible, and its flush
+        // wait is over. If that wait failed, the write can be lost in a crash, but
+        // `list_changes` returns it until then. A skipped record would be a silent gap: the
+        // next event moves the resume token past it (Issue #4183).
+        //
+        // No write-path lock is held: the records are built via a fresh, short
+        // `historical.read()` (a leaf acquisition — nothing later in the lock order is held)
+        // whose guard is dropped before submitting.
         //
         // HIGH review fix (ordered emit): we consume the ticket reserved under the
         // `current_timestamp` lock. `submit` releases records to subscriber buffers in strict
@@ -1190,6 +1212,12 @@ impl WriteTransaction {
             ticket.submit(records);
         }
 
+        // The published state is complete. Now report a failure from the steps
+        // after the publish. The flush error comes first, because it is the one
+        // that puts durability in doubt.
+        flushed?;
+        notified?;
+
         #[cfg(feature = "observability")]
         {
             let total_commit_us = commit_start.elapsed().as_micros() as u64;
@@ -1207,6 +1235,17 @@ impl WriteTransaction {
         }
 
         Ok(commit_timestamp)
+    }
+
+    /// Tell the temporal vector indexes that this transaction committed, so
+    /// that they can take a snapshot.
+    fn notify_temporal_vector_indexes(&self, commit_timestamp: Timestamp) -> Result<()> {
+        #[cfg(test)]
+        if let Some(error) = commit_test_hooks::take_vector_notify_failure() {
+            return Err(error);
+        }
+        self.current
+            .on_temporal_vector_transaction_at(commit_timestamp)
     }
 
     /// Abort a frame that is in the WAL ring buffer after a commit step failed

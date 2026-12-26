@@ -122,7 +122,8 @@ impl LogicalOp {
         match self {
             LogicalOp::Scan(scan) => matches!(scan, ScanOp::VectorSearch { .. }),
             LogicalOp::Unary { op, input } => {
-                matches!(op, UnaryOp::VectorRank { .. }) || input.has_vector_ops()
+                matches!(op, UnaryOp::VectorRank { .. } | UnaryOp::VectorScore { .. })
+                    || input.has_vector_ops()
             }
             LogicalOp::Binary { left, right, .. } => {
                 left.has_vector_ops() || right.has_vector_ops()
@@ -281,6 +282,19 @@ pub enum UnaryOp {
         /// Optional similarity-score threshold (keeps only passing rows).
         threshold: Option<ScoreThreshold>,
         /// Optional output-column alias for the materialized similarity score.
+        score_alias: Option<String>,
+    },
+
+    /// Score each row without a reorder. Mirrors
+    /// [`super::ir::QueryOp::ScoreBySimilarity`].
+    VectorScore {
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
+        /// Column that also gets the score, if any
         score_alias: Option<String>,
     },
 
@@ -563,6 +577,23 @@ impl TemporalContext {
         let transaction_time = self.transaction_time_as_of.unwrap_or(now);
 
         (valid_time, transaction_time)
+    }
+
+    /// The point in time a cursor scan of a query with this context is pinned
+    /// to: the `AS OF` point of the query, with `now` for each dimension it
+    /// does not name. `None` for a range (`BETWEEN`), which is no point.
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn snapshot_point(
+        &self,
+        now: (Timestamp, Timestamp),
+    ) -> Option<(Timestamp, Timestamp)> {
+        if self.valid_time_between.is_some() || self.transaction_time_between.is_some() {
+            return None;
+        }
+        Some((
+            self.valid_time_as_of.unwrap_or(now.0),
+            self.transaction_time_as_of.unwrap_or(now.1),
+        ))
     }
 
     /// Set the missing dimension of a one-dimension `AS OF` to the current

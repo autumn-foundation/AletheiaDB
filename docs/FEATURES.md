@@ -702,7 +702,7 @@ aggregate at startup (the per-label breakdown remains hot-tier-only). See
 
 **Cursor continuation for large scans (Issue #3360)**: the bounded read tools
 (`list_nodes`, `find_nodes_at_time`, `get_outgoing_edges`,
-`get_incoming_edges`, `traverse`) accept an additive `use_cursor: true` on the
+`get_incoming_edges`, `traverse`) and `query` accept an additive `use_cursor: true` on the
 first call (returning an opaque `cursor` token) and a `cursor` continuation
 token thereafter — passed back **with no other parameters** — for
 **snapshot-anchored** paging that is consistent, duplicate-free, and gap-free
@@ -711,16 +711,13 @@ bi-temporal coordinate captured on the first page (disclosed as
 `snapshot_valid_time`/`snapshot_transaction_time`), leveraging the existing
 point-in-time read semantics: a row **created** after the first page is never
 seen, a row **deleted** after it is still seen, and the union of all pages
-equals exactly the unbounded result at that one moment — **up to the candidate
-cap** (the node scans route through the #3236 finders, capped at
-`max_schema_as_of_entities`, default 50,000, lowest ids; a page with
-`sampled: true` means the scan is bounded by that cap, not exhausted — narrow
-with a property filter for full coverage). The node/adjacency tools use a
-**keyset** (ascending id) that avoids re-emitting prior result pages (no
-dup/gap); candidate enumeration is still O(total) per page in v1 (each page
-re-runs the full candidate/adjacency scan — a true depth-independent keyset
-seek is a follow-up); `traverse` pins the snapshot but continues by an internal
-offset over its deterministic DFS in v1. Note `use_cursor:true` on
+equals exactly the unbounded result at that one moment. A node-scan page reads
+at most `max_schema_as_of_entities` candidates (default 50,000); a page that
+reaches the cap ends early and still carries a cursor, and `sampled: true`
+means `total_matching` stopped counting there. The node and adjacency tools and
+`query` use a **keyset** (ascending id) and start each page after the last row
+read, so page cost does not grow with depth; `traverse` pins the snapshot but
+walks again from the start by an internal offset (ADR-0084). Note `use_cursor:true` on
 `get_outgoing_edges`/`get_incoming_edges`/`traverse` with no `as_of` answers
 "as of first-page now" via the bi-temporal-at-now path, and therefore
 **excludes future-valid** (`valid_from > now`) edges/nodes that a plain
@@ -740,8 +737,9 @@ within one call the cursor page is produced first, then the token budget shapes
 that page, so a budget-limited page ends smaller while the cursor still resumes
 the same snapshot-anchored scan. When the budget drops rows, the `cursor` resumes
 at the first dropped row (Issue #4164). Offset paging (#3226)
-remains unchanged for backward compatibility. The `query` tool returns a structured
-`unsupported_construct` error for cursor requests in v1 (no silent fallback);
+remains unchanged for backward compatibility. `query` pages unsorted results
+only: `ORDER BY`, `DISTINCT`, aggregates and vector ranking return a structured
+`unsupported_construct` error (no silent fallback);
 `list_edges` is not cursorable (it does not enumerate edges — use the
 adjacency tools). See
 [docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#paging-large-results-cursor-continuation).
@@ -1168,7 +1166,7 @@ transactions commit — no polling. `poll()` drains non-blocking; `recv_timeout(
 sync `Mutex`+`Condvar` long-poll (no async dep). A `ChangeFilter`
 selects by node label / edge type / change type (unset dimension = match-all on that axis;
 setting only labels excludes edges and vice-versa; `change_types` is a kind-independent AND).
-The broadcast runs in the commit path **after** the write is durable + applied + visible and
+The broadcast runs in the commit path **after** the write is applied, visible and its flush wait is over (Issue #4183), and
 **outside every write-path lock** (the broadcaster's locks are leaves; records are built via a
 targeted O(txn-size) `historical.read()` of just that transaction's versions, so they are
 byte-identical to `list_changes`). Delivery is **best-effort at-least-once**; the durable

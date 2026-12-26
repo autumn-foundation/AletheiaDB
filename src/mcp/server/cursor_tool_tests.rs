@@ -10,9 +10,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::AletheiaMcpServer;
+use crate::config::{AletheiaDBConfig, HistoricalConfigBuilder};
 use crate::core::PropertyMapBuilder;
 use crate::core::id::NodeId;
 use crate::db::AletheiaDB;
+use crate::test_utils::create_test_db_with_config;
 
 const AT: &str = "2100-01-01T00:00:00Z";
 
@@ -70,6 +72,10 @@ fn seed(db: &AletheiaDB) -> Vec<NodeId> {
     ids
 }
 
+/// More pages than any scan here has. A scan that goes over it is a loop, and
+/// would fill the memory with rows.
+const MAX_PAGES: usize = 100;
+
 /// Page a scan to the end: returns every id in `rows[*].id_path` and the
 /// number of pages.
 fn drain(
@@ -93,6 +99,7 @@ fn drain(
         assert!(page["cursor_ttl_seconds"].is_u64(), "{page}");
         page = ok(server, tool, json!({"cursor": token}));
         pages += 1;
+        assert!(pages < MAX_PAGES, "{tool}: the scan does not end");
     }
     (ids, pages)
 }
@@ -350,6 +357,67 @@ fn the_live_cursor_cap_refuses_a_new_scan() {
     ok(&server, "list_nodes", json!({"cursor": token}));
 }
 
+/// A scan larger than the candidate cap goes on past it. `total_matching` and
+/// `sampled` describe the first page's count, and stay the same on every page.
+#[test]
+fn a_node_scan_pages_past_the_candidate_cap() {
+    let config = AletheiaDBConfig::builder()
+        .historical(
+            HistoricalConfigBuilder::new()
+                .max_schema_as_of_entities(4)
+                .build(),
+        )
+        .build();
+    let (_dir, db) = create_test_db_with_config(config).expect("db");
+    let db = Arc::new(db);
+    let server = AletheiaMcpServer::new(Arc::clone(&db));
+    // Six nodes that do not match, then five that do: the first page reads
+    // only the former.
+    for _ in 0..6 {
+        db.create_node("Other", Default::default()).expect("node");
+    }
+    let all: Vec<u64> = seed(&db).iter().map(|id| id.as_u64()).collect();
+    for limit in 1..=6 {
+        let first = json!({"label": "Person", "use_cursor": true, "limit": limit});
+        let (seen, _) = drain(&server, "list_nodes", first, "nodes", node_id);
+        assert_eq!(seen, all, "limit {limit}");
+    }
+
+    let first = json!({"label": "Person", "use_cursor": true, "limit": 2});
+    let page = ok(&server, "list_nodes", first);
+    assert_eq!(page["count"], 0, "{page}");
+    assert_eq!(page["total_matching"], 0, "{page}");
+    assert_eq!(page["sampled"], true, "{page}");
+    let next = ok(&server, "list_nodes", json!({"cursor": page["cursor"]}));
+    assert_eq!(next["total_matching"], 0, "{next}");
+    assert_eq!(next["sampled"], true, "{next}");
+}
+
+/// Later pages report the total that the first page counted.
+#[test]
+fn every_page_reports_the_same_total() {
+    let (db, server) = setup();
+    let ids = seed(&db);
+    for &other in &ids[2..] {
+        db.create_edge(ids[0], other, "KNOWS", Default::default())
+            .expect("edge");
+    }
+    for (tool, first, total) in [
+        ("list_nodes", json!({"label": "Person"}), 5),
+        ("get_outgoing_edges", json!({"node_id": ids[0].as_u64()}), 4),
+    ] {
+        let mut args = first;
+        args["use_cursor"] = json!(true);
+        args["limit"] = json!(1);
+        for _ in 0..total {
+            let page = ok(&server, tool, args);
+            assert_eq!(page["total_matching"], total, "{tool}: {page}");
+            assert_eq!(page["count"], 1, "{tool}: {page}");
+            args = json!({"cursor": page["cursor"]});
+        }
+    }
+}
+
 /// A hub with twelve neighbours, all with a bulky property, for pages a token budget has to cut.
 fn seed_bulky_hub(db: &AletheiaDB) -> NodeId {
     let bulky = || {
@@ -429,6 +497,7 @@ fn a_budget_cut_cursor_page_resumes_at_the_first_dropped_row() {
                 assert_eq!(page["count"], kept.len(), "{tool}: {page}");
                 assert!(page["next_offset"].is_null(), "{tool}: {page}");
                 seen.extend(kept);
+                assert!(seen.len() <= all.len(), "{tool}: repeated rows: {page}");
                 if let Some(handle) = cut_handle(&page) {
                     cuts += 1;
                     assert_eq!(page["has_more"], true, "{tool}: {page}");
@@ -493,5 +562,28 @@ fn row_positions_do_not_reach_the_client() {
             args["max_response_bytes"] = json!(bytes);
             assert_eq!(server.dispatch_tool(tool, args).meta, None, "{tool}");
         }
+    }
+}
+
+/// A page that holds the last row is the last page, also when it is full.
+#[test]
+fn a_full_last_page_has_no_cursor() {
+    let (db, server) = setup();
+    let ids = seed(&db);
+    for &other in &ids[2..] {
+        db.create_edge(ids[0], other, "KNOWS", Default::default())
+            .expect("edge");
+    }
+    let hub = ids[0].as_u64();
+    for (tool, first, rows, limit, pages) in [
+        ("list_nodes", json!({"label": "Person"}), "nodes", 5, 1),
+        ("get_outgoing_edges", json!({"node_id": hub}), "edges", 4, 1),
+        ("get_outgoing_edges", json!({"node_id": hub}), "edges", 2, 2),
+    ] {
+        let mut args = first;
+        args["use_cursor"] = json!(true);
+        args["limit"] = json!(limit);
+        let (_, drained) = drain(&server, tool, args, rows, node_id);
+        assert_eq!(drained, pages, "{tool} by {limit}");
     }
 }

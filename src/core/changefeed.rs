@@ -177,14 +177,19 @@ impl ChangeCursor {
     /// Because every future commit gets a strictly greater HLC timestamp, no future event is
     /// ever excluded by this anchor.
     pub(crate) fn baseline_after(frontier: Timestamp) -> String {
+        Self::max_at(frontier).encode()
+    }
+
+    /// The maximal [`ChangeCursor`] at a transaction time `tx`: at or after every version
+    /// committed at `tx`, and before every version committed later.
+    pub(crate) fn max_at(tx: Timestamp) -> Self {
         ChangeCursor {
-            tx_wallclock: frontier.wallclock(),
-            tx_logical: frontier.logical(),
+            tx_wallclock: tx.wallclock(),
+            tx_logical: tx.logical(),
             kind_ord: u8::MAX,
             entity_id: u64::MAX,
             version_id: u64::MAX,
         }
-        .encode()
     }
 
     /// The minimal [`ChangeCursor`] positioned at a transaction time `tx` (Issue #3677).

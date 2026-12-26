@@ -167,6 +167,39 @@ fn max_applied_timestamp_uses_commit_marker() {
     assert_eq!(max_applied_timestamp(&entries), Some(ts(999)));
 }
 
+/// Issue #4184: append times are not commits. The next commit can have an
+/// earlier timestamp than they do.
+#[test]
+fn newest_commit_timestamp_ignores_append_times() {
+    let mut entries = vec![
+        framed(1, WalOperation::BeginTx { tx_id: 1 }, ts(500)),
+        framed(2, create_node_op(1), ts(501)),
+        framed(
+            3,
+            WalOperation::CommitTx {
+                tx_id: 1,
+                entry_count: 1,
+                commit_timestamp: ts(100),
+            },
+            ts(502),
+        ),
+        framed(
+            4,
+            WalOperation::Checkpoint {
+                lsn: LSN(3),
+                timestamp: ts(503),
+            },
+            ts(503),
+        ),
+    ];
+    assert_eq!(newest_commit_timestamp(&entries), Some(ts(100)));
+
+    // A data op outside a frame is recorded at its own timestamp.
+    entries.push(framed(5, create_node_op(2), ts(200)));
+    assert_eq!(newest_commit_timestamp(&entries), Some(ts(200)));
+    assert_eq!(newest_commit_timestamp(&[]), None);
+}
+
 #[test]
 fn max_applied_timestamp_none_for_empty() {
     assert_eq!(max_applied_timestamp(&[]), None);
@@ -204,6 +237,7 @@ fn test_handles() -> (tempfile::TempDir, ReplicaStorageHandles) {
         version_id_gen: Arc::new(IdGenerator::new()),
         constraint_registry: Arc::new(ConstraintRegistry::new()),
         current_timestamp: Arc::new(crate::core::commit_clock::CommitClock::new(ts(1))),
+        changefeed: Arc::new(ChangefeedBroadcaster::new()),
         persistence: None,
     };
     (dir, handles)

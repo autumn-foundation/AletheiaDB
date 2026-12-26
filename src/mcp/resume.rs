@@ -27,10 +27,39 @@ pub(super) enum PagePositions {
         /// The scan, positioned at the start of this page. `cid` is empty when
         /// the scan has no live cursor yet.
         start: CursorPayload,
-        /// The id of each row of a keyset scan. `None` for `traverse`, which
-        /// resumes at an offset.
-        ids: Option<Vec<u64>>,
+        rows: CursorRows,
     },
+}
+
+/// What moves a cursor to a row of its page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) enum CursorRows {
+    /// A keyset scan: the id of each row.
+    Ids(Vec<u64>),
+    /// `traverse`, which resumes at an offset.
+    Offset,
+    /// A `query` scan: the position of each row.
+    Query(Vec<QueryRowStart>),
+}
+
+/// The token fields that make a `query` scan start at one row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct QueryRowStart {
+    pub(super) after: Option<u64>,
+    pub(super) off: u64,
+    /// `offset` of the filters: what is left of the statement's `SKIP`.
+    pub(super) offset: usize,
+    /// `remaining` of the filters: what is left of its `LIMIT`.
+    pub(super) remaining: usize,
+}
+
+impl QueryRowStart {
+    pub(super) fn position(&self, payload: &mut CursorPayload) {
+        payload.after = self.after;
+        payload.off = self.off;
+        payload.filters["offset"] = self.offset.into();
+        payload.filters["remaining"] = self.remaining.into();
+    }
 }
 
 impl PagePositions {
@@ -75,8 +104,8 @@ impl<'a> PageRows<'a> {
         match positions {
             None => Self::Contiguous,
             Some(PagePositions::Offsets(offsets)) => Self::Offsets(offsets),
-            Some(PagePositions::Cursor { start, ids }) => {
-                Self::Cursor(CutCursor::new(cursors, start, ids))
+            Some(PagePositions::Cursor { start, rows }) => {
+                Self::Cursor(CutCursor::new(cursors, start, rows))
             }
         }
     }
@@ -86,13 +115,13 @@ impl<'a> PageRows<'a> {
 pub(super) struct CutCursor<'a> {
     cursors: &'a CursorManager,
     start: CursorPayload,
-    ids: Option<Vec<u64>>,
+    rows: CursorRows,
     /// The scan has no live-cursor slot yet: the uncut page was the whole scan.
     opens_scan: bool,
 }
 
 impl<'a> CutCursor<'a> {
-    fn new(cursors: &'a CursorManager, mut start: CursorPayload, ids: Option<Vec<u64>>) -> Self {
+    fn new(cursors: &'a CursorManager, mut start: CursorPayload, rows: CursorRows) -> Self {
         let opens_scan = start.cid.is_empty();
         if opens_scan {
             start.cid = CursorManager::random_id();
@@ -101,7 +130,7 @@ impl<'a> CutCursor<'a> {
         Self {
             cursors,
             start,
-            ids,
+            rows,
             opens_scan,
         }
     }
@@ -109,13 +138,18 @@ impl<'a> CutCursor<'a> {
     /// The token of the scan after the first `kept` rows of this page.
     pub(super) fn token_after(&self, kept: usize) -> String {
         let mut payload = self.start.clone();
-        match &self.ids {
-            Some(ids) => {
+        match &self.rows {
+            CursorRows::Ids(ids) => {
                 if let Some(id) = kept.checked_sub(1).and_then(|last| ids.get(last)) {
                     payload.after = Some(*id);
                 }
             }
-            None => payload.off = payload.off.saturating_add(kept as u64),
+            CursorRows::Offset => payload.off = payload.off.saturating_add(kept as u64),
+            CursorRows::Query(starts) => {
+                if let Some(start) = starts.get(kept) {
+                    start.position(&mut payload);
+                }
+            }
         }
         self.cursors.encode(&payload)
     }
@@ -125,8 +159,10 @@ impl<'a> CutCursor<'a> {
     }
 
     /// Give the scan its live-cursor slot, once a token of it is handed out.
-    /// Refused when the scan is new and the connection is at its cursor cap.
+    /// Refused when the scan is new and the connection is at its cursor cap,
+    /// or when its request is too long for a token.
     pub(super) fn register(&self) -> Result<(), McpError> {
+        CursorManager::check_length(&self.token_after(0))?;
         self.cursors
             .register(&self.start.cid, self.opens_scan, self.start.iat)
     }

@@ -16822,17 +16822,18 @@ mod cursor_tests {
         assert_eq!(seen, expected);
     }
 
-    // AC7: the query tool refuses cursor paging with a structured
-    // unsupported_construct-class error rather than silently falling back.
+    // AC7: a sorted query has no resumable order, so the query tool refuses to
+    // page it with a structured unsupported_construct-class error rather than
+    // silently falling back.
     #[test]
-    fn query_tool_cursor_is_unsupported_not_silent() {
+    fn query_tool_cursor_over_order_by_is_unsupported_not_silent() {
         let server = create_test_server();
         let v = call(
             &server,
             "query",
             serde_json::json!({
                 "language": "aql",
-                "query": "MATCH (n:Person) RETURN n",
+                "query": "MATCH (n:Person) RETURN n ORDER BY n.name",
                 "use_cursor": true
             }),
         );
@@ -17071,7 +17072,10 @@ mod cursor_tests {
         // name is the pre-update value (snapshot state), not "UPDATED...".
         let mut args = serde_json::json!({"cursor": cursor});
         let mut found_name: Option<String> = None;
+        let mut pages = 0;
         loop {
+            pages += 1;
+            assert!(pages < 100, "the scan does not end");
             let v = call(&server, "list_nodes", args.clone());
             for n in v["nodes"].as_array().unwrap() {
                 if n["id"].as_u64().unwrap() == target {

@@ -131,6 +131,14 @@ fn aborted_band_is_neither_replayed_nor_counted() {
     assert_eq!(count_transactions(&entries, 0), 1);
 }
 
+/// Count the complete transactions committed at or above `source_lsn`.
+fn count_transactions(entries: &[WalEntry], source_lsn: u64) -> u64 {
+    parse_bands(entries.to_vec())
+        .iter()
+        .filter(|b| b.is_post_backup_transaction(source_lsn))
+        .count() as u64
+}
+
 fn stray_commit(lsn: u64, tx_id: u64, commit_ts: i64) -> WalEntry {
     framed(
         lsn,
@@ -312,6 +320,68 @@ fn control_ops_are_included_but_not_counted() {
     assert_eq!(f.entries.len(), 4);
 }
 
+fn constraint_op(drop: bool) -> WalOperation {
+    let label = GLOBAL_INTERNER.intern("PitrBand").unwrap();
+    let property = GLOBAL_INTERNER.intern("k").unwrap();
+    if drop {
+        WalOperation::DropUniqueConstraint { label, property }
+    } else {
+        WalOperation::DeclareUniqueConstraint { label, property }
+    }
+}
+
+/// Issue #4192: a constraint change after the last commit is the tail of the
+/// window, and the resolved stop for that target.
+#[test]
+fn constraint_change_after_the_last_commit_ends_the_window() {
+    for drop in [false, true] {
+        let mut entries = tx(1, 1, 1, ts(100));
+        entries.push(framed(4, constraint_op(drop), ts(150)));
+
+        let window = compute_window(&entries, 1);
+        assert_eq!((window.latest_lsn, window.latest_ts), (4, ts(150)));
+        assert!(window.validate(&PitrTarget::AsOf(ts(150))).is_ok());
+        assert!(window.validate(&PitrTarget::Lsn(5)).is_err());
+
+        let f = filter_bands(entries, &PitrTarget::Lsn(4), 1);
+        assert_eq!(f.applied, 1, "a constraint change is not a transaction");
+        assert_eq!(f.discarded, 0);
+        assert_eq!(f.resolved_stop.unwrap().lsn, 4);
+    }
+}
+
+/// Issue #4192: the timestamp of a constraint change can be later than that of
+/// the next commit. The window end covers both.
+#[test]
+fn window_end_covers_a_constraint_change_with_a_later_timestamp() {
+    let mut entries = vec![framed(1, constraint_op(false), ts(120))];
+    entries.extend(tx(2, 1, 1, ts(100)));
+    let window = compute_window(&entries, 1);
+    assert_eq!((window.latest_lsn, window.latest_ts), (4, ts(120)));
+}
+
+/// Issue #4192: a constraint change that the base backup already covers does
+/// not end the window before the backup.
+#[test]
+fn constraint_change_below_the_floor_does_not_move_the_window() {
+    let entries = vec![framed(3, constraint_op(false), ts(50))];
+    let window = compute_window(&entries, 10);
+    assert_eq!(window.latest_lsn, 10);
+}
+
+/// Issue #4192: a checkpoint changes nothing a restore can see, so it does not
+/// move the window end.
+#[test]
+fn checkpoint_after_the_last_commit_does_not_move_the_window() {
+    let mut entries = tx(1, 1, 1, ts(100));
+    let checkpoint = WalOperation::Checkpoint {
+        lsn: LSN(3),
+        timestamp: ts(150),
+    };
+    entries.push(framed(4, checkpoint, ts(150)));
+    assert_eq!(compute_window(&entries, 1).latest_lsn, 3);
+}
+
 #[test]
 fn window_rejects_targets_outside_bounds() {
     // Base at source_lsn=10 with a pre-backup commit at t=500 (lsn 3) and a
@@ -336,6 +406,70 @@ fn window_rejects_targets_outside_bounds() {
     assert_eq!(window.earliest_coord().lsn, 10);
     assert_eq!(window.latest_coord().lsn, 12);
     assert_eq!(window.latest_coord().timestamp_micros, 800);
+}
+
+/// Issue #4193: with no commit after the backup, the window is the base backup
+/// alone, not a window that ends before it starts.
+#[test]
+fn window_without_post_backup_commits_is_the_base() {
+    let all = all_of(vec![tx(1, 1, 1, ts(500))]);
+    let window = compute_window(&all, 4);
+    assert_eq!(window.earliest_coord(), window.latest_coord());
+    assert_eq!(window.latest_coord().lsn, 4);
+    assert_eq!(window.latest_coord().timestamp_micros, 500);
+    assert!(window.validate(&PitrTarget::Lsn(4)).is_ok());
+    assert!(window.validate(&PitrTarget::AsOf(ts(500))).is_ok());
+    // Coordinates on either side stay out of the window.
+    assert!(window.validate(&PitrTarget::Lsn(3)).is_err());
+    assert!(window.validate(&PitrTarget::Lsn(5)).is_err());
+    assert!(window.validate(&PitrTarget::AsOf(ts(501))).is_err());
+}
+
+/// Issue #4193, Issue #4192: a constraint change that is the only record after
+/// the backup sits at `source_lsn`, and is a stop, not a base-only window.
+#[test]
+fn constraint_change_alone_after_the_backup_is_a_stop() {
+    let mut all = all_of(vec![tx(1, 1, 1, ts(500))]);
+    all.push(framed(
+        4,
+        WalOperation::DeclareUniqueConstraint {
+            label: GLOBAL_INTERNER.intern("PitrBand").unwrap(),
+            property: GLOBAL_INTERNER.intern("k").unwrap(),
+        },
+        ts(600),
+    ));
+    let window = compute_window(&all, 4);
+    assert_eq!(window.latest_coord().lsn, 4);
+    assert_eq!(window.latest_coord().timestamp_micros, 600);
+    let latest = PitrTarget::Lsn(window.latest_lsn);
+    assert!(window.validate(&latest).is_ok());
+    let replay = filter_bands(all, &latest, 4);
+    assert_eq!(replay.resolved_stop, Some(window.latest_coord()));
+    assert_eq!(replay.applied, 0);
+}
+
+/// Issue #4193: wherever the backup lands in the archive, the latest coordinate
+/// is a valid target and replays every post-backup transaction.
+#[test]
+fn latest_is_reachable_for_every_backup_position() {
+    let all = all_of(vec![
+        tx(1, 1, 1, ts(100)),
+        tx(4, 2, 1, ts(200)),
+        tx(7, 3, 1, ts(300)),
+    ]);
+    for source_lsn in 0..=12 {
+        let window = compute_window(&all, source_lsn);
+        let latest = PitrTarget::Lsn(window.latest_lsn);
+        assert!(window.latest_lsn >= source_lsn, "source_lsn={source_lsn}");
+        assert!(window.validate(&latest).is_ok(), "source_lsn={source_lsn}");
+        assert!(
+            window.validate(&PitrTarget::AsOf(window.latest_ts)).is_ok(),
+            "source_lsn={source_lsn}"
+        );
+        let replay = filter_bands(all.clone(), &latest, source_lsn);
+        assert_eq!(replay.applied, count_transactions(&all, source_lsn));
+        assert_eq!(replay.discarded, 0, "source_lsn={source_lsn}");
+    }
 }
 
 #[test]
