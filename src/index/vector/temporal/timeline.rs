@@ -250,6 +250,12 @@ impl SnapshotTimeline {
         }
     }
 
+    /// Compact the spill file, whatever its size.
+    #[cfg(test)]
+    pub(crate) fn compact_now(&mut self) -> Result<()> {
+        self.disk.as_mut().map_or(Ok(()), SpillStore::compact)
+    }
+
     fn pop_recent(&mut self) -> Option<SnapshotMeta> {
         let head = self.recent.pop_front()?;
         if let Some(next) = self.recent.front() {
