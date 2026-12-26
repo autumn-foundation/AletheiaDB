@@ -138,11 +138,12 @@ pub struct PitrPlan {
     /// The earliest reachable coordinate (the base backup). PITR cannot stop
     /// before this.
     pub earliest: PitrCoord,
-    /// The latest reachable coordinate (the archived WAL tail): the last
-    /// transaction or unique-constraint change.
+    /// The latest reachable coordinate: the last transaction or
+    /// unique-constraint change in the archived WAL, or `earliest` when none
+    /// follows the backup.
     pub latest: PitrCoord,
-    /// The coordinate replay would stop at for the given target, or `None`
-    /// when no target was supplied or the target resolves to base-only.
+    /// The coordinate replay would stop at for the given target (the tail when
+    /// no target was supplied), or `None` when it resolves to base-only.
     pub resolved_stop: Option<PitrCoord>,
     /// Number of post-backup transactions that would be applied.
     pub transactions_applied: u64,
@@ -514,9 +515,10 @@ struct PitrWindow {
     /// Max commit timestamp of any transaction already in the base
     /// (`lsn < source_lsn`); `None` if the base is empty.
     base_ts: Option<Timestamp>,
-    /// The LSN of the latest reachable transaction or constraint change.
+    /// The LSN of the latest reachable transaction or constraint change, never
+    /// below `source_lsn`.
     latest_lsn: u64,
-    /// The timestamp of the latest reachable transaction or constraint change.
+    /// The timestamp at `latest_lsn` (`base_ts` for a base-only window).
     latest_ts: Timestamp,
 }
 
@@ -617,7 +619,9 @@ fn compute_window(all: &[WalEntry], source_lsn: u64) -> PitrWindow {
         }
     }
 
-    if !have_latest {
+    // Issue #4193: the window starts at the backup, so it cannot end before it.
+    // With nothing after it, the only reachable state is the base.
+    if !have_latest || latest_lsn < source_lsn {
         latest_lsn = source_lsn;
         latest_ts = base_ts.unwrap_or_else(|| Timestamp::from(0));
     }
@@ -628,16 +632,6 @@ fn compute_window(all: &[WalEntry], source_lsn: u64) -> PitrWindow {
         latest_lsn,
         latest_ts,
     }
-}
-
-/// Count complete post-backup transaction bands in a full stream (for the
-/// no-target dry-run / to-latest full replay). Bands whose commit LSN is below
-/// `source_lsn` live in the base snapshot and are not counted.
-fn count_transactions(entries: &[WalEntry], source_lsn: u64) -> u64 {
-    parse_bands(entries.to_vec())
-        .iter()
-        .filter(|b| b.is_post_backup_transaction(source_lsn))
-        .count() as u64
 }
 
 /// Whether a raw entry's own coordinate is at-or-before the target (used to
@@ -997,29 +991,19 @@ impl AletheiaDB {
         let all = read_entries_from_dir_with_options(wal_archive, LSN::initial(), None, true)?;
         let window = compute_window(&all, source_lsn);
 
-        let (resolved_stop, applied, discarded) = match &target {
-            Some(t) => {
-                window.validate(t)?;
-                // Band selection is over the full stream with a `source_lsn`
-                // differential floor (F5); parsing whole bands is straddle-safe.
-                let f = filter_bands(all, t, source_lsn);
-                (f.resolved_stop, f.applied, f.discarded)
-            }
-            None => {
-                // No target: report the full window; a full replay to the tail
-                // applies every reachable post-backup transaction, discarding
-                // none.
-                let total = count_transactions(&all, source_lsn);
-                (Some(window.latest_coord()), total, 0)
-            }
-        };
+        // No target means "to the tail", which is what `--latest` restores to.
+        let target = target.unwrap_or(PitrTarget::Lsn(window.latest_lsn));
+        window.validate(&target)?;
+        // Band selection is over the full stream with a `source_lsn`
+        // differential floor (F5); parsing whole bands is straddle-safe.
+        let filtered = filter_bands(all, &target, source_lsn);
 
         Ok(PitrPlan {
             earliest: window.earliest_coord(),
             latest: window.latest_coord(),
-            resolved_stop,
-            transactions_applied: applied,
-            transactions_discarded: discarded,
+            resolved_stop: filtered.resolved_stop,
+            transactions_applied: filtered.applied,
+            transactions_discarded: filtered.discarded,
         })
     }
 }
