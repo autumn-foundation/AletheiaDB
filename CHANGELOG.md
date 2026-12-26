@@ -343,6 +343,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the alias or a column that `SELECT` does not name. **Behavior change:**
   `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
   error.
+- SQL reads labels that have an uppercase letter (Issue #4176).
+  `SELECT * FROM Person`, `FROM "Person"` and `KNN('Person', ...)` lowercased
+  the name and scanned `person`, so they found nothing. The name now keeps its
+  case, and a quoted name can be any label, such as `FROM "Order Line"`.
+  `nodes` and `edges` still match in any case. **Behavior change:** `FROM
+  Person` no longer returns nodes with the label `person`.
 - SQL `ORDER BY vec <=> ...` and `<->` without `MATCH` rank the rows of the
   query (Issue #4168). The table was ignored, and `LIMIT` applied before
   `WHERE`, so `FROM thing ORDER BY vec <=> $v` returned other labels and a

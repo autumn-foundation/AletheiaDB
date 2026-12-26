@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, LimitClause, OrderByExpr, OrderByKind, OrderBySort, Query as SqlQuery,
-    Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
+    BinaryOperator, Expr, LimitClause, ObjectName, OrderByExpr, OrderByKind, OrderBySort,
+    Query as SqlQuery, Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value,
+    ValueWithSpan,
 };
 
 use crate::query::builder::Query;
@@ -265,22 +266,18 @@ impl SqlConverter {
 
         match &table.relation {
             TableFactor::Table { name, .. } => {
-                let table_name = name.to_string().to_lowercase();
-                match table_name.as_str() {
-                    "nodes" => {
-                        ops.push(QueryOp::ScanNodes { label: None });
+                let table_name = table_name(name);
+                ops.push(if table_name.eq_ignore_ascii_case("nodes") {
+                    QueryOp::ScanNodes { label: None }
+                } else if table_name.eq_ignore_ascii_case("edges") {
+                    QueryOp::ScanEdges { edge_type: None }
+                } else {
+                    // Any other table is a node label. Labels are
+                    // case-sensitive, so the name keeps its case.
+                    QueryOp::ScanNodes {
+                        label: Some(table_name),
                     }
-                    "edges" => {
-                        ops.push(QueryOp::ScanEdges { edge_type: None });
-                    }
-                    _ => {
-                        // Treat other table names as label filters
-                        // e.g., "SELECT * FROM Person" scans nodes with label 'Person'
-                        ops.push(QueryOp::ScanNodes {
-                            label: Some(table_name),
-                        });
-                    }
-                }
+                });
             }
             _ => {
                 return Err(SqlError::UnsupportedFeature(
@@ -823,6 +820,19 @@ impl SqlConverter {
 
         Ok(())
     }
+}
+
+/// The name of a table as written, without the quotes of a quoted identifier.
+pub(super) fn table_name(name: &ObjectName) -> String {
+    let parts: Vec<String> = name
+        .0
+        .iter()
+        .map(|part| match part.as_ident() {
+            Some(ident) => ident.value.clone(),
+            None => part.to_string(),
+        })
+        .collect();
+    parts.join(".")
 }
 
 impl Default for SqlConverter {
