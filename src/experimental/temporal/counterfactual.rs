@@ -18,9 +18,9 @@
 //!
 //! Implemented (cohort `semantic-temporal`, Rust API). Materialization
 //! shallow-clones the raw version records under a brief `historical` read guard,
-//! then **off-lock** folds out the excluded writes and restores the survivors —
-//! as anchors into a fresh shadow [`HistoricalStorage`] (backing `AS OF` and
-//! history reads) and, for each surviving open-interval head, into a fresh shadow
+//! then **off-lock** folds out the excluded writes and writes the survivors again
+//! into a fresh shadow [`HistoricalStorage`] (backing `AS OF` and history reads)
+//! and, for each surviving open-interval head, into a fresh shadow
 //! [`CurrentStorage`] (backing current-state reads and adjacency). The shadow
 //! current store gives current-state reads the real DB's current-state-index
 //! semantics — present iff the head interval is open, **independent of
@@ -41,7 +41,11 @@
 //!
 //! # Exclusion-replay semantics (AC2, summary)
 //!
-//! Survivors keep their exact `(valid, transaction)` intervals. A later write by
+//! Survivors keep their transaction time and the valid time their writer gave.
+//! Where a survivor's valid interval *ends* depends on the writes around it
+//! (ADR-0061), so the shadow store works that out again from the survivors: a
+//! backdated update that ended where an excluded value began is open-ended in
+//! the view. A later write by
 //! a surviving source that targets an entity with no surviving prior version is
 //! *unappliable*: it is dropped and counted as an orphaned update rather than
 //! promoted to a create (promoting it would re-introduce the excluded source's
@@ -73,14 +77,15 @@
 use crate::AletheiaDB;
 use crate::core::graph::{Edge, Node};
 use crate::core::history::{EntityHistory, VersionInfo};
-use crate::core::id::{EdgeId, EntityId, NodeId, VersionId};
-use crate::core::interning::GLOBAL_INTERNER;
+use crate::core::id::{EdgeId, EntityId, NodeId, VersionId, strip_structural_tag};
+use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::property::PropertyMap;
 use crate::core::provenance::{Provenance, ProvenanceFilter};
-use crate::core::temporal::{BiTemporalInterval, TimeRange, Timestamp};
-use crate::core::version::{EdgeVersion, NodeVersion, PropertyDelta};
+use crate::core::temporal::{BiTemporalInterval, Timestamp};
+use crate::core::version::{AnchorConfig, EdgeVersion, NodeVersion, PropertyDelta};
+use crate::experimental::temporal::belief_revision::classify_writes;
 use crate::storage::current::CurrentStorage;
-use crate::storage::historical::HistoricalStorage;
+use crate::storage::historical::{HistoricalStorage, RetentionPolicy, UpdatePlan};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -322,9 +327,9 @@ pub struct CounterfactualView {
     handle: CounterfactualHandle,
     report: DivergenceReport,
     /// Physically separate shadow historical storage holding only the surviving
-    /// versions (with their original bi-temporal valid intervals). Owned by the
-    /// view, so dropping the view reclaims it and the real database is never
-    /// touched (AC4). Backs the `AS OF` and history read surfaces.
+    /// versions and the valid-time slices they leave. Owned by the view, so
+    /// dropping the view reclaims it and the real database is never touched
+    /// (AC4). Backs the `AS OF` and history read surfaces.
     shadow: HistoricalStorage,
     /// Physically separate shadow current-state storage holding the surviving
     /// **head** of every entity present in the view (each entity whose latest
@@ -430,7 +435,8 @@ impl CounterfactualView {
     /// Read a node's full version history in the counterfactual view (AC3).
     ///
     /// The returned history contains only surviving versions — none attributed to
-    /// an excluded source — with their original bi-temporal coordinates.
+    /// an excluded source — with their original transaction times and valid
+    /// starts. A valid interval ends where the next surviving value begins.
     ///
     /// # Errors
     ///
@@ -558,6 +564,7 @@ impl AletheiaDB {
         // history reconstruction or folding, so writers are not stalled for the
         // whole replay. Enumeration only ever sees hot-tier history (cold-migrated
         // versions are omitted from the view, report, and cap — see the type docs).
+        let mut source = HistoricalStorage::new();
         let (raw_nodes, raw_edges) = {
             let hist = self.historical.read();
 
@@ -572,6 +579,12 @@ impl AletheiaDB {
                 });
             }
 
+            // A hot version can be stored as a delta from a version that is cold.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(tiered) = hist.tiered_storage_arc() {
+                source.set_tiered_storage(tiered);
+            }
+
             let raw_nodes: Vec<NodeVersion> = hist.get_node_versions().values().cloned().collect();
             let raw_edges: Vec<EdgeVersion> = hist.get_edge_versions().values().cloned().collect();
             (raw_nodes, raw_edges)
@@ -581,7 +594,12 @@ impl AletheiaDB {
         // `rebuild_version_chains` re-derives heads (insert_restored sets the head
         // to the last-inserted version in HashMap order, which is not the tx-latest)
         // and fills any missing chain links, so `get_*_history` walks correctly.
-        let mut source = HistoricalStorage::new();
+        let mut structural_ids = StructuralIds::after(
+            raw_nodes
+                .iter()
+                .map(|v| v.id)
+                .chain(raw_edges.iter().map(|v| v.id)),
+        );
         // Edge endpoints are fixed at creation; record them once per edge.
         let mut node_ids: BTreeSet<NodeId> = BTreeSet::new();
         let mut edge_endpoints: BTreeMap<EdgeId, (NodeId, NodeId)> = BTreeMap::new();
@@ -589,7 +607,7 @@ impl AletheiaDB {
             node_ids.insert(version.node_id);
             source
                 .insert_restored_node_version(version)
-                .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
+                .map_err(internal)?;
         }
         for version in raw_edges {
             edge_endpoints
@@ -597,12 +615,17 @@ impl AletheiaDB {
                 .or_insert((version.source, version.target));
             source
                 .insert_restored_edge_version(version)
-                .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
+                .map_err(internal)?;
         }
         source.rebuild_version_chains();
 
         // --- Fold each entity's history minus the excluded writes. ---------
-        let mut shadow = HistoricalStorage::new();
+        // The survivors were admitted under the real database's version cap, so
+        // the shadow store sets none.
+        let mut shadow = HistoricalStorage::with_config_and_retention(
+            AnchorConfig::default(),
+            RetentionPolicy::unbounded(),
+        );
         let current = CurrentStorage::new();
         let mut report = DivergenceReport::default();
         let mut changed: Vec<EntityId> = Vec::new();
@@ -610,90 +633,45 @@ impl AletheiaDB {
 
         // Nodes, in sorted id order for determinism (AC6).
         for id in node_ids {
-            let history = source
-                .get_node_history(id)
-                .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
-            let outcome = replay_entity(&history, &predicate);
+            let outcome = replay_entity(&node_writes(&source, id)?, &predicate);
             outcome.accumulate(&mut report);
-            classify_divergence(
-                EntityId::Node(id),
-                real_current_map(&history),
-                outcome.shadow_current.as_ref(),
-                &mut changed,
-                &mut removed,
-            );
-            // The current-state head is the last surviving version, present iff
-            // its interval is open (`shadow_current.is_some()`).
-            let head = outcome.head_present();
-            for emitted in outcome.emitted {
-                let label = intern_label(&emitted.label)?;
-                let version = NodeVersion::new_anchor(
-                    emitted.version_id,
-                    id,
-                    emitted.temporal,
-                    label,
-                    emitted.properties,
-                )
-                .with_provenance(emitted.provenance.map(Arc::new));
-                shadow
-                    .insert_restored_node_version(version)
-                    .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
+            outcome.classify_divergence(EntityId::Node(id), &mut changed, &mut removed);
+            for write in outcome.writes {
+                apply_node_write(&mut shadow, id, write, &mut structural_ids).map_err(internal)?;
             }
-            if let Some(head) = head {
-                let label = intern_label(&head.label)?;
-                let node = Node::new(id, label, head.properties, head.version_id);
+            if let Some(properties) = outcome.shadow_current
+                && let Some(head) = shadow
+                    .get_current_node_version(id)
+                    .and_then(|head| shadow.get_node_version(head))
+            {
+                let node = Node::new(id, head.label, properties, head.id);
                 current
-                    .insert_node_direct(node, head.tx_start)
-                    .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
+                    .insert_node_direct(node, head.commit_timestamp)
+                    .map_err(internal)?;
             }
         }
 
         // Edges, in sorted id order for determinism (AC6).
-        for (id, (src, tgt)) in edge_endpoints {
-            let history = source
-                .get_edge_history(id)
-                .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
-            let outcome = replay_entity(&history, &predicate);
+        for (id, endpoints) in edge_endpoints {
+            let outcome = replay_entity(&edge_writes(&source, id)?, &predicate);
             outcome.accumulate(&mut report);
-            classify_divergence(
-                EntityId::Edge(id),
-                real_current_map(&history),
-                outcome.shadow_current.as_ref(),
-                &mut changed,
-                &mut removed,
-            );
-            let head = outcome.head_present();
-            for emitted in outcome.emitted {
-                let label = intern_label(&emitted.label)?;
-                let version = EdgeVersion::new_anchor(
-                    emitted.version_id,
-                    id,
-                    emitted.temporal,
-                    label,
-                    src,
-                    tgt,
-                    emitted.properties,
-                )
-                .with_provenance(emitted.provenance.map(Arc::new));
-                shadow
-                    .insert_restored_edge_version(version)
-                    .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
+            outcome.classify_divergence(EntityId::Edge(id), &mut changed, &mut removed);
+            for write in outcome.writes {
+                apply_edge_write(&mut shadow, id, endpoints, write, &mut structural_ids)
+                    .map_err(internal)?;
             }
-            if let Some(head) = head {
-                let label = intern_label(&head.label)?;
-                let edge = Edge::new(id, label, src, tgt, head.properties, head.version_id);
-                current
-                    .insert_edge_direct(edge)
-                    .map_err(|e| CounterfactualError::Internal(e.to_string()))?;
+            if let Some(properties) = outcome.shadow_current
+                && let Some(head) = shadow
+                    .get_current_edge_version(id)
+                    .and_then(|head| shadow.get_edge_version(head))
+            {
+                let (src, tgt) = endpoints;
+                let edge = Edge::new(id, head.label, src, tgt, properties, head.id);
+                current.insert_edge_direct(edge).map_err(internal)?;
             }
         }
-
-        // Reconstruct prev/next links and transaction-time supersession over the
-        // SURVIVING chain only (a surviving version that superseded an excluded
-        // one now closes at its own surviving successor, not at the excluded
-        // write). No temporal index is wired: point-in-time reads fall back to
-        // the version-chain scan, which is exact over these small shadow stores.
-        shadow.rebuild_version_chains();
+        // No temporal index is wired: point-in-time reads fall back to the
+        // version-chain scan, which is exact over these small shadow stores.
 
         // Deterministic blast-radius ordering (AC6).
         changed.sort_unstable();
@@ -712,47 +690,317 @@ impl AletheiaDB {
     }
 }
 
-/// Intern a label string for a shadow version, mapping failure to a structured
-/// internal error.
-fn intern_label(
-    label: &str,
-) -> Result<crate::core::interning::InternedString, CounterfactualError> {
-    GLOBAL_INTERNER
-        .intern(label)
-        .map_err(|e| CounterfactualError::Internal(e.to_string()))
+/// Map a storage or interner failure to a structured internal error.
+fn internal(error: impl std::fmt::Display) -> CounterfactualError {
+    CounterfactualError::Internal(error.to_string())
 }
 
-/// A surviving version to materialize into the shadow store: the recomputed
-/// full property map (with the excluded source's carried-forward fields dropped)
-/// plus the original bi-temporal valid interval, label, and provenance.
-struct EmittedVersion {
+/// Mints the ids of the structural versions the shadow store adds (ADR-0061).
+struct StructuralIds {
+    next: u64,
+}
+
+impl StructuralIds {
+    /// Start after every id in `used`, so a minted id names no recorded version.
+    fn after(used: impl Iterator<Item = VersionId>) -> Self {
+        let last = used.map(|id| strip_structural_tag(id.as_u64())).max();
+        Self {
+            next: last.map_or(0, |id| id.saturating_add(1)),
+        }
+    }
+
+    fn mint(&mut self) -> crate::core::error::Result<VersionId> {
+        let id = VersionId::structural(self.next)?;
+        self.next = self.next.saturating_add(1);
+        Ok(id)
+    }
+
+    /// The carry-forward and re-assertion ids `plan` needs.
+    fn for_plan(
+        &mut self,
+        plan: &UpdatePlan,
+    ) -> crate::core::error::Result<(Option<VersionId>, Option<VersionId>)> {
+        let carry = plan.carry_from.map(|_| self.mint()).transpose()?;
+        let reassert = plan.reassert.map(|_| self.mint()).transpose()?;
+        Ok((carry, reassert))
+    }
+}
+
+/// How the last write of an entity ended it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// Withdrawn at every valid time.
+    Delete,
+    /// The last value stops at an end; earlier values stay.
+    Retraction,
+}
+
+impl Ending {
+    /// How the entity with this chain head ended, `None` if it is live.
+    ///
+    /// Only the head can tell: a backfill is stored closed too, but the store
+    /// puts a copy of the open head after it. A retraction at the head's own
+    /// valid start leaves an empty interval, like a delete. A delete closes
+    /// every slice, so a slice that is left tells them apart.
+    fn of(head: Option<BiTemporalInterval>, slices_left: bool) -> Option<Self> {
+        let valid = head?.valid_time();
+        if !valid.is_closed() {
+            None
+        } else if slices_left || valid.start() < valid.end() {
+            Some(Self::Retraction)
+        } else {
+            Some(Self::Delete)
+        }
+    }
+}
+
+/// The recorded writes of one entity, oldest first.
+struct EntityWrites {
+    versions: Vec<VersionInfo>,
+    /// What the last of `versions` did, if it ended the entity.
+    ending: Option<Ending>,
+}
+
+/// Collect the writes of a node from the source store.
+fn node_writes(
+    source: &HistoricalStorage,
+    id: NodeId,
+) -> Result<EntityWrites, CounterfactualError> {
+    let history = source.get_node_history(id).map_err(internal)?;
+    let slices = source.get_node_valid_time_slices(id).map_err(internal)?;
+    let head = source
+        .get_current_node_version(id)
+        .and_then(|head| source.get_node_version(head));
+    Ok(EntityWrites {
+        ending: Ending::of(
+            head.map(|v| v.temporal),
+            !source.node_open_slices(id).is_empty(),
+        ),
+        versions: with_stand_ins(history, slices, |v| source.node_fact_version(v)),
+    })
+}
+
+/// Collect the writes of an edge from the source store.
+fn edge_writes(
+    source: &HistoricalStorage,
+    id: EdgeId,
+) -> Result<EntityWrites, CounterfactualError> {
+    let history = source.get_edge_history(id).map_err(internal)?;
+    let slices = source.get_edge_valid_time_slices(id).map_err(internal)?;
+    let head = source
+        .get_current_edge_version(id)
+        .and_then(|head| source.get_edge_version(head));
+    Ok(EntityWrites {
+        ending: Ending::of(
+            head.map(|v| v.temporal),
+            !source.edge_open_slices(id).is_empty(),
+        ),
+        versions: with_stand_ins(history, slices, |v| source.edge_fact_version(v)),
+    })
+}
+
+/// The writes in `history`, plus each structural slice whose own write is not
+/// there because it moved to cold storage. Such a slice is the only hot record
+/// of a value the entity still has.
+fn with_stand_ins(
+    history: EntityHistory,
+    slices: Vec<VersionInfo>,
+    fact_version: impl Fn(VersionId) -> Option<VersionId>,
+) -> Vec<VersionInfo> {
+    // Within one transaction a carry-forward precedes the write that cut it
+    // off, and a re-asserted head follows the backfill: valid-start order.
+    let position = |v: &VersionInfo| {
+        (
+            v.temporal.transaction_time().start(),
+            v.temporal.valid_time().start(),
+        )
+    };
+    let mut writes = history.versions;
+    for slice in slices {
+        if fact_version(slice.version_id).is_none() {
+            let index = writes
+                .iter()
+                .position(|write| position(write) > position(&slice))
+                .unwrap_or(writes.len());
+            writes.insert(index, slice);
+        }
+    }
+    writes
+}
+
+/// What a surviving write does to its entity in the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayOp {
+    /// Set the value from `valid_from` until the next value.
+    Write { valid_from: Timestamp },
+    /// Withdraw the entity at every valid time.
+    Delete { valid_from: Timestamp },
+    /// End the last value, which began at `valid_from`.
+    Retract {
+        valid_from: Timestamp,
+        valid_to: Timestamp,
+    },
+}
+
+/// A surviving write to apply to the shadow store, with the recomputed full
+/// property map (the excluded source's carried-forward fields dropped).
+struct ReplayedWrite {
     version_id: VersionId,
-    temporal: BiTemporalInterval,
+    commit: Timestamp,
+    op: ReplayOp,
     label: String,
     provenance: Option<Provenance>,
     properties: PropertyMap,
 }
 
+/// Apply one surviving write of a node to the shadow store, like the live write
+/// path does (`api::transaction::write::apply`).
+fn apply_node_write(
+    shadow: &mut HistoricalStorage,
+    id: NodeId,
+    write: ReplayedWrite,
+    structural_ids: &mut StructuralIds,
+) -> crate::core::error::Result<()> {
+    let label = intern_label(&write.label)?;
+    let provenance = write.provenance.map(Arc::new);
+    match write.op {
+        ReplayOp::Write { valid_from } => {
+            let plan = shadow.plan_node_update(id, valid_from);
+            let (carry_id, reassert_id) = structural_ids.for_plan(&plan)?;
+            shadow.apply_node_update(
+                id,
+                &plan,
+                valid_from,
+                write.commit,
+                write.version_id,
+                label,
+                write.properties,
+                provenance,
+                carry_id,
+                reassert_id,
+            )?;
+            Ok(())
+        }
+        ReplayOp::Delete { valid_from } => {
+            shadow.close_all_node_slices(id, write.commit)?;
+            shadow.add_node_version_with_provenance(
+                id,
+                write.version_id,
+                valid_from,
+                write.commit,
+                label,
+                write.properties,
+                true,
+                provenance,
+            )
+        }
+        ReplayOp::Retract {
+            valid_from,
+            valid_to,
+        } => {
+            if let Some(head) = shadow.get_current_node_version(id) {
+                shadow.close_node_version_transaction_time(head, write.commit)?;
+            }
+            shadow.add_retracted_node_version_with_provenance(
+                id,
+                write.version_id,
+                valid_from,
+                valid_to,
+                write.commit,
+                label,
+                write.properties,
+                provenance,
+            )
+        }
+    }
+}
+
+/// Edge counterpart of [`apply_node_write`].
+fn apply_edge_write(
+    shadow: &mut HistoricalStorage,
+    id: EdgeId,
+    (source, target): (NodeId, NodeId),
+    write: ReplayedWrite,
+    structural_ids: &mut StructuralIds,
+) -> crate::core::error::Result<()> {
+    let label = intern_label(&write.label)?;
+    let provenance = write.provenance.map(Arc::new);
+    match write.op {
+        ReplayOp::Write { valid_from } => {
+            let plan = shadow.plan_edge_update(id, valid_from);
+            let (carry_id, reassert_id) = structural_ids.for_plan(&plan)?;
+            shadow.apply_edge_update(
+                id,
+                &plan,
+                valid_from,
+                write.commit,
+                write.version_id,
+                label,
+                source,
+                target,
+                write.properties,
+                provenance,
+                carry_id,
+                reassert_id,
+            )?;
+            Ok(())
+        }
+        ReplayOp::Delete { valid_from } => {
+            shadow.close_all_edge_slices(id, write.commit)?;
+            shadow.add_edge_version_with_provenance(
+                id,
+                write.version_id,
+                valid_from,
+                write.commit,
+                label,
+                source,
+                target,
+                write.properties,
+                true,
+                provenance,
+            )
+        }
+        ReplayOp::Retract {
+            valid_from,
+            valid_to,
+        } => {
+            if let Some(head) = shadow.get_current_edge_version(id) {
+                shadow.close_edge_version_transaction_time(head, write.commit)?;
+            }
+            shadow.add_retracted_edge_version_with_provenance(
+                id,
+                write.version_id,
+                valid_from,
+                valid_to,
+                write.commit,
+                label,
+                source,
+                target,
+                write.properties,
+                provenance,
+            )
+        }
+    }
+}
+
+/// Intern a label string for a shadow version.
+fn intern_label(label: &str) -> crate::core::error::Result<InternedString> {
+    GLOBAL_INTERNER.intern(label)
+}
+
 /// The per-entity result of an exclusion replay.
 struct EntityReplay {
-    /// Surviving versions to materialize, oldest-first.
-    emitted: Vec<EmittedVersion>,
+    /// Surviving writes to apply, oldest-first.
+    writes: Vec<ReplayedWrite>,
+    /// The entity's current full property map in the *real* database (`None`
+    /// when a delete or retraction ended it).
+    real_current: Option<PropertyMap>,
     /// The entity's current full property map in the view (`None` when the
-    /// entity was removed entirely or its surviving head is a retraction).
+    /// entity was removed entirely or a surviving delete or retraction ended it).
     shadow_current: Option<PropertyMap>,
     excluded_writes: usize,
     unattributed_writes: usize,
     orphaned_updates: usize,
-}
-
-/// The surviving current-state head of an entity, to seed the shadow
-/// `CurrentStorage` — present only when the entity exists in the view (its last
-/// surviving version has an open interval).
-struct HeadInfo {
-    version_id: VersionId,
-    label: String,
-    properties: PropertyMap,
-    tx_start: Timestamp,
 }
 
 impl EntityReplay {
@@ -763,152 +1011,167 @@ impl EntityReplay {
         report.orphaned_updates += self.orphaned_updates;
     }
 
-    /// The entity's current-state head to insert into the shadow current store,
-    /// or `None` when the entity is absent from the view (removed entirely or its
-    /// last surviving version is a retraction/delete). `shadow_current.is_some()`
-    /// holds iff the last emitted version has an open interval, so the head is
-    /// exactly `emitted.last()`.
-    fn head_present(&self) -> Option<HeadInfo> {
-        self.shadow_current.as_ref()?;
-        let head = self.emitted.last()?;
-        Some(HeadInfo {
-            version_id: head.version_id,
-            label: head.label.clone(),
-            properties: head.properties.clone(),
-            tx_start: head.temporal.transaction_time().start(),
-        })
+    /// Classify the entity into the divergence report's changed / removed lists
+    /// by comparing its real and shadow current state.
+    fn classify_divergence(
+        &self,
+        entity: EntityId,
+        changed: &mut Vec<EntityId>,
+        removed: &mut Vec<EntityId>,
+    ) {
+        match (&self.real_current, &self.shadow_current) {
+            // Present in reality, gone from the view => removed entirely.
+            (Some(_), None) => removed.push(entity),
+            // Present in both but the current state differs => changed.
+            (Some(real), Some(shadow)) if real != shadow => changed.push(entity),
+            // Absent in reality but present in the view (e.g. an excluded delete)
+            // => its current state changed relative to the real world.
+            (None, Some(_)) => changed.push(entity),
+            // Identical current state, or absent in both => no divergence.
+            _ => {}
+        }
     }
+}
+
+/// The value an entity has in the view after the writes replayed so far.
+struct ShadowState {
+    /// The latest surviving valid start. A write from here on sets the state; an
+    /// earlier one is a backfill.
+    valid_from: Timestamp,
+    properties: PropertyMap,
+}
+
+/// The write replayed last, which a later write of its transaction merges onto.
+struct LastWrite<'a> {
+    commit: Timestamp,
+    /// Its full map in the real database.
+    real: &'a PropertyMap,
+    /// The same map in the view, without what was excluded.
+    shadow: Option<PropertyMap>,
 }
 
 /// Replay one entity's recorded history with the matching writes excluded.
 ///
-/// Pure over `(history, predicate)` — no I/O, no map-iteration-order leakage —
+/// Pure over `(entity, predicate)` — no I/O, no map-iteration-order leakage —
 /// so the same inputs always yield the same result (AC6). Each surviving version
-/// is re-evaluated against the *surviving* timeline: its delta relative to its
-/// immediate **real** predecessor is applied onto the surviving current map, so
-/// an excluded source's untouched carried-forward fields never leak back (AC2,
+/// is re-evaluated against the *surviving* timeline: its delta relative to the
+/// **real** state it was merged onto is applied onto the same state in the view,
+/// so an excluded source's untouched carried-forward fields never leak back (AC2,
 /// the no-leak-back contract). Equal-valued keys diff as untouched — the
 /// documented, deterministic reconstruction.
-fn replay_entity(history: &EntityHistory, predicate: &ExclusionPredicate) -> EntityReplay {
+///
+/// An update merges onto the entity's current state, which a backfill leaves
+/// alone, or onto the previous write of its own transaction.
+fn replay_entity(entity: &EntityWrites, predicate: &ExclusionPredicate) -> EntityReplay {
     let empty = PropertyMap::default();
-    let mut emitted: Vec<EmittedVersion> = Vec::new();
-    // The surviving current full map; `None` == entity not present in the view.
-    let mut shadow_current: Option<PropertyMap> = None;
-    // The immediate *real* predecessor's full map (advances every version,
-    // excluded or not, so deltas are always real-to-real).
-    let mut real_prev: Option<&PropertyMap> = None;
+    let mut writes: Vec<ReplayedWrite> = Vec::with_capacity(entity.versions.len());
+    // `None` == entity not present in the view.
+    let mut shadow_current: Option<ShadowState> = None;
+    let mut real_current: Option<&PropertyMap> = None;
+    let mut last_write: Option<LastWrite<'_>> = None;
     let mut excluded_writes = 0usize;
     let mut unattributed_writes = 0usize;
     let mut orphaned_updates = 0usize;
 
-    for version in &history.versions {
-        let tx_time = version.temporal.transaction_time().start();
-        let is_excluded = predicate.excludes(version.provenance.as_ref(), tx_time);
+    for (index, write) in classify_writes(&entity.versions).enumerate() {
+        let version = write.version;
+        let commit = version.temporal.transaction_time().start();
+        let valid = version.temporal.valid_time();
+        // Nothing is written to an entity after its end.
+        let ending = entity.ending.filter(|_| index + 1 == entity.versions.len());
+
         if version.provenance.is_none() {
             unattributed_writes += 1;
         }
-
-        // The delta this write introduced relative to its real predecessor.
-        let base_prev = real_prev.unwrap_or(&empty);
-        let delta = PropertyDelta::from_diff(base_prev, &version.properties);
-
-        if is_excluded {
-            excluded_writes += 1;
-        } else {
-            // `real_prev.is_none()` (the first version in the chain) is the sole
-            // create-signal. This is exact today: the public write path cannot
-            // produce a `[open, closed, open]` valid-interval chain (there is no
-            // `valid_to` write API, and update-after-retract is rejected), so a
-            // mid-chain re-open is unreachable. A future bounded-validity or
-            // re-create API would need this generalized to "surviving predecessor
-            // absent-or-closed" or it would mis-drop the re-open as an orphan.
-            let is_create = real_prev.is_none();
-            // Appliable iff it is the genuine create, or an update/delete whose
-            // entity still has a surviving prior version.
-            if is_create || shadow_current.is_some() {
-                let cf_base = shadow_current.as_ref().unwrap_or(&empty);
-                let recomputed = delta.apply(cf_base);
-                // Preserve the original valid interval (incl. a closed
-                // delete/retract tombstone); open the transaction interval so
-                // `rebuild_version_chains` re-derives supersession from the
-                // surviving neighbours rather than the excluded ones.
-                let temporal = BiTemporalInterval::new(
-                    version.temporal.valid_time(),
-                    TimeRange::from(tx_time),
-                );
-                let label = version.label.clone();
-                let provenance = version.provenance.clone();
-                if version.temporal.valid_time().is_closed() {
-                    // Delete/retract tombstone: the value is discarded from the
-                    // current view, so move (don't clone) it into the version.
-                    emitted.push(EmittedVersion {
-                        version_id: version.version_id,
-                        temporal,
-                        label,
-                        provenance,
-                        properties: recomputed,
-                    });
-                    shadow_current = None;
-                } else {
-                    emitted.push(EmittedVersion {
-                        version_id: version.version_id,
-                        temporal,
-                        label,
-                        provenance,
-                        properties: recomputed.clone(),
-                    });
-                    shadow_current = Some(recomputed);
-                }
-            } else {
-                // Update/delete targeting an entity with no surviving prior
-                // version: unappliable, dropped and counted (AC2).
-                orphaned_updates += 1;
-            }
+        if !write.backfill {
+            real_current = ending.is_none().then_some(&version.properties);
         }
 
-        real_prev = Some(&version.properties);
+        // A delete or retraction copies the current state, whatever its
+        // transaction wrote before it.
+        let same_tx = last_write
+            .take()
+            .filter(|last| last.commit == commit && ending.is_none());
+        let (real_base, shadow_base) = match same_tx {
+            Some(last) => (Some(last.real), last.shadow),
+            None => (
+                write.predecessor.map(|v| &v.properties),
+                shadow_current.as_ref().map(|s| s.properties.clone()),
+            ),
+        };
+
+        // The first write is the create. Any other write needs an entity that
+        // still has a surviving prior version.
+        let is_create = write.predecessor.is_none();
+        let excluded = predicate.excludes(version.provenance.as_ref(), commit);
+        if excluded || !(is_create || shadow_current.is_some()) {
+            if excluded {
+                excluded_writes += 1;
+            } else {
+                // Unappliable, dropped and counted (AC2).
+                orphaned_updates += 1;
+            }
+            last_write = Some(LastWrite {
+                commit,
+                real: &version.properties,
+                shadow: shadow_base,
+            });
+            continue;
+        }
+
+        let properties = PropertyDelta::from_diff(real_base.unwrap_or(&empty), &version.properties)
+            .apply(shadow_base.as_ref().unwrap_or(&empty));
+        last_write = Some(LastWrite {
+            commit,
+            real: &version.properties,
+            shadow: Some(properties.clone()),
+        });
+
+        let op = match ending {
+            None => {
+                let valid_from = valid.start();
+                if shadow_current
+                    .as_ref()
+                    .is_none_or(|state| valid_from >= state.valid_from)
+                {
+                    shadow_current = Some(ShadowState {
+                        valid_from,
+                        properties: properties.clone(),
+                    });
+                }
+                ReplayOp::Write { valid_from }
+            }
+            Some(Ending::Delete) => {
+                shadow_current = None;
+                ReplayOp::Delete {
+                    valid_from: valid.start(),
+                }
+            }
+            Some(Ending::Retraction) => ReplayOp::Retract {
+                // Without an excluded last value, the one before it ends here.
+                valid_from: shadow_current
+                    .take()
+                    .map_or(valid.start(), |state| state.valid_from),
+                valid_to: valid.end(),
+            },
+        };
+        writes.push(ReplayedWrite {
+            version_id: version.version_id,
+            commit,
+            op,
+            label: version.label.clone(),
+            provenance: version.provenance.clone(),
+            properties,
+        });
     }
 
     EntityReplay {
-        emitted,
-        shadow_current,
+        writes,
+        real_current: real_current.cloned(),
+        shadow_current: shadow_current.map(|state| state.properties),
         excluded_writes,
         unattributed_writes,
         orphaned_updates,
-    }
-}
-
-/// The entity's current full property map in the *real* database, or `None` when
-/// its real head is a delete/retraction (closed valid interval).
-fn real_current_map(history: &EntityHistory) -> Option<PropertyMap> {
-    history.versions.last().and_then(|last: &VersionInfo| {
-        if last.temporal.valid_time().is_closed() {
-            None
-        } else {
-            Some(last.properties.clone())
-        }
-    })
-}
-
-/// Classify one entity into the divergence report's changed / removed lists by
-/// comparing its real vs shadow current state.
-fn classify_divergence(
-    entity: EntityId,
-    real_current: Option<PropertyMap>,
-    shadow_current: Option<&PropertyMap>,
-    changed: &mut Vec<EntityId>,
-    removed: &mut Vec<EntityId>,
-) {
-    match (real_current, shadow_current) {
-        // Present in reality, gone from the view => removed entirely.
-        (Some(_), None) => removed.push(entity),
-        // Present in both but the current state differs => changed.
-        (Some(real), Some(shadow)) if &real != shadow => changed.push(entity),
-        // Absent in reality but present in the view (e.g. an excluded delete) =>
-        // its current state changed relative to the real world.
-        (None, Some(_)) => changed.push(entity),
-        // Identical current state, or absent in both => no divergence.
-        _ => {}
     }
 }
 
