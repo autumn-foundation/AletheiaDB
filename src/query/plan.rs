@@ -582,6 +582,13 @@ impl TemporalContext {
     /// The point in time a cursor scan of a query with this context is pinned
     /// to: the `AS OF` point of the query, with `now` for each dimension it
     /// does not name. `None` for a range (`BETWEEN`), which is no point.
+    ///
+    /// `now` is [`AletheiaDB::stable_now`](crate::db::AletheiaDB::stable_now).
+    /// A later transaction time is lowered to it: commits between two pages
+    /// would fall inside a time that is still ahead (Issue #4225). No commit
+    /// is after `now` yet, so the first page reads the same rows. A valid time
+    /// ahead of now stays, because the transaction time alone decides which
+    /// commits a page sees.
     #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
     pub(crate) fn snapshot_point(
         &self,
@@ -592,18 +599,23 @@ impl TemporalContext {
         }
         Some((
             self.valid_time_as_of.unwrap_or(now.0),
-            self.transaction_time_as_of.unwrap_or(now.1),
+            self.transaction_time_as_of.map_or(now.1, |t| t.min(now.1)),
         ))
     }
 
     /// Set the missing dimension of a one-dimension `AS OF` to the current
-    /// time. A context with no `AS OF` point is returned unchanged.
+    /// time, and the missing transaction time of a valid-time range. Any other
+    /// context is returned unchanged.
     ///
     /// The planner calls this once per query, so every operator of the plan
-    /// reads the same instant (Issue #4003).
+    /// reads the same instant (Issue #4003). A valid-time range keeps its
+    /// range: it gets no valid-time point (Issue #4149).
     #[must_use]
     pub(crate) fn pin_missing_to_now(mut self) -> Self {
-        if self.valid_time_as_of.is_some() || self.transaction_time_as_of.is_some() {
+        if self.valid_time_between.is_some() && self.valid_time_as_of.is_none() {
+            let (_, transaction_time) = self.resolve_now();
+            self.transaction_time_as_of = Some(transaction_time);
+        } else if self.valid_time_as_of.is_some() || self.transaction_time_as_of.is_some() {
             let (valid_time, transaction_time) = self.resolve_now();
             self.valid_time_as_of = Some(valid_time);
             self.transaction_time_as_of = Some(transaction_time);

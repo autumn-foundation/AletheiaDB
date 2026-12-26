@@ -160,6 +160,9 @@ proptest! {
         start in 0usize..24,
     ) {
         let (db, ids) = graph(n, out_degree, &extra);
+        // Compaction changes the order of a node's edges, and the background
+        // worker can run it between the two reads. Settle the index first.
+        db.compact_adjacency();
         let start = ids[start % n];
         let with_paths = two_hops(&db, start, true);
         let without_paths = two_hops(&db, start, false);

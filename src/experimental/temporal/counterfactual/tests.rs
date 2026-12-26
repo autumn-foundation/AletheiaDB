@@ -79,3 +79,88 @@ fn replay_over_empty_db_yields_empty_view() {
     assert_eq!(view.report().entities_changed(), 0);
     assert_eq!(view.report().entities_removed(), 0);
 }
+
+fn attributed(valid_from: Timestamp) -> crate::api::transaction::WriteRequestOptions {
+    crate::api::transaction::WriteRequestOptions::new()
+        .with_provenance(prov("feed"))
+        .with_valid_from(valid_from)
+}
+
+fn pop(value: i64) -> PropertyMap {
+    crate::PropertyMapBuilder::new()
+        .insert("pop", value)
+        .build()
+}
+
+/// Move every version that may leave the hot tier to cold storage.
+fn migrate_all(db: &AletheiaDB, dir: &std::path::Path) -> usize {
+    use crate::storage::migration::{MigrationPolicyBuilder, MigrationService};
+    use crate::storage::redb_cold_storage::RedbColdStorage;
+    use crate::storage::tiered_storage::TieredStorage;
+
+    let cold = Arc::new(RedbColdStorage::with_default_config(dir.join("cold.redb")).expect("cold"));
+    let mut historical = db.historical.write();
+    historical.set_tiered_storage(Arc::new(TieredStorage::with_default_config(Arc::clone(
+        &cold,
+    ))));
+    let policy = MigrationPolicyBuilder::new()
+        .age_threshold(std::time::Duration::ZERO)
+        .build();
+    historical
+        .migrate_to_cold(&MigrationService::new(cold, policy))
+        .expect("migrate")
+}
+
+#[test]
+fn slices_stand_in_for_writes_in_cold_storage() {
+    let db = AletheiaDB::new().expect("db");
+    let id = db
+        .create_node_with_options("City", pop(1), attributed(ts(100)))
+        .expect("create");
+    let edge = db
+        .create_edge_with_options(id, id, "ROAD", pop(1), attributed(ts(100)))
+        .expect("create edge");
+    for (value, valid_from) in [(3, 500), (2, 100)] {
+        db.update_node_with_options(id, pop(value), attributed(ts(valid_from)))
+            .expect("update");
+        db.update_edge_with_options(edge, pop(value), attributed(ts(valid_from)))
+            .expect("update edge");
+    }
+    // The create and the later value go cold. The backfill and the copy of the
+    // later value that follows it stay.
+    let dir = tempfile::tempdir().expect("dir");
+    assert!(migrate_all(&db, dir.path()) >= 2);
+
+    let view = db
+        .counterfactual_replay(
+            "noop",
+            ExclusionPredicate::source("nobody"),
+            CounterfactualConfig::default(),
+        )
+        .expect("view");
+    assert_eq!(view.get_node(id).expect("node").properties, pop(3));
+    assert_eq!(view.get_edge(edge).expect("edge").properties, pop(3));
+    let now = crate::core::temporal::time::now();
+    for (valid, value) in [(300, 2), (500, 3)] {
+        let node = view.get_node_at_time(id, ts(valid), now).expect("node");
+        let edge = view.get_edge_at_time(edge, ts(valid), now).expect("edge");
+        assert_eq!((node.properties, edge.properties), (pop(value), pop(value)));
+    }
+    assert_eq!(view.report().entities_changed(), 0);
+    assert_eq!(view.report().entities_removed(), 0);
+}
+
+#[test]
+fn structural_ids_start_after_every_recorded_id() {
+    let id = |raw| VersionId::new(raw).expect("id");
+    let structural = |seq| VersionId::structural(seq).expect("id");
+
+    let mut ids = StructuralIds::after([id(9), structural(4)].into_iter());
+    assert_eq!(ids.mint().expect("mint"), structural(10));
+    assert_eq!(ids.mint().expect("mint"), structural(11));
+
+    let mut ids = StructuralIds::after([id(4), structural(9)].into_iter());
+    assert_eq!(ids.mint().expect("mint"), structural(10));
+    let mut ids = StructuralIds::after(std::iter::empty());
+    assert_eq!(ids.mint().expect("mint"), structural(0));
+}

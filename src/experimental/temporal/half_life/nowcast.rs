@@ -15,8 +15,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use super::recheck::same_value;
-use super::{Cohort, CoverageScope, HalfLifeOptions, invalid_argument, micros_to_duration};
+use super::{
+    Cohort, CoverageScope, HalfLifeOptions, invalid_argument, micros_to_duration, same_value,
+};
 use crate::core::error::Result;
 use crate::core::history::EntityHistory;
 use crate::core::property::PropertyValue;

@@ -50,6 +50,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::error::{McpError, McpErrorCode};
+use super::read_point::{ReadPoint, ReadPoints};
 use super::resume::{PageRows, PageSource, ResumeAt};
 
 /// Bytes-per-token divisor. See the module docs for the estimation basis.
@@ -316,16 +317,19 @@ fn too_small_error(min_bytes: usize, budget: &BudgetRequest) -> McpError {
 
 /// Context threaded through the recursion so a fetch handle can be built for an
 /// entity that lives inside a history wrapper (whose parent id is not on the
-/// version object itself). Owns the parent id (cheaply cloned — an integer
-/// `Value`) so it never borrows the map being mutated during shaping.
+/// version object itself), or that was read at a past time. Owns the parent id
+/// (cheaply cloned — an integer `Value`) so it never borrows the map being
+/// mutated during shaping.
 #[derive(Clone, Default)]
-struct ShapeCtx {
+struct ShapeCtx<'a> {
     /// Parent entity id for a history-version object (`get_node_history` /
     /// `get_edge_history`); `None` for ordinary entity responses.
     history_parent_id: Option<Value>,
     /// Whether the history wrapper is an edge history (selects the
     /// `get_edge_at_time` fetch tool) rather than a node history.
     history_is_edge: bool,
+    /// The time the entities were read at; `None` for a current read.
+    read_at: Option<&'a ReadPoint>,
 }
 
 /// Shape a successful response value to fit `budget`, attaching a disclosed
@@ -348,7 +352,7 @@ pub(super) fn shape_response(
     let tool = source.tool;
     let ranked = is_ranked_tool(tool);
     let cap = budget.effective_bytes();
-    let ctx = derive_ctx(&value, tool);
+    let ctx = derive_ctx(&value, source);
     // Build the protected-key lookup once (Issue #3583): the elide and
     // summarize rungs consult it per-property-per-entity, so an O(1) `HashSet`
     // lookup replaces an O(len(priority_properties)) linear scan.
@@ -381,7 +385,9 @@ pub(super) fn shape_response(
     }
 
     // Rung 2: elide bulky property values.
-    let elided = elide_bulky_properties(&mut value, &priority, &ctx);
+    let elided = sum_over_reads(&mut value, &source.read, &ctx, |value, ctx| {
+        elide_bulky_properties(value, &priority, ctx)
+    });
     let sections = if elided > 0 {
         vec![json!({
             "section": "properties",
@@ -396,7 +402,9 @@ pub(super) fn shape_response(
     }
 
     // Rung 3: per-entity summaries.
-    let summarized = summarize_entities(&mut value, &priority, &ctx) > 0;
+    let summarized = sum_over_reads(&mut value, &source.read, &ctx, |value, ctx| {
+        summarize_entities(value, &priority, ctx)
+    }) > 0;
     if attach_if_fits(
         &mut value,
         Rung::Summaries,
@@ -592,22 +600,55 @@ fn budget_block(rung: Rung, budget: &BudgetRequest, cap: u64, sections: Vec<Valu
     })
 }
 
-/// Establish the shaping context for the top-level response of `tool`: for a
+/// Establish the shaping context for the top-level response of the call: for a
 /// history response, capture the parent entity id so version fetch handles can
 /// address the exact superseded version via `get_node_at_time` /
-/// `get_edge_at_time`.
-fn derive_ctx(value: &Value, tool: &str) -> ShapeCtx {
-    match tool {
+/// `get_edge_at_time`. For a read at one past time, capture that time.
+fn derive_ctx<'a>(value: &Value, source: &'a PageSource<'_>) -> ShapeCtx<'a> {
+    match source.tool {
         "get_node_history" => ShapeCtx {
             history_parent_id: value.get("node_id").cloned(),
-            history_is_edge: false,
+            ..ShapeCtx::default()
         },
         "get_edge_history" => ShapeCtx {
             history_parent_id: value.get("edge_id").cloned(),
             history_is_edge: true,
+            ..ShapeCtx::default()
         },
-        _ => ShapeCtx::default(),
+        _ => ShapeCtx {
+            read_at: match &source.read {
+                ReadPoints::At(point) => Some(point),
+                ReadPoints::Current | ReadPoints::Rows(_) => None,
+            },
+            ..ShapeCtx::default()
+        },
     }
+}
+
+/// Apply `rung` to the response and add up what it returns. When each row was
+/// read at its own time, `rung` runs once per row, with that time.
+fn sum_over_reads(
+    value: &mut Value,
+    read: &ReadPoints,
+    ctx: &ShapeCtx<'_>,
+    rung: impl Fn(&mut Value, &ShapeCtx<'_>) -> usize,
+) -> usize {
+    let ReadPoints::Rows(points) = read else {
+        return rung(value, ctx);
+    };
+    let Some(Value::Array(rows)) = value.get_mut("rows") else {
+        return 0;
+    };
+    rows.iter_mut()
+        .zip(points)
+        .map(|(row, point)| {
+            let ctx = ShapeCtx {
+                read_at: point.as_ref(),
+                ..ctx.clone()
+            };
+            rung(row, &ctx)
+        })
+        .sum()
 }
 
 /// Does this object look like an entity carrying a `properties` object?
@@ -627,38 +668,37 @@ fn is_history_version(map: &Map<String, Value>) -> bool {
 
 /// Build the concrete fetch handle that retrieves this entity's full content.
 ///
-/// * A live node/edge → `get_node`/`get_edge` by id.
-/// * A history version → `get_node_at_time`/`get_edge_at_time` addressing the
-///   exact superseded version by the parent id (threaded via `ctx`) plus the
-///   version's own valid/transaction coordinates (Issue #3353 F2). A plain
-///   `get_node` would return the *current* state, not the historical version.
-fn entity_fetch_handle(map: &Map<String, Value>, ctx: &ShapeCtx) -> Value {
+/// * An entity of a current read → `get_node`/`get_edge` by id.
+/// * An entity of a read at a past time → `get_node_at_time`/`get_edge_at_time`
+///   at that time (Issue #4224). A cursor page counts as one: it reads the
+///   snapshot of its scan.
+/// * A history version → the same tools, addressing the exact superseded
+///   version by the parent id (threaded via `ctx`) plus the version's own
+///   valid/transaction coordinates (Issue #3353 F2).
+///
+/// In the last two cases a plain `get_node` would return the *current* state,
+/// not the version that the row showed.
+fn entity_fetch_handle(map: &Map<String, Value>, ctx: &ShapeCtx<'_>) -> Value {
+    let field = |key: &str| map.get(key).cloned().unwrap_or(Value::Null);
     if is_history_version(map) {
-        let parent = ctx.history_parent_id.clone().unwrap_or(Value::Null);
-        let valid_time = map.get("valid_from").cloned().unwrap_or(Value::Null);
-        let transaction_time = map.get("transaction_from").cloned().unwrap_or(Value::Null);
-        if ctx.history_is_edge {
-            return json!({
-                "tool": "get_edge_at_time",
-                "arguments": {
-                    "edge_id": parent,
-                    "valid_time": valid_time,
-                    "transaction_time": transaction_time,
-                },
-            });
-        }
-        return json!({
-            "tool": "get_node_at_time",
-            "arguments": {
-                "node_id": parent,
-                "valid_time": valid_time,
-                "transaction_time": transaction_time,
-            },
-        });
+        return at_time_handle(
+            ctx.history_is_edge,
+            ctx.history_parent_id.clone().unwrap_or(Value::Null),
+            field("valid_from"),
+            field("transaction_from"),
+        );
     }
 
     let is_edge = map.contains_key("source_id") || map.contains_key("target_id");
-    let id = map.get("id").cloned().unwrap_or(Value::Null);
+    let id = field("id");
+    if let Some(point) = ctx.read_at {
+        return at_time_handle(
+            is_edge,
+            id,
+            json!(point.valid_time),
+            json!(point.transaction_time),
+        );
+    }
     if is_edge {
         json!({
             "tool": "get_edge",
@@ -672,11 +712,33 @@ fn entity_fetch_handle(map: &Map<String, Value>, ctx: &ShapeCtx) -> Value {
     }
 }
 
+/// The call that reads one entity at a bi-temporal point. It returns full
+/// vectors without an argument for it.
+fn at_time_handle(is_edge: bool, id: Value, valid_time: Value, transaction_time: Value) -> Value {
+    let (tool, id_key) = if is_edge {
+        ("get_edge_at_time", "edge_id")
+    } else {
+        ("get_node_at_time", "node_id")
+    };
+    json!({
+        "tool": tool,
+        "arguments": {
+            id_key: id,
+            "valid_time": valid_time,
+            "transaction_time": transaction_time,
+        },
+    })
+}
+
 /// Rung 2: elide bulky, unprotected property *values* in place. Returns the
 /// number of values elided. A value is elided only when its `{elided,...}`
 /// descriptor serializes *smaller* than the value it replaces, so this rung can
 /// never enlarge the response (Issue #3353 F3).
-fn elide_bulky_properties(value: &mut Value, priority: &HashSet<&str>, ctx: &ShapeCtx) -> usize {
+fn elide_bulky_properties(
+    value: &mut Value,
+    priority: &HashSet<&str>,
+    ctx: &ShapeCtx<'_>,
+) -> usize {
     let mut count = 0;
     match value {
         Value::Object(map) => {
@@ -730,7 +792,7 @@ fn elide_bulky_properties(value: &mut Value, priority: &HashSet<&str>, ctx: &Sha
 
 /// Rung 3: reduce each entity's `properties` to protected keys only. Returns the
 /// number of entities summarized (i.e. that dropped at least one property).
-fn summarize_entities(value: &mut Value, priority: &HashSet<&str>, ctx: &ShapeCtx) -> usize {
+fn summarize_entities(value: &mut Value, priority: &HashSet<&str>, ctx: &ShapeCtx<'_>) -> usize {
     let mut count = 0;
     match value {
         Value::Object(map) => {
@@ -777,18 +839,20 @@ fn summarize_entities(value: &mut Value, priority: &HashSet<&str>, ctx: &ShapeCt
 /// Refine the shaping context when recursing into `map`'s children: a history
 /// wrapper (`node_id`/`edge_id` + a `versions` array) establishes the parent id
 /// used by its version fetch handles.
-fn child_ctx(map: &Map<String, Value>, inherited: &ShapeCtx) -> ShapeCtx {
+fn child_ctx<'a>(map: &Map<String, Value>, inherited: &ShapeCtx<'a>) -> ShapeCtx<'a> {
     if map.get("versions").map(Value::is_array).unwrap_or(false) {
         if let Some(id) = map.get("node_id") {
             return ShapeCtx {
                 history_parent_id: Some(id.clone()),
                 history_is_edge: false,
+                read_at: inherited.read_at,
             };
         }
         if let Some(id) = map.get("edge_id") {
             return ShapeCtx {
                 history_parent_id: Some(id.clone()),
                 history_is_edge: true,
+                read_at: inherited.read_at,
             };
         }
     }

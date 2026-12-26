@@ -4,6 +4,7 @@
 //! The executor transforms physical operators into iterators that
 //! lazily produce results.
 
+pub(crate) mod instants;
 pub(crate) mod iterators;
 // Only the MCP server pages queries.
 #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
@@ -23,7 +24,7 @@ use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 
 use super::planner::DEFAULT_EMBEDDING_PROPERTY;
-use super::planner::physical::{PhysicalOp, PhysicalPlan};
+use super::planner::physical::{PhysicalOp, PhysicalPlan, ReadTime};
 
 pub use iterators::EdgeScanIterator;
 #[doc(hidden)]
@@ -283,16 +284,17 @@ impl QueryExecutor {
         // Per-query resource limits (Issue #3368 engine lane). The unlimited
         // case (the default, and the overwhelming common case) is a pure
         // pass-through: no guard is allocated and no per-row check is paid.
-        if self.config.limits.is_unlimited() {
-            Ok(QueryResults::new(filtered))
+        let results = if self.config.limits.is_unlimited() {
+            QueryResults::new(filtered)
         } else {
             let guarded = Box::new(iterators::ResourceGuardIterator::new(
                 filtered,
                 self.config.limits.clone(),
                 self.config.counters.clone(),
             ));
-            Ok(QueryResults::new(guarded))
-        }
+            QueryResults::new(guarded)
+        };
+        Ok(results.with_temporal_context(plan.temporal_context))
     }
 
     /// Execute a physical plan with per-operator profiling instrumentation
@@ -563,6 +565,7 @@ impl QueryExecutor {
             PhysicalOp::TemporalNodeLookup { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::TemporalVectorSearch { .. } => self.build_temporal_source(op)?,
             PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
             _ => return Err(unsupported_op_error(op)),
@@ -682,6 +685,20 @@ impl QueryExecutor {
                 *transaction_time,
                 Arc::clone(&self.historical),
                 label.clone(),
+            )),
+            // Lookup by id over a valid-time range (Issue #4149): the same
+            // versions as the label scan, for these nodes only.
+            PhysicalOp::TemporalNodeRangeLookup {
+                node_ids,
+                valid_range,
+                transaction_time,
+            } => Box::new(iterators::TemporalNodeRangeScanIterator::new(
+                node_ids.clone(),
+                valid_range.start(),
+                valid_range.end(),
+                *transaction_time,
+                Arc::clone(&self.historical),
+                None,
             )),
             PhysicalOp::TemporalVectorSearch {
                 embedding,
@@ -890,6 +907,40 @@ impl QueryExecutor {
         else {
             return Err(unsupported_op_error(op));
         };
+        let as_of = match *temporal_context {
+            None => None,
+            Some(ReadTime::At {
+                valid_time,
+                transaction_time,
+            }) => Some((valid_time, transaction_time)),
+            Some(ReadTime::During {
+                valid_range,
+                transaction_time,
+            }) => {
+                let hops = iterators::RangeHops {
+                    direction: *direction,
+                    labels: labels.clone(),
+                    min_depth: *min_depth,
+                    max_depth: *depth,
+                    valid_range,
+                    transaction_time,
+                };
+                let mut traversal = iterators::RangeTraversalIterator::new(
+                    input_iter,
+                    hops,
+                    Arc::clone(&self.current),
+                    Arc::clone(&self.historical),
+                )
+                .bind_edges(needs.bind_edge)
+                .record_crossed(needs.crossed)
+                .emit_paths(needs.paths)
+                .with_deadline_poll(self.deadline_poll());
+                if self.scope_is_restricting() {
+                    traversal = traversal.with_namespace_scope(self.resolved_scope.clone());
+                }
+                return Ok(Box::new(traversal));
+            }
+        };
         let mut traversal = iterators::TraversalIterator::new(
             input_iter,
             *direction,
@@ -898,7 +949,7 @@ impl QueryExecutor {
             *depth,
             Arc::clone(&self.current),
             Arc::clone(&self.historical),
-            *temporal_context,
+            as_of,
         )
         .bind_edges(needs.bind_edge)
         .record_crossed(needs.crossed)
@@ -1169,6 +1220,7 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
             | PhysicalOp::TemporalVectorSearch { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
     )
@@ -1257,6 +1309,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. } => false,
     }
@@ -1299,6 +1352,7 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. } => 0,
     }
@@ -1374,6 +1428,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. } => false,
     }

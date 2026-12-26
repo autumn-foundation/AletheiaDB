@@ -141,7 +141,7 @@ fn resolve_label(label: InternedString) -> String {
 }
 
 /// Plan an update from the head and the other still-recorded slices.
-fn plan_update(
+pub(crate) fn plan_update(
     head: Option<(VersionId, BiTemporalInterval)>,
     other_slices: impl Iterator<Item = (VersionId, BiTemporalInterval)>,
     valid_from: Timestamp,

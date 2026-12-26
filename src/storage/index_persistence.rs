@@ -105,8 +105,6 @@ pub mod vector;
 pub mod worker;
 
 #[cfg(test)]
-mod dos_tests;
-#[cfg(test)]
 mod manifest_consistency_tests;
 
 pub use api::{
@@ -159,117 +157,14 @@ pub const TEMPORAL_ADJACENCY_MAGIC: [u8; 4] = *b"GTAJ";
 /// Magic bytes for vector metadata files.
 pub const VECTOR_META_MAGIC: [u8; 4] = *b"GVEC";
 
-/// Backstop floor for the number of strings allowed when loading a persisted
-/// string interner (DoS protection).
-///
-/// Raised from 100_000 to 10_000_000 (Issue: configurable interner cap) to move
-/// in lockstep with the runtime intern cap
-/// ([`DEFAULT_MAX_INTERNED_STRINGS`](crate::core::interning::DEFAULT_MAX_INTERNED_STRINGS));
-/// otherwise a database that interned more than the old default would save fine
-/// but fail to reload. This constant is only a **floor**: the effective load
-/// limit is `max(MAX_STRING_COUNT, GLOBAL_INTERNER.max_capacity())`, so a
-/// deployment that raised `persistence.max_interned_strings` above this floor
-/// can still reopen its data (see `strings::validate_string_interner`).
-pub const MAX_STRING_COUNT: u64 = 10_000_000;
-
-/// Maximum length of a single string in bytes (DoS protection).
-/// Increased from 1MB to 10MB to support business scenarios:
-/// - Document storage: Full articles and papers
-/// - Base64 encoded data: Medium-sized images and files
-/// - Large JSON objects: Complex configuration and metadata
-///
-///   Still provides DoS protection while enabling practical use cases.
-pub const MAX_STRING_LENGTH: usize = 10_485_760; // 10MB
+// There is no limit on the size of an index file or on what it holds. The
+// database wrote these files itself, and a limit that only the load knows turns
+// a store that closed without an error into one that does not open (ADR-0085).
 
 /// Maximum vector dimension (DoS protection).
 /// 100K dimensions aligns with the documented maximum.
 /// At 4 bytes per f32, this is 400KB per vector.
 pub const MAX_VECTOR_DIMENSIONS: usize = 100_000;
-
-/// Maximum size of a graph index file (DoS protection).
-///
-/// Limits the amount of memory allocated when loading graph indexes.
-/// Increased from 4GB to 100GB to support enterprise-scale graphs:
-/// - 4GB ≈ 100M-500M nodes (depending on density)
-/// - Enterprise graphs can have billions of nodes
-/// - Enables large-scale knowledge graphs and social networks
-///
-///   Default: 100GB in production, 10MB in tests.
-pub const MAX_GRAPH_INDEX_FILE_SIZE: u64 = if cfg!(test) {
-    10 * 1024 * 1024
-} else {
-    100 * 1024 * 1024 * 1024
-};
-
-/// Maximum allowed decompressed size for graph index files (DoS protection).
-///
-/// Prevents "zip bomb" attacks where a small compressed file expands to fill memory.
-/// The compressed file size is already checked by `MAX_GRAPH_INDEX_FILE_SIZE`, but a
-/// crafted file with extreme compression ratios could still expand to gigabytes.
-///
-/// Default: 16GB in production (64-bit), 2GB (32-bit), 100MB in tests.
-#[cfg(target_pointer_width = "64")]
-pub const MAX_GRAPH_DECOMPRESSED_SIZE: usize = if cfg!(test) {
-    100 * 1024 * 1024
-} else {
-    16 * 1024 * 1024 * 1024
-};
-
-/// See 64-bit variant for documentation.
-#[cfg(not(target_pointer_width = "64"))]
-pub const MAX_GRAPH_DECOMPRESSED_SIZE: usize = if cfg!(test) {
-    100 * 1024 * 1024
-} else {
-    2 * 1024 * 1024 * 1024
-};
-
-/// Maximum size of a vector index metadata/mappings file (DoS protection).
-///
-/// Limits the amount of memory allocated when loading vector index metadata.
-/// Default: 1GB in production, 5MB in tests.
-pub const MAX_VECTOR_INDEX_FILE_SIZE: u64 = if cfg!(test) {
-    5 * 1024 * 1024
-} else {
-    1024 * 1024 * 1024
-};
-
-/// Maximum size of a temporal index file (DoS protection).
-///
-/// Limits the amount of memory allocated when loading temporal indexes.
-/// Default: 2GB in production, 10MB in tests.
-pub const MAX_TEMPORAL_INDEX_FILE_SIZE: u64 = if cfg!(test) {
-    10 * 1024 * 1024
-} else {
-    2 * 1024 * 1024 * 1024
-};
-
-/// Maximum size of a string interner file (DoS protection).
-///
-/// Limits the amount of memory allocated when loading the string interner.
-/// Test limit increased to 20MB to allow testing string length validation
-/// (MAX_STRING_LENGTH is 10MB, need buffer for encoding overhead).
-/// Default: 256MB in production, 20MB in tests.
-pub const MAX_STRING_INTERNER_FILE_SIZE: u64 = if cfg!(test) {
-    20 * 1024 * 1024
-} else {
-    256 * 1024 * 1024
-};
-
-/// Maximum size of a manifest file (DoS protection).
-///
-/// Limits the amount of memory allocated when loading the manifest.
-/// Default: 1MB in production, 100KB in tests.
-pub const MAX_MANIFEST_FILE_SIZE: u64 = if cfg!(test) { 100 * 1024 } else { 1024 * 1024 };
-
-/// Maximum allowed file size for memory-mapped files (Sanity Check).
-///
-/// Prevents attempting to map ridiculously large or sparse files that could cause issues.
-/// Default: 100GB in production, 100MB in tests.
-pub const MAX_MMAP_FILE_SIZE: u64 = if cfg!(test) {
-    100 * 1024 * 1024
-} else {
-    100 * 1024 * 1024 * 1024
-};
 
 /// Atomically write data to a file using write-temp-then-rename pattern.
 ///

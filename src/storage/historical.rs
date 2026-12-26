@@ -40,6 +40,7 @@ use tracing;
 mod chain;
 mod hooks;
 mod node_candidates;
+mod range;
 mod reconstruct;
 mod slices;
 mod snapshot_policy;
@@ -50,7 +51,7 @@ pub(crate) use node_candidates::NodeCandidates;
 use chain::{ChainSlot, ChainTables};
 use hooks::{AnchorHookContext, HookMetrics};
 pub use hooks::{HookMetricsSnapshot, PreAnchorHook};
-pub(crate) use slices::UpdatePlan;
+pub(crate) use slices::{UpdatePlan, is_open_slice, plan_update};
 pub use snapshot_policy::SnapshotPolicy;
 use snapshot_policy::SnapshotPolicyRegistry;
 
@@ -761,7 +762,7 @@ impl HistoricalStorage {
     ///    id stored on the anchor), and
     /// 2. the **`NodeAnchorCreated` observer event** delivered right after the
     ///    anchor is stored, which the [`VectorIndexObserver`] reacts to by
-    ///    calling `create_snapshot_for_anchor`.
+    ///    asking for the same snapshot.
     ///
     /// A `Skip` node still forms its graph anchor normally; only these two
     /// vector-snapshot triggers are suppressed. The default policy is

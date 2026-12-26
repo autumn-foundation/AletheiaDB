@@ -348,6 +348,58 @@ impl SpillStore {
         Ok(changes)
     }
 
+    /// What the snapshot at `index` did to `node`, relative to the snapshot
+    /// before it. `None` means "nothing"; `Some(None)` means "no vector now".
+    ///
+    /// Reads the change list and at most one vector.
+    pub(crate) fn node_change_at(
+        &self,
+        index: usize,
+        node: NodeId,
+    ) -> Result<Option<Option<Arc<[f32]>>>> {
+        let record = self.record(index)?;
+        self.location_in_block(record.changes_at, node)?
+            .map(|loc| self.read_vector(loc))
+            .transpose()
+    }
+
+    /// The vector of `node` in the snapshot at `index`, if it has one.
+    ///
+    /// Goes back from `index` to the last checkpoint, and stops at the first
+    /// change of `node`. Reads change lists and at most one vector.
+    pub(crate) fn node_vector_at(&self, index: usize, node: NodeId) -> Result<Option<Arc<[f32]>>> {
+        self.record(index)?;
+        for record in self.records.range(1..=index).rev() {
+            if let Some(at) = record.checkpoint_at {
+                // The state after this record: a node that is not in it has
+                // no vector.
+                let loc = self.location_in_block(at, node)?;
+                return self.read_vector(loc.unwrap_or(ABSENT));
+            }
+            if let Some(loc) = self.location_in_block(record.changes_at, node)? {
+                return self.read_vector(loc);
+            }
+        }
+        let loc = self.base_locations().and_then(|base| base.get(&node));
+        self.read_vector(loc.copied().unwrap_or(ABSENT))
+    }
+
+    /// The location of `node` in the change or checkpoint block at `at`.
+    fn location_in_block(&self, at: u64, node: NodeId) -> Result<Option<u64>> {
+        let entries = self.read_block(at)?;
+        Ok(entries
+            .iter()
+            .find(|(n, _)| *n == node)
+            .map(|(_, loc)| *loc))
+    }
+
+    fn read_vector(&self, loc: u64) -> Result<Option<Arc<[f32]>>> {
+        if loc == ABSENT {
+            return Ok(None);
+        }
+        read_payload(&mut self.file.lock(), self.dims, loc).map(Some)
+    }
+
     fn base_locations(&self) -> Option<&Locations> {
         self.base.as_ref().or(self.tail.as_ref())
     }

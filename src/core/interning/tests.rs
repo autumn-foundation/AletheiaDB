@@ -349,11 +349,8 @@ fn test_intern_capacity_exceeded_error() -> crate::core::error::Result<()> {
 }
 
 #[test]
-fn test_default_max_interned_strings_is_ten_million() {
-    // Regression (configurable interner cap): the default cap was raised
-    // from 100_000 to 10_000_000 so a legitimately large dataset does not
-    // hit the cap during normal operation.
-    assert_eq!(DEFAULT_MAX_INTERNED_STRINGS, 10_000_000);
+fn default_has_no_limit_but_the_id_space() {
+    assert_eq!(StringInterner::new().max_capacity(), u32::MAX as usize);
 }
 
 #[test]

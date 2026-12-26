@@ -24,6 +24,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use aletheiadb::core::property::PropertyMap;
+use aletheiadb::core::temporal::Timestamp;
 use aletheiadb::mcp::{AletheiaMcpServer, QueryLimitsConfig};
 use aletheiadb::{AletheiaDB, WriteOps};
 use serde_json::{Value, json};
@@ -83,10 +84,14 @@ fn window_query_over_an_empty_database_is_bounded_in_memory() {
 #[test]
 fn timed_out_window_query_does_not_block_writers() {
     let db = Arc::new(AletheiaDB::new().expect("db"));
+    // Valid from the start of the range, so that every window samples every
+    // node. A node that is valid after the range costs the query next to
+    // nothing, and it would end before the timeout.
+    let since = Some(Timestamp::from(0));
     for _ in 0..40 {
         db.write(|tx| {
             for _ in 0..500 {
-                tx.create_node("N", PropertyMap::new())?;
+                tx.create_node_with_valid_time("N", PropertyMap::new(), since)?;
             }
             Ok::<_, aletheiadb::Error>(())
         })
