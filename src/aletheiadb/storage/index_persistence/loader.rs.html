@@ -383,47 +383,51 @@
 <a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">let </span><span class="kw-2">mut </span>space = <span class="self">self</span>.file_space.lock();
 <a href=#384 id=384 data-nosnippet>384</a>        <span class="self">self</span>.seed_file_space(<span class="kw-2">&amp;mut </span>space);
 <a href=#385 id=385 data-nosnippet>385</a>        space.extend_from_live();
-<a href=#386 id=386 data-nosnippet>386</a>        save_string_table_with_keyring(
-<a href=#387 id=387 data-nosnippet>387</a>            <span class="kw-2">&amp;</span>space.data(),
-<a href=#388 id=388 data-nosnippet>388</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(),
-<a href=#389 id=389 data-nosnippet>389</a>            <span class="self">self</span>.keyring().as_ref(),
-<a href=#390 id=390 data-nosnippet>390</a>        )
-<a href=#391 id=391 data-nosnippet>391</a>    }
-<a href=#392 id=392 data-nosnippet>392</a>
-<a href=#393 id=393 data-nosnippet>393</a>    <span class="doccomment">/// The remap from live interner ids to the file ids of this directory.
-<a href=#394 id=394 data-nosnippet>394</a>    ///
-<a href=#395 id=395 data-nosnippet>395</a>    /// Apply it to graph, temporal and temporal adjacency data before they
-<a href=#396 id=396 data-nosnippet>396</a>    /// are written (Issue #4021). When a live string is not in the interner
-<a href=#397 id=397 data-nosnippet>397</a>    /// file yet, this saves the file first, so a written id always resolves.
-<a href=#398 id=398 data-nosnippet>398</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>live_to_file_remap(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;InternerRemap&gt; {
-<a href=#399 id=399 data-nosnippet>399</a>        <span class="kw">let </span><span class="kw-2">mut </span>space = <span class="self">self</span>.file_space.lock();
-<a href=#400 id=400 data-nosnippet>400</a>        <span class="self">self</span>.seed_file_space(<span class="kw-2">&amp;mut </span>space);
-<a href=#401 id=401 data-nosnippet>401</a>        <span class="kw">if </span>space.extend_from_live() {
-<a href=#402 id=402 data-nosnippet>402</a>            <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
-<a href=#403 id=403 data-nosnippet>403</a>            save_string_table_with_keyring(
-<a href=#404 id=404 data-nosnippet>404</a>                <span class="kw-2">&amp;</span>space.data(),
-<a href=#405 id=405 data-nosnippet>405</a>                <span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(),
-<a href=#406 id=406 data-nosnippet>406</a>                <span class="self">self</span>.keyring().as_ref(),
-<a href=#407 id=407 data-nosnippet>407</a>            )<span class="question-mark">?</span>;
-<a href=#408 id=408 data-nosnippet>408</a>        }
-<a href=#409 id=409 data-nosnippet>409</a>        <span class="prelude-val">Ok</span>(space.live_to_file())
-<a href=#410 id=410 data-nosnippet>410</a>    }
-<a href=#411 id=411 data-nosnippet>411</a>
-<a href=#412 id=412 data-nosnippet>412</a>    <span class="doccomment">/// Reads the interner file on disk into `space` once. A manager that did
-<a href=#413 id=413 data-nosnippet>413</a>    /// not load the directory still keeps the positions of its files. A
-<a href=#414 id=414 data-nosnippet>414</a>    /// missing or unreadable file seeds an empty table, as before.
-<a href=#415 id=415 data-nosnippet>415</a>    </span><span class="kw">fn </span>seed_file_space(<span class="kw-2">&amp;</span><span class="self">self</span>, space: <span class="kw-2">&amp;mut </span>FileSpace) {
-<a href=#416 id=416 data-nosnippet>416</a>        <span class="kw">if </span>space.is_seeded() {
-<a href=#417 id=417 data-nosnippet>417</a>            <span class="kw">return</span>;
-<a href=#418 id=418 data-nosnippet>418</a>        }
-<a href=#419 id=419 data-nosnippet>419</a>        <span class="kw">let </span>strings =
-<a href=#420 id=420 data-nosnippet>420</a>            load_string_interner_with_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(), <span class="self">self</span>.keyring().as_ref())
-<a href=#421 id=421 data-nosnippet>421</a>                .map(|data| data.strings)
-<a href=#422 id=422 data-nosnippet>422</a>                .unwrap_or_default();
-<a href=#423 id=423 data-nosnippet>423</a>        space.seed(strings);
-<a href=#424 id=424 data-nosnippet>424</a>    }
-<a href=#425 id=425 data-nosnippet>425</a>}
-<a href=#426 id=426 data-nosnippet>426</a>
-<a href=#427 id=427 data-nosnippet>427</a><span class="attr">#[cfg(test)]
-<a href=#428 id=428 data-nosnippet>428</a></span><span class="kw">mod </span>tests;
+<a href=#386 id=386 data-nosnippet>386</a>        <span class="self">self</span>.write_file_space(<span class="kw-2">&amp;mut </span>space)
+<a href=#387 id=387 data-nosnippet>387</a>    }
+<a href=#388 id=388 data-nosnippet>388</a>
+<a href=#389 id=389 data-nosnippet>389</a>    <span class="doccomment">/// Writes `space` as the interner file, returning its string count.
+<a href=#390 id=390 data-nosnippet>390</a>    </span><span class="kw">fn </span>write_file_space(<span class="kw-2">&amp;</span><span class="self">self</span>, space: <span class="kw-2">&amp;mut </span>FileSpace) -&gt; <span class="prelude-ty">Result</span>&lt;u64&gt; {
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>count = save_string_table_with_keyring(
+<a href=#392 id=392 data-nosnippet>392</a>            <span class="kw-2">&amp;</span>space.data(),
+<a href=#393 id=393 data-nosnippet>393</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(),
+<a href=#394 id=394 data-nosnippet>394</a>            <span class="self">self</span>.keyring().as_ref(),
+<a href=#395 id=395 data-nosnippet>395</a>        )<span class="question-mark">?</span>;
+<a href=#396 id=396 data-nosnippet>396</a>        space.mark_saved();
+<a href=#397 id=397 data-nosnippet>397</a>        <span class="prelude-val">Ok</span>(count)
+<a href=#398 id=398 data-nosnippet>398</a>    }
+<a href=#399 id=399 data-nosnippet>399</a>
+<a href=#400 id=400 data-nosnippet>400</a>    <span class="doccomment">/// The remap from live interner ids to the file ids of this directory.
+<a href=#401 id=401 data-nosnippet>401</a>    ///
+<a href=#402 id=402 data-nosnippet>402</a>    /// Apply it to graph, temporal and temporal adjacency data before they
+<a href=#403 id=403 data-nosnippet>403</a>    /// are written (Issue #4021). When a live string is not in the interner
+<a href=#404 id=404 data-nosnippet>404</a>    /// file yet, this saves the file first, so a written id always resolves.
+<a href=#405 id=405 data-nosnippet>405</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>live_to_file_remap(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;InternerRemap&gt; {
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw">let </span><span class="kw-2">mut </span>space = <span class="self">self</span>.file_space.lock();
+<a href=#407 id=407 data-nosnippet>407</a>        <span class="self">self</span>.seed_file_space(<span class="kw-2">&amp;mut </span>space);
+<a href=#408 id=408 data-nosnippet>408</a>        space.extend_from_live();
+<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">if </span>space.has_unsaved() {
+<a href=#410 id=410 data-nosnippet>410</a>            <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
+<a href=#411 id=411 data-nosnippet>411</a>            <span class="self">self</span>.write_file_space(<span class="kw-2">&amp;mut </span>space)<span class="question-mark">?</span>;
+<a href=#412 id=412 data-nosnippet>412</a>        }
+<a href=#413 id=413 data-nosnippet>413</a>        <span class="prelude-val">Ok</span>(space.live_to_file())
+<a href=#414 id=414 data-nosnippet>414</a>    }
+<a href=#415 id=415 data-nosnippet>415</a>
+<a href=#416 id=416 data-nosnippet>416</a>    <span class="doccomment">/// Reads the interner file on disk into `space` once. A manager that did
+<a href=#417 id=417 data-nosnippet>417</a>    /// not load the directory still keeps the positions of its files. A
+<a href=#418 id=418 data-nosnippet>418</a>    /// missing or unreadable file seeds an empty table, as before.
+<a href=#419 id=419 data-nosnippet>419</a>    </span><span class="kw">fn </span>seed_file_space(<span class="kw-2">&amp;</span><span class="self">self</span>, space: <span class="kw-2">&amp;mut </span>FileSpace) {
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="kw">if </span>space.is_seeded() {
+<a href=#421 id=421 data-nosnippet>421</a>            <span class="kw">return</span>;
+<a href=#422 id=422 data-nosnippet>422</a>        }
+<a href=#423 id=423 data-nosnippet>423</a>        <span class="kw">let </span>strings =
+<a href=#424 id=424 data-nosnippet>424</a>            load_string_interner_with_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(), <span class="self">self</span>.keyring().as_ref())
+<a href=#425 id=425 data-nosnippet>425</a>                .map(|data| data.strings)
+<a href=#426 id=426 data-nosnippet>426</a>                .unwrap_or_default();
+<a href=#427 id=427 data-nosnippet>427</a>        space.seed(strings);
+<a href=#428 id=428 data-nosnippet>428</a>    }
+<a href=#429 id=429 data-nosnippet>429</a>}
+<a href=#430 id=430 data-nosnippet>430</a>
+<a href=#431 id=431 data-nosnippet>431</a><span class="attr">#[cfg(test)]
+<a href=#432 id=432 data-nosnippet>432</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

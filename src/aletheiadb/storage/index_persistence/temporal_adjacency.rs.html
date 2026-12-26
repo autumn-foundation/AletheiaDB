@@ -113,303 +113,285 @@
 <a href=#113 id=113 data-nosnippet>113</a>    <span class="prelude-val">Ok</span>(())
 <a href=#114 id=114 data-nosnippet>114</a>}
 <a href=#115 id=115 data-nosnippet>115</a>
-<a href=#116 id=116 data-nosnippet>116</a><span class="doccomment">/// Maximum file size for the temporal adjacency index (DoS protection).
+<a href=#116 id=116 data-nosnippet>116</a><span class="doccomment">/// Load temporal adjacency index from disk.
 <a href=#117 id=117 data-nosnippet>117</a>///
-<a href=#118 id=118 data-nosnippet>118</a>/// The file has one entry per edge version, so it has the limit of the version
-<a href=#119 id=119 data-nosnippet>119</a>/// history file. A smaller limit refuses the file of a store that loads
-<a href=#120 id=120 data-nosnippet>120</a>/// otherwise, and the edges that are only in the cold tier then have no entry.
-<a href=#121 id=121 data-nosnippet>121</a></span><span class="kw">const </span>MAX_ADJACENCY_FILE_SIZE: u64 = <span class="kw">super</span>::MAX_TEMPORAL_INDEX_FILE_SIZE;
-<a href=#122 id=122 data-nosnippet>122</a>
-<a href=#123 id=123 data-nosnippet>123</a><span class="doccomment">/// Load temporal adjacency index from disk.
-<a href=#124 id=124 data-nosnippet>124</a>///
-<a href=#125 id=125 data-nosnippet>125</a>/// Reads `temporal_adjacency/adjacency.idx` and reconstructs the index.
-<a href=#126 id=126 data-nosnippet>126</a>/// The incoming index is automatically rebuilt from outgoing edges during reconstruction
-<a href=#127 id=127 data-nosnippet>127</a>/// by inserting edges symmetrically.
-<a href=#128 id=128 data-nosnippet>128</a>///
-<a href=#129 id=129 data-nosnippet>129</a>/// # Errors
-<a href=#130 id=130 data-nosnippet>130</a>///
-<a href=#131 id=131 data-nosnippet>131</a>/// Returns an error if:
-<a href=#132 id=132 data-nosnippet>132</a>/// - The file cannot be read or is missing.
-<a href=#133 id=133 data-nosnippet>133</a>/// - The file exceeds `MAX_ADJACENCY_FILE_SIZE` (DoS protection).
-<a href=#134 id=134 data-nosnippet>134</a>/// - The data cannot be deserialized.
-<a href=#135 id=135 data-nosnippet>135</a>/// - The manifest version or magic bytes do not match.
-<a href=#136 id=136 data-nosnippet>136</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index(data_dir: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
-<a href=#137 id=137 data-nosnippet>137</a>    load_temporal_adjacency_index_with_cipher_and_remap(data_dir, <span class="prelude-val">None</span>, <span class="kw-2">&amp;</span>InternerRemap::identity())
-<a href=#138 id=138 data-nosnippet>138</a>}
-<a href=#139 id=139 data-nosnippet>139</a>
-<a href=#140 id=140 data-nosnippet>140</a><span class="doccomment">/// Load the temporal adjacency index, transparently decrypting it if written
-<a href=#141 id=141 data-nosnippet>141</a>/// encrypted (Issue #481). A legacy plaintext file is loaded even when a
-<a href=#142 id=142 data-nosnippet>142</a>/// cipher is supplied (header sniffing). Uses an identity interner remap.
-<a href=#143 id=143 data-nosnippet>143</a>///
-<a href=#144 id=144 data-nosnippet>144</a>/// # Errors
-<a href=#145 id=145 data-nosnippet>145</a>///
-<a href=#146 id=146 data-nosnippet>146</a>/// Same as [`load_temporal_adjacency_index`], plus a structured error if the
-<a href=#147 id=147 data-nosnippet>147</a>/// file is encrypted but no cipher is supplied or decryption fails.
-<a href=#148 id=148 data-nosnippet>148</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index_with_cipher(
-<a href=#149 id=149 data-nosnippet>149</a>    data_dir: <span class="kw-2">&amp;</span>Path,
-<a href=#150 id=150 data-nosnippet>150</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt;,
-<a href=#151 id=151 data-nosnippet>151</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
-<a href=#152 id=152 data-nosnippet>152</a>    load_temporal_adjacency_index_with_cipher_and_remap(
-<a href=#153 id=153 data-nosnippet>153</a>        data_dir,
-<a href=#154 id=154 data-nosnippet>154</a>        cipher,
-<a href=#155 id=155 data-nosnippet>155</a>        <span class="kw-2">&amp;</span>InternerRemap::identity(),
-<a href=#156 id=156 data-nosnippet>156</a>    )
-<a href=#157 id=157 data-nosnippet>157</a>}
-<a href=#158 id=158 data-nosnippet>158</a>
-<a href=#159 id=159 data-nosnippet>159</a><span class="doccomment">/// Load the temporal adjacency index, translating each persisted edge-type
-<a href=#160 id=160 data-nosnippet>160</a>/// label from **file-space** interner ids to **live** ids via `remap`
-<a href=#161 id=161 data-nosnippet>161</a>/// (Issue #3490) before reconstruction. Uses no cipher (plaintext).
-<a href=#162 id=162 data-nosnippet>162</a>///
-<a href=#163 id=163 data-nosnippet>163</a>/// This is the startup-path entry point: `load_indexes_startup` restores the
-<a href=#164 id=164 data-nosnippet>164</a>/// interner (obtaining the remap) before the persisted adjacency labels are
-<a href=#165 id=165 data-nosnippet>165</a>/// resolved, and those labels — like graph/temporal labels — are file-space ids
-<a href=#166 id=166 data-nosnippet>166</a>/// that must be routed through the remap or they silently resolve to the wrong
-<a href=#167 id=167 data-nosnippet>167</a>/// edge type (corrupting #3225 AS-OF edge-type filtering). An
-<a href=#168 id=168 data-nosnippet>168</a>/// [`InternerRemap::identity`] remap leaves the labels unchanged, reproducing
-<a href=#169 id=169 data-nosnippet>169</a>/// the plain [`load_temporal_adjacency_index`] behavior.
-<a href=#170 id=170 data-nosnippet>170</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index_with_remap(
-<a href=#171 id=171 data-nosnippet>171</a>    data_dir: <span class="kw-2">&amp;</span>Path,
-<a href=#172 id=172 data-nosnippet>172</a>    remap: <span class="kw-2">&amp;</span>InternerRemap,
-<a href=#173 id=173 data-nosnippet>173</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
-<a href=#174 id=174 data-nosnippet>174</a>    load_temporal_adjacency_index_with_cipher_and_remap(data_dir, <span class="prelude-val">None</span>, remap)
-<a href=#175 id=175 data-nosnippet>175</a>}
-<a href=#176 id=176 data-nosnippet>176</a>
-<a href=#177 id=177 data-nosnippet>177</a><span class="doccomment">/// Load the temporal adjacency index, transparently decrypting it with `cipher`
-<a href=#178 id=178 data-nosnippet>178</a>/// if written encrypted (Issue #481) AND translating each persisted edge-type
-<a href=#179 id=179 data-nosnippet>179</a>/// label from file-space interner ids to live ids via `remap` (Issue #3490)
-<a href=#180 id=180 data-nosnippet>180</a>/// before reconstruction.
-<a href=#181 id=181 data-nosnippet>181</a>///
-<a href=#182 id=182 data-nosnippet>182</a>/// This is the combined startup entry point that reconciles encryption-at-rest
-<a href=#183 id=183 data-nosnippet>183</a>/// with the interner remap; the other `load_temporal_adjacency_index*` variants
-<a href=#184 id=184 data-nosnippet>184</a>/// delegate here with `None` / [`InternerRemap::identity`] defaults.
-<a href=#185 id=185 data-nosnippet>185</a>///
-<a href=#186 id=186 data-nosnippet>186</a>/// # Errors
-<a href=#187 id=187 data-nosnippet>187</a>///
-<a href=#188 id=188 data-nosnippet>188</a>/// Same as [`load_temporal_adjacency_index`], plus a structured error if the
-<a href=#189 id=189 data-nosnippet>189</a>/// file is encrypted but no cipher is supplied or decryption fails.
-<a href=#190 id=190 data-nosnippet>190</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index_with_cipher_and_remap(
-<a href=#191 id=191 data-nosnippet>191</a>    data_dir: <span class="kw-2">&amp;</span>Path,
-<a href=#192 id=192 data-nosnippet>192</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt;,
-<a href=#193 id=193 data-nosnippet>193</a>    remap: <span class="kw-2">&amp;</span>InternerRemap,
-<a href=#194 id=194 data-nosnippet>194</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
-<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">let </span>ring = cipher.map(|c| <span class="kw">super</span>::common::IndexKeyring::single(c.clone()));
-<a href=#196 id=196 data-nosnippet>196</a>    load_temporal_adjacency_index_with_keyring_and_remap(data_dir, ring.as_ref(), remap)
-<a href=#197 id=197 data-nosnippet>197</a>}
-<a href=#198 id=198 data-nosnippet>198</a>
-<a href=#199 id=199 data-nosnippet>199</a><span class="doccomment">/// Load the temporal adjacency index, decrypting via an
-<a href=#200 id=200 data-nosnippet>200</a>/// [`IndexKeyring`](super::common::IndexKeyring) that dispatches on the header
-<a href=#201 id=201 data-nosnippet>201</a>/// `key_version` (Issue #488 key rotation) and applying the interner `remap`.
-<a href=#202 id=202 data-nosnippet>202</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_temporal_adjacency_index_with_keyring_and_remap(
-<a href=#203 id=203 data-nosnippet>203</a>    data_dir: <span class="kw-2">&amp;</span>Path,
-<a href=#204 id=204 data-nosnippet>204</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
-<a href=#205 id=205 data-nosnippet>205</a>    remap: <span class="kw-2">&amp;</span>InternerRemap,
-<a href=#206 id=206 data-nosnippet>206</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
-<a href=#207 id=207 data-nosnippet>207</a>    <span class="kw">let </span><span class="kw-2">mut </span>data = load_temporal_adjacency_data_with_keyring(data_dir, keyring)<span class="question-mark">?</span>;
-<a href=#208 id=208 data-nosnippet>208</a>    remap.remap_temporal_adjacency_data(<span class="kw-2">&amp;mut </span>data);
-<a href=#209 id=209 data-nosnippet>209</a>    <span class="prelude-val">Ok</span>(Arc::new(reconstruct_index(data)<span class="question-mark">?</span>))
-<a href=#210 id=210 data-nosnippet>210</a>}
-<a href=#211 id=211 data-nosnippet>211</a>
-<a href=#212 id=212 data-nosnippet>212</a><span class="doccomment">/// Read, size-check, decrypt (Issue #481), deserialize, and validate the
-<a href=#213 id=213 data-nosnippet>213</a>/// on-disk temporal adjacency blob into [`TemporalAdjacencyData`] (no
-<a href=#214 id=214 data-nosnippet>214</a>/// interner-id translation). Passing `cipher == None` reads a plaintext file;
-<a href=#215 id=215 data-nosnippet>215</a>/// a legacy plaintext file is read even when a cipher is supplied (header
-<a href=#216 id=216 data-nosnippet>216</a>/// sniffing).
-<a href=#217 id=217 data-nosnippet>217</a></span><span class="kw">fn </span>load_temporal_adjacency_data_with_keyring(
-<a href=#218 id=218 data-nosnippet>218</a>    data_dir: <span class="kw-2">&amp;</span>Path,
-<a href=#219 id=219 data-nosnippet>219</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
-<a href=#220 id=220 data-nosnippet>220</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalAdjacencyData&gt; {
-<a href=#221 id=221 data-nosnippet>221</a>    <span class="kw">let </span>adjacency_file = data_dir.join(<span class="string">"temporal_adjacency"</span>).join(<span class="string">"adjacency.idx"</span>);
+<a href=#118 id=118 data-nosnippet>118</a>/// Reads `temporal_adjacency/adjacency.idx` and reconstructs the index.
+<a href=#119 id=119 data-nosnippet>119</a>/// The incoming index is automatically rebuilt from outgoing edges during reconstruction
+<a href=#120 id=120 data-nosnippet>120</a>/// by inserting edges symmetrically.
+<a href=#121 id=121 data-nosnippet>121</a>///
+<a href=#122 id=122 data-nosnippet>122</a>/// # Errors
+<a href=#123 id=123 data-nosnippet>123</a>///
+<a href=#124 id=124 data-nosnippet>124</a>/// Returns an error if:
+<a href=#125 id=125 data-nosnippet>125</a>/// - The file cannot be read or is missing.
+<a href=#126 id=126 data-nosnippet>126</a>/// - The data cannot be deserialized.
+<a href=#127 id=127 data-nosnippet>127</a>/// - The manifest version or magic bytes do not match.
+<a href=#128 id=128 data-nosnippet>128</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index(data_dir: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
+<a href=#129 id=129 data-nosnippet>129</a>    load_temporal_adjacency_index_with_cipher_and_remap(data_dir, <span class="prelude-val">None</span>, <span class="kw-2">&amp;</span>InternerRemap::identity())
+<a href=#130 id=130 data-nosnippet>130</a>}
+<a href=#131 id=131 data-nosnippet>131</a>
+<a href=#132 id=132 data-nosnippet>132</a><span class="doccomment">/// Load the temporal adjacency index, transparently decrypting it if written
+<a href=#133 id=133 data-nosnippet>133</a>/// encrypted (Issue #481). A legacy plaintext file is loaded even when a
+<a href=#134 id=134 data-nosnippet>134</a>/// cipher is supplied (header sniffing). Uses an identity interner remap.
+<a href=#135 id=135 data-nosnippet>135</a>///
+<a href=#136 id=136 data-nosnippet>136</a>/// # Errors
+<a href=#137 id=137 data-nosnippet>137</a>///
+<a href=#138 id=138 data-nosnippet>138</a>/// Same as [`load_temporal_adjacency_index`], plus a structured error if the
+<a href=#139 id=139 data-nosnippet>139</a>/// file is encrypted but no cipher is supplied or decryption fails.
+<a href=#140 id=140 data-nosnippet>140</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index_with_cipher(
+<a href=#141 id=141 data-nosnippet>141</a>    data_dir: <span class="kw-2">&amp;</span>Path,
+<a href=#142 id=142 data-nosnippet>142</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt;,
+<a href=#143 id=143 data-nosnippet>143</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
+<a href=#144 id=144 data-nosnippet>144</a>    load_temporal_adjacency_index_with_cipher_and_remap(
+<a href=#145 id=145 data-nosnippet>145</a>        data_dir,
+<a href=#146 id=146 data-nosnippet>146</a>        cipher,
+<a href=#147 id=147 data-nosnippet>147</a>        <span class="kw-2">&amp;</span>InternerRemap::identity(),
+<a href=#148 id=148 data-nosnippet>148</a>    )
+<a href=#149 id=149 data-nosnippet>149</a>}
+<a href=#150 id=150 data-nosnippet>150</a>
+<a href=#151 id=151 data-nosnippet>151</a><span class="doccomment">/// Load the temporal adjacency index, translating each persisted edge-type
+<a href=#152 id=152 data-nosnippet>152</a>/// label from **file-space** interner ids to **live** ids via `remap`
+<a href=#153 id=153 data-nosnippet>153</a>/// (Issue #3490) before reconstruction. Uses no cipher (plaintext).
+<a href=#154 id=154 data-nosnippet>154</a>///
+<a href=#155 id=155 data-nosnippet>155</a>/// This is the startup-path entry point: `load_indexes_startup` restores the
+<a href=#156 id=156 data-nosnippet>156</a>/// interner (obtaining the remap) before the persisted adjacency labels are
+<a href=#157 id=157 data-nosnippet>157</a>/// resolved, and those labels — like graph/temporal labels — are file-space ids
+<a href=#158 id=158 data-nosnippet>158</a>/// that must be routed through the remap or they silently resolve to the wrong
+<a href=#159 id=159 data-nosnippet>159</a>/// edge type (corrupting #3225 AS-OF edge-type filtering). An
+<a href=#160 id=160 data-nosnippet>160</a>/// [`InternerRemap::identity`] remap leaves the labels unchanged, reproducing
+<a href=#161 id=161 data-nosnippet>161</a>/// the plain [`load_temporal_adjacency_index`] behavior.
+<a href=#162 id=162 data-nosnippet>162</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index_with_remap(
+<a href=#163 id=163 data-nosnippet>163</a>    data_dir: <span class="kw-2">&amp;</span>Path,
+<a href=#164 id=164 data-nosnippet>164</a>    remap: <span class="kw-2">&amp;</span>InternerRemap,
+<a href=#165 id=165 data-nosnippet>165</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
+<a href=#166 id=166 data-nosnippet>166</a>    load_temporal_adjacency_index_with_cipher_and_remap(data_dir, <span class="prelude-val">None</span>, remap)
+<a href=#167 id=167 data-nosnippet>167</a>}
+<a href=#168 id=168 data-nosnippet>168</a>
+<a href=#169 id=169 data-nosnippet>169</a><span class="doccomment">/// Load the temporal adjacency index, transparently decrypting it with `cipher`
+<a href=#170 id=170 data-nosnippet>170</a>/// if written encrypted (Issue #481) AND translating each persisted edge-type
+<a href=#171 id=171 data-nosnippet>171</a>/// label from file-space interner ids to live ids via `remap` (Issue #3490)
+<a href=#172 id=172 data-nosnippet>172</a>/// before reconstruction.
+<a href=#173 id=173 data-nosnippet>173</a>///
+<a href=#174 id=174 data-nosnippet>174</a>/// This is the combined startup entry point that reconciles encryption-at-rest
+<a href=#175 id=175 data-nosnippet>175</a>/// with the interner remap; the other `load_temporal_adjacency_index*` variants
+<a href=#176 id=176 data-nosnippet>176</a>/// delegate here with `None` / [`InternerRemap::identity`] defaults.
+<a href=#177 id=177 data-nosnippet>177</a>///
+<a href=#178 id=178 data-nosnippet>178</a>/// # Errors
+<a href=#179 id=179 data-nosnippet>179</a>///
+<a href=#180 id=180 data-nosnippet>180</a>/// Same as [`load_temporal_adjacency_index`], plus a structured error if the
+<a href=#181 id=181 data-nosnippet>181</a>/// file is encrypted but no cipher is supplied or decryption fails.
+<a href=#182 id=182 data-nosnippet>182</a></span><span class="kw">pub fn </span>load_temporal_adjacency_index_with_cipher_and_remap(
+<a href=#183 id=183 data-nosnippet>183</a>    data_dir: <span class="kw-2">&amp;</span>Path,
+<a href=#184 id=184 data-nosnippet>184</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt;,
+<a href=#185 id=185 data-nosnippet>185</a>    remap: <span class="kw-2">&amp;</span>InternerRemap,
+<a href=#186 id=186 data-nosnippet>186</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
+<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">let </span>ring = cipher.map(|c| <span class="kw">super</span>::common::IndexKeyring::single(c.clone()));
+<a href=#188 id=188 data-nosnippet>188</a>    load_temporal_adjacency_index_with_keyring_and_remap(data_dir, ring.as_ref(), remap)
+<a href=#189 id=189 data-nosnippet>189</a>}
+<a href=#190 id=190 data-nosnippet>190</a>
+<a href=#191 id=191 data-nosnippet>191</a><span class="doccomment">/// Load the temporal adjacency index, decrypting via an
+<a href=#192 id=192 data-nosnippet>192</a>/// [`IndexKeyring`](super::common::IndexKeyring) that dispatches on the header
+<a href=#193 id=193 data-nosnippet>193</a>/// `key_version` (Issue #488 key rotation) and applying the interner `remap`.
+<a href=#194 id=194 data-nosnippet>194</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_temporal_adjacency_index_with_keyring_and_remap(
+<a href=#195 id=195 data-nosnippet>195</a>    data_dir: <span class="kw-2">&amp;</span>Path,
+<a href=#196 id=196 data-nosnippet>196</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
+<a href=#197 id=197 data-nosnippet>197</a>    remap: <span class="kw-2">&amp;</span>InternerRemap,
+<a href=#198 id=198 data-nosnippet>198</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;TemporalAdjacencyIndex&gt;&gt; {
+<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">let </span><span class="kw-2">mut </span>data = load_temporal_adjacency_data_with_keyring(data_dir, keyring)<span class="question-mark">?</span>;
+<a href=#200 id=200 data-nosnippet>200</a>    remap.remap_temporal_adjacency_data(<span class="kw-2">&amp;mut </span>data);
+<a href=#201 id=201 data-nosnippet>201</a>    <span class="prelude-val">Ok</span>(Arc::new(reconstruct_index(data)<span class="question-mark">?</span>))
+<a href=#202 id=202 data-nosnippet>202</a>}
+<a href=#203 id=203 data-nosnippet>203</a>
+<a href=#204 id=204 data-nosnippet>204</a><span class="doccomment">/// Read, size-check, decrypt (Issue #481), deserialize, and validate the
+<a href=#205 id=205 data-nosnippet>205</a>/// on-disk temporal adjacency blob into [`TemporalAdjacencyData`] (no
+<a href=#206 id=206 data-nosnippet>206</a>/// interner-id translation). Passing `cipher == None` reads a plaintext file;
+<a href=#207 id=207 data-nosnippet>207</a>/// a legacy plaintext file is read even when a cipher is supplied (header
+<a href=#208 id=208 data-nosnippet>208</a>/// sniffing).
+<a href=#209 id=209 data-nosnippet>209</a></span><span class="kw">fn </span>load_temporal_adjacency_data_with_keyring(
+<a href=#210 id=210 data-nosnippet>210</a>    data_dir: <span class="kw-2">&amp;</span>Path,
+<a href=#211 id=211 data-nosnippet>211</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
+<a href=#212 id=212 data-nosnippet>212</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalAdjacencyData&gt; {
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="kw">let </span>adjacency_file = data_dir.join(<span class="string">"temporal_adjacency"</span>).join(<span class="string">"adjacency.idx"</span>);
+<a href=#214 id=214 data-nosnippet>214</a>
+<a href=#215 id=215 data-nosnippet>215</a>    <span class="comment">// Read file, decrypting transparently if it carries the encrypted header.
+<a href=#216 id=216 data-nosnippet>216</a>    </span><span class="kw">let </span>raw = std::fs::read(<span class="kw-2">&amp;</span>adjacency_file)<span class="question-mark">?</span>;
+<a href=#217 id=217 data-nosnippet>217</a>    <span class="kw">let </span>bytes = <span class="kw">if </span><span class="kw">super</span>::common::is_encrypted_index(<span class="kw-2">&amp;</span>raw) {
+<a href=#218 id=218 data-nosnippet>218</a>        <span class="kw">super</span>::common::decrypt_index_bytes_with_keyring(<span class="kw-2">&amp;</span>raw, <span class="kw-2">&amp;</span>adjacency_file, keyring)<span class="question-mark">?
+<a href=#219 id=219 data-nosnippet>219</a>    </span>} <span class="kw">else </span>{
+<a href=#220 id=220 data-nosnippet>220</a>        raw
+<a href=#221 id=221 data-nosnippet>221</a>    };
 <a href=#222 id=222 data-nosnippet>222</a>
-<a href=#223 id=223 data-nosnippet>223</a>    <span class="comment">// Check file size to prevent DoS
-<a href=#224 id=224 data-nosnippet>224</a>    </span><span class="kw">let </span>metadata = std::fs::metadata(<span class="kw-2">&amp;</span>adjacency_file)<span class="question-mark">?</span>;
-<a href=#225 id=225 data-nosnippet>225</a>    <span class="kw">if </span>metadata.len() &gt; MAX_ADJACENCY_FILE_SIZE {
-<a href=#226 id=226 data-nosnippet>226</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::Serialization(<span class="macro">format!</span>(
-<a href=#227 id=227 data-nosnippet>227</a>            <span class="string">"Temporal adjacency file too large: {} bytes (max: {})"</span>,
-<a href=#228 id=228 data-nosnippet>228</a>            metadata.len(),
-<a href=#229 id=229 data-nosnippet>229</a>            MAX_ADJACENCY_FILE_SIZE
-<a href=#230 id=230 data-nosnippet>230</a>        )));
-<a href=#231 id=231 data-nosnippet>231</a>    }
-<a href=#232 id=232 data-nosnippet>232</a>
-<a href=#233 id=233 data-nosnippet>233</a>    <span class="comment">// Read file, decrypting transparently if it carries the encrypted header.
-<a href=#234 id=234 data-nosnippet>234</a>    </span><span class="kw">let </span>raw = std::fs::read(<span class="kw-2">&amp;</span>adjacency_file)<span class="question-mark">?</span>;
-<a href=#235 id=235 data-nosnippet>235</a>    <span class="kw">let </span>bytes = <span class="kw">if </span><span class="kw">super</span>::common::is_encrypted_index(<span class="kw-2">&amp;</span>raw) {
-<a href=#236 id=236 data-nosnippet>236</a>        <span class="kw">super</span>::common::decrypt_index_bytes_with_keyring(<span class="kw-2">&amp;</span>raw, <span class="kw-2">&amp;</span>adjacency_file, keyring)<span class="question-mark">?
-<a href=#237 id=237 data-nosnippet>237</a>    </span>} <span class="kw">else </span>{
-<a href=#238 id=238 data-nosnippet>238</a>        raw
-<a href=#239 id=239 data-nosnippet>239</a>    };
-<a href=#240 id=240 data-nosnippet>240</a>
-<a href=#241 id=241 data-nosnippet>241</a>    <span class="comment">// Deserialize
-<a href=#242 id=242 data-nosnippet>242</a>    </span><span class="kw">let </span>data: TemporalAdjacencyData = bitcode::decode(<span class="kw-2">&amp;</span>bytes).map_err(|e| {
-<a href=#243 id=243 data-nosnippet>243</a>        IndexPersistenceError::Serialization(<span class="macro">format!</span>(
-<a href=#244 id=244 data-nosnippet>244</a>            <span class="string">"Failed to deserialize temporal adjacency index: {e}"
-<a href=#245 id=245 data-nosnippet>245</a>        </span>))
-<a href=#246 id=246 data-nosnippet>246</a>    })<span class="question-mark">?</span>;
-<a href=#247 id=247 data-nosnippet>247</a>
-<a href=#248 id=248 data-nosnippet>248</a>    <span class="comment">// Validate version. Like the other index formats (graph, manifest,
-<a href=#249 id=249 data-nosnippet>249</a>    // strings, vector), this only rejects strictly-newer versions: the
-<a href=#250 id=250 data-nosnippet>250</a>    // on-disk shape of `TemporalAdjacencyData` has not changed since it was
-<a href=#251 id=251 data-nosnippet>251</a>    // introduced, so any older file sharing the crate-wide `MANIFEST_VERSION`
-<a href=#252 id=252 data-nosnippet>252</a>    // counter (e.g. bumped by an unrelated format's schema change, such as
-<a href=#253 id=253 data-nosnippet>253</a>    // Issue #3224's provenance addition to the temporal-index format) is
-<a href=#254 id=254 data-nosnippet>254</a>    // still byte-compatible and must keep loading correctly.
-<a href=#255 id=255 data-nosnippet>255</a>    </span><span class="kw">if </span>data.version &gt; MANIFEST_VERSION {
-<a href=#256 id=256 data-nosnippet>256</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::Serialization(<span class="macro">format!</span>(
-<a href=#257 id=257 data-nosnippet>257</a>            <span class="string">"Unsupported temporal adjacency format version: {} (expected: {})"</span>,
-<a href=#258 id=258 data-nosnippet>258</a>            data.version, MANIFEST_VERSION
-<a href=#259 id=259 data-nosnippet>259</a>        )));
-<a href=#260 id=260 data-nosnippet>260</a>    }
-<a href=#261 id=261 data-nosnippet>261</a>
-<a href=#262 id=262 data-nosnippet>262</a>    <span class="comment">// Verify magic bytes
-<a href=#263 id=263 data-nosnippet>263</a>    </span><span class="kw">if </span>data.magic != TEMPORAL_ADJACENCY_MAGIC {
-<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::InvalidMagic {
-<a href=#265 id=265 data-nosnippet>265</a>            path: adjacency_file,
-<a href=#266 id=266 data-nosnippet>266</a>            expected: TEMPORAL_ADJACENCY_MAGIC,
-<a href=#267 id=267 data-nosnippet>267</a>            got: data.magic,
-<a href=#268 id=268 data-nosnippet>268</a>        });
-<a href=#269 id=269 data-nosnippet>269</a>    }
-<a href=#270 id=270 data-nosnippet>270</a>
-<a href=#271 id=271 data-nosnippet>271</a>    <span class="prelude-val">Ok</span>(data)
-<a href=#272 id=272 data-nosnippet>272</a>}
-<a href=#273 id=273 data-nosnippet>273</a>
-<a href=#274 id=274 data-nosnippet>274</a><span class="doccomment">/// Extract outgoing edges for persistence.
-<a href=#275 id=275 data-nosnippet>275</a>///
-<a href=#276 id=276 data-nosnippet>276</a>/// Only outgoing edges are persisted to disk. The incoming index is automatically
-<a href=#277 id=277 data-nosnippet>277</a>/// rebuilt during load by calling insert_edge(), which populates both directions.
-<a href=#278 id=278 data-nosnippet>278</a></span><span class="kw">fn </span>extract_outgoing_data(index: <span class="kw-2">&amp;</span>TemporalAdjacencyIndex) -&gt; Vec&lt;NodeAdjacencyEntry&gt; {
-<a href=#279 id=279 data-nosnippet>279</a>    <span class="kw">let </span><span class="kw-2">mut </span>outgoing_entries = Vec::with_capacity(index.outgoing.len());
-<a href=#280 id=280 data-nosnippet>280</a>
-<a href=#281 id=281 data-nosnippet>281</a>    <span class="comment">// Extract outgoing edges
-<a href=#282 id=282 data-nosnippet>282</a>    </span><span class="kw">for </span>item <span class="kw">in </span>index.outgoing.iter() {
-<a href=#283 id=283 data-nosnippet>283</a>        <span class="kw">let </span>node_id = item.key().as_u64();
-<a href=#284 id=284 data-nosnippet>284</a>        <span class="kw">let </span>entries: Vec&lt;PersistedTemporalAdjacencyEntry&gt; =
-<a href=#285 id=285 data-nosnippet>285</a>            item.value().iter().map(convert_to_persisted).collect();
-<a href=#286 id=286 data-nosnippet>286</a>
-<a href=#287 id=287 data-nosnippet>287</a>        outgoing_entries.push(NodeAdjacencyEntry { node_id, entries });
-<a href=#288 id=288 data-nosnippet>288</a>    }
-<a href=#289 id=289 data-nosnippet>289</a>
-<a href=#290 id=290 data-nosnippet>290</a>    outgoing_entries
-<a href=#291 id=291 data-nosnippet>291</a>}
-<a href=#292 id=292 data-nosnippet>292</a>
-<a href=#293 id=293 data-nosnippet>293</a><span class="doccomment">/// Convert runtime entry to persisted format.
-<a href=#294 id=294 data-nosnippet>294</a></span><span class="kw">fn </span>convert_to_persisted(entry: <span class="kw-2">&amp;</span>TemporalAdjacencyEntry) -&gt; PersistedTemporalAdjacencyEntry {
-<a href=#295 id=295 data-nosnippet>295</a>    PersistedTemporalAdjacencyEntry {
-<a href=#296 id=296 data-nosnippet>296</a>        edge_id: entry.edge_id.as_u64(),
-<a href=#297 id=297 data-nosnippet>297</a>        neighbor: entry.neighbor.as_u64(),
-<a href=#298 id=298 data-nosnippet>298</a>        label: entry.label.as_u32(),
-<a href=#299 id=299 data-nosnippet>299</a>        valid_from_wallclock: entry.valid_from.wallclock(),
-<a href=#300 id=300 data-nosnippet>300</a>        valid_from_logical: entry.valid_from.logical(),
-<a href=#301 id=301 data-nosnippet>301</a>        valid_to_wallclock: entry.valid_to.wallclock(),
-<a href=#302 id=302 data-nosnippet>302</a>        valid_to_logical: entry.valid_to.logical(),
-<a href=#303 id=303 data-nosnippet>303</a>        tx_from_wallclock: entry.tx_from.wallclock(),
-<a href=#304 id=304 data-nosnippet>304</a>        tx_from_logical: entry.tx_from.logical(),
-<a href=#305 id=305 data-nosnippet>305</a>        tx_to_wallclock: entry.tx_to.wallclock(),
-<a href=#306 id=306 data-nosnippet>306</a>        tx_to_logical: entry.tx_to.logical(),
-<a href=#307 id=307 data-nosnippet>307</a>    }
-<a href=#308 id=308 data-nosnippet>308</a>}
-<a href=#309 id=309 data-nosnippet>309</a>
-<a href=#310 id=310 data-nosnippet>310</a><span class="doccomment">/// Reconstruct index from persisted data.
-<a href=#311 id=311 data-nosnippet>311</a>///
-<a href=#312 id=312 data-nosnippet>312</a>/// Only outgoing edges are loaded from disk. The incoming index is automatically
-<a href=#313 id=313 data-nosnippet>313</a>/// rebuilt by calling `insert_edge()`, which populates both directions.
-<a href=#314 id=314 data-nosnippet>314</a></span><span class="kw">fn </span>reconstruct_index(data: TemporalAdjacencyData) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalAdjacencyIndex&gt; {
-<a href=#315 id=315 data-nosnippet>315</a>    <span class="kw">let </span>index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
-<a href=#316 id=316 data-nosnippet>316</a>
-<a href=#317 id=317 data-nosnippet>317</a>    <span class="comment">// Count entries whose edge-type label does not resolve to a live interned
-<a href=#318 id=318 data-nosnippet>318</a>    // string, so an unmappable label (the Issue #3490 UNMAPPABLE_FILE_ID
-<a href=#319 id=319 data-nosnippet>319</a>    // sentinel written by the remap, or any other on-disk corruption) is
-<a href=#320 id=320 data-nosnippet>320</a>    // skipped LOUDLY rather than stored as a garbage edge type that would
-<a href=#321 id=321 data-nosnippet>321</a>    // silently break #3225 AS-OF edge-type filtering. Mirrors the graph
-<a href=#322 id=322 data-nosnippet>322</a>    // restore path's label validation in `load_indexes_startup`.
-<a href=#323 id=323 data-nosnippet>323</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>skipped_unresolvable_labels = <span class="number">0usize</span>;
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a>    <span class="comment">// Reconstruct outgoing edges
-<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">for </span>node_entry <span class="kw">in </span>data.outgoing {
-<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">let </span>node_id = NodeId::new(node_entry.node_id)
-<a href=#328 id=328 data-nosnippet>328</a>            .map_err(|e| IndexPersistenceError::Serialization(<span class="macro">format!</span>(<span class="string">"Invalid node ID: {e}"</span>)))<span class="question-mark">?</span>;
-<a href=#329 id=329 data-nosnippet>329</a>
-<a href=#330 id=330 data-nosnippet>330</a>        <span class="kw">for </span>entry <span class="kw">in </span>node_entry.entries {
-<a href=#331 id=331 data-nosnippet>331</a>            <span class="kw">let </span>persisted_entry = convert_from_persisted(entry)<span class="question-mark">?</span>;
-<a href=#332 id=332 data-nosnippet>332</a>
-<a href=#333 id=333 data-nosnippet>333</a>            <span class="comment">// Validate the edge-type label resolves against the live interner.
-<a href=#334 id=334 data-nosnippet>334</a>            // `from_raw` never fails, so a bad/unmappable id would otherwise be
-<a href=#335 id=335 data-nosnippet>335</a>            // stored verbatim and later resolve to the wrong (or no) string.
-<a href=#336 id=336 data-nosnippet>336</a>            </span><span class="kw">if </span><span class="kw">crate</span>::core::GLOBAL_INTERNER
-<a href=#337 id=337 data-nosnippet>337</a>                .resolve_with(persisted_entry.label, |<span class="kw">_</span>| ())
-<a href=#338 id=338 data-nosnippet>338</a>                .is_none()
-<a href=#339 id=339 data-nosnippet>339</a>            {
-<a href=#340 id=340 data-nosnippet>340</a>                skipped_unresolvable_labels += <span class="number">1</span>;
-<a href=#341 id=341 data-nosnippet>341</a>                <span class="kw">continue</span>;
-<a href=#342 id=342 data-nosnippet>342</a>            }
-<a href=#343 id=343 data-nosnippet>343</a>
-<a href=#344 id=344 data-nosnippet>344</a>            <span class="comment">// Insert into index
-<a href=#345 id=345 data-nosnippet>345</a>            </span>index
-<a href=#346 id=346 data-nosnippet>346</a>                .insert_edge(
-<a href=#347 id=347 data-nosnippet>347</a>                    persisted_entry.edge_id,
-<a href=#348 id=348 data-nosnippet>348</a>                    node_id,
-<a href=#349 id=349 data-nosnippet>349</a>                    persisted_entry.neighbor,
-<a href=#350 id=350 data-nosnippet>350</a>                    persisted_entry.label,
-<a href=#351 id=351 data-nosnippet>351</a>                    persisted_entry.valid_from,
-<a href=#352 id=352 data-nosnippet>352</a>                    persisted_entry.valid_to,
-<a href=#353 id=353 data-nosnippet>353</a>                    persisted_entry.tx_from,
-<a href=#354 id=354 data-nosnippet>354</a>                    persisted_entry.tx_to,
-<a href=#355 id=355 data-nosnippet>355</a>                )
-<a href=#356 id=356 data-nosnippet>356</a>                .map_err(|e| {
-<a href=#357 id=357 data-nosnippet>357</a>                    IndexPersistenceError::Serialization(<span class="macro">format!</span>(
-<a href=#358 id=358 data-nosnippet>358</a>                        <span class="string">"Failed to insert edge into index: {e}"
-<a href=#359 id=359 data-nosnippet>359</a>                    </span>))
-<a href=#360 id=360 data-nosnippet>360</a>                })<span class="question-mark">?</span>;
-<a href=#361 id=361 data-nosnippet>361</a>        }
-<a href=#362 id=362 data-nosnippet>362</a>    }
-<a href=#363 id=363 data-nosnippet>363</a>
-<a href=#364 id=364 data-nosnippet>364</a>    <span class="kw">if </span>skipped_unresolvable_labels &gt; <span class="number">0 </span>{
-<a href=#365 id=365 data-nosnippet>365</a>        <span class="macro">eprintln!</span>(
-<a href=#366 id=366 data-nosnippet>366</a>            <span class="string">"Warning: Skipped {} temporal adjacency entr{} whose edge-type label \
-<a href=#367 id=367 data-nosnippet>367</a>             could not be resolved in the string interner (unmappable/corrupt id); \
-<a href=#368 id=368 data-nosnippet>368</a>             these edges are omitted from the temporal adjacency index"</span>,
-<a href=#369 id=369 data-nosnippet>369</a>            skipped_unresolvable_labels,
-<a href=#370 id=370 data-nosnippet>370</a>            <span class="kw">if </span>skipped_unresolvable_labels == <span class="number">1 </span>{
-<a href=#371 id=371 data-nosnippet>371</a>                <span class="string">"y"
-<a href=#372 id=372 data-nosnippet>372</a>            </span>} <span class="kw">else </span>{
-<a href=#373 id=373 data-nosnippet>373</a>                <span class="string">"ies"
-<a href=#374 id=374 data-nosnippet>374</a>            </span>}
-<a href=#375 id=375 data-nosnippet>375</a>        );
-<a href=#376 id=376 data-nosnippet>376</a>    }
-<a href=#377 id=377 data-nosnippet>377</a>
-<a href=#378 id=378 data-nosnippet>378</a>    <span class="prelude-val">Ok</span>(index)
-<a href=#379 id=379 data-nosnippet>379</a>}
-<a href=#380 id=380 data-nosnippet>380</a>
-<a href=#381 id=381 data-nosnippet>381</a><span class="doccomment">/// Convert persisted entry back to runtime format.
-<a href=#382 id=382 data-nosnippet>382</a></span><span class="kw">fn </span>convert_from_persisted(
-<a href=#383 id=383 data-nosnippet>383</a>    entry: PersistedTemporalAdjacencyEntry,
-<a href=#384 id=384 data-nosnippet>384</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalAdjacencyEntry&gt; {
-<a href=#385 id=385 data-nosnippet>385</a>    <span class="kw">let </span>edge_id = EdgeId::new(entry.edge_id)
-<a href=#386 id=386 data-nosnippet>386</a>        .map_err(|e| IndexPersistenceError::Serialization(<span class="macro">format!</span>(<span class="string">"Invalid edge ID: {e}"</span>)))<span class="question-mark">?</span>;
-<a href=#387 id=387 data-nosnippet>387</a>
-<a href=#388 id=388 data-nosnippet>388</a>    <span class="kw">let </span>neighbor = NodeId::new(entry.neighbor)
-<a href=#389 id=389 data-nosnippet>389</a>        .map_err(|e| IndexPersistenceError::Serialization(<span class="macro">format!</span>(<span class="string">"Invalid neighbor ID: {e}"</span>)))<span class="question-mark">?</span>;
-<a href=#390 id=390 data-nosnippet>390</a>
-<a href=#391 id=391 data-nosnippet>391</a>    <span class="kw">let </span>label = InternedString::from_raw(entry.label);
-<a href=#392 id=392 data-nosnippet>392</a>
-<a href=#393 id=393 data-nosnippet>393</a>    <span class="comment">// SAFETY: Timestamps were validated when originally created by HybridTimestamp::new()
-<a href=#394 id=394 data-nosnippet>394</a>    // before being persisted. We trust the persisted data to contain valid timestamp values.
-<a href=#395 id=395 data-nosnippet>395</a>    // This avoids redundant validation on every load while maintaining correctness.
-<a href=#396 id=396 data-nosnippet>396</a>    </span><span class="kw">let </span>valid_from =
-<a href=#397 id=397 data-nosnippet>397</a>        HybridTimestamp::new_unchecked(entry.valid_from_wallclock, entry.valid_from_logical);
-<a href=#398 id=398 data-nosnippet>398</a>    <span class="kw">let </span>valid_to = HybridTimestamp::new_unchecked(entry.valid_to_wallclock, entry.valid_to_logical);
-<a href=#399 id=399 data-nosnippet>399</a>    <span class="kw">let </span>tx_from = HybridTimestamp::new_unchecked(entry.tx_from_wallclock, entry.tx_from_logical);
-<a href=#400 id=400 data-nosnippet>400</a>    <span class="kw">let </span>tx_to = HybridTimestamp::new_unchecked(entry.tx_to_wallclock, entry.tx_to_logical);
-<a href=#401 id=401 data-nosnippet>401</a>
-<a href=#402 id=402 data-nosnippet>402</a>    <span class="prelude-val">Ok</span>(TemporalAdjacencyEntry {
-<a href=#403 id=403 data-nosnippet>403</a>        edge_id,
-<a href=#404 id=404 data-nosnippet>404</a>        neighbor,
-<a href=#405 id=405 data-nosnippet>405</a>        label,
-<a href=#406 id=406 data-nosnippet>406</a>        valid_from,
-<a href=#407 id=407 data-nosnippet>407</a>        valid_to,
-<a href=#408 id=408 data-nosnippet>408</a>        tx_from,
-<a href=#409 id=409 data-nosnippet>409</a>        tx_to,
-<a href=#410 id=410 data-nosnippet>410</a>    })
-<a href=#411 id=411 data-nosnippet>411</a>}
-<a href=#412 id=412 data-nosnippet>412</a>
-<a href=#413 id=413 data-nosnippet>413</a><span class="attr">#[cfg(test)]
-<a href=#414 id=414 data-nosnippet>414</a></span><span class="kw">mod </span>tests;
+<a href=#223 id=223 data-nosnippet>223</a>    <span class="comment">// Deserialize
+<a href=#224 id=224 data-nosnippet>224</a>    </span><span class="kw">let </span>data: TemporalAdjacencyData = bitcode::decode(<span class="kw-2">&amp;</span>bytes).map_err(|e| {
+<a href=#225 id=225 data-nosnippet>225</a>        IndexPersistenceError::Serialization(<span class="macro">format!</span>(
+<a href=#226 id=226 data-nosnippet>226</a>            <span class="string">"Failed to deserialize temporal adjacency index: {e}"
+<a href=#227 id=227 data-nosnippet>227</a>        </span>))
+<a href=#228 id=228 data-nosnippet>228</a>    })<span class="question-mark">?</span>;
+<a href=#229 id=229 data-nosnippet>229</a>
+<a href=#230 id=230 data-nosnippet>230</a>    <span class="comment">// Validate version. Like the other index formats (graph, manifest,
+<a href=#231 id=231 data-nosnippet>231</a>    // strings, vector), this only rejects strictly-newer versions: the
+<a href=#232 id=232 data-nosnippet>232</a>    // on-disk shape of `TemporalAdjacencyData` has not changed since it was
+<a href=#233 id=233 data-nosnippet>233</a>    // introduced, so any older file sharing the crate-wide `MANIFEST_VERSION`
+<a href=#234 id=234 data-nosnippet>234</a>    // counter (e.g. bumped by an unrelated format's schema change, such as
+<a href=#235 id=235 data-nosnippet>235</a>    // Issue #3224's provenance addition to the temporal-index format) is
+<a href=#236 id=236 data-nosnippet>236</a>    // still byte-compatible and must keep loading correctly.
+<a href=#237 id=237 data-nosnippet>237</a>    </span><span class="kw">if </span>data.version &gt; MANIFEST_VERSION {
+<a href=#238 id=238 data-nosnippet>238</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::Serialization(<span class="macro">format!</span>(
+<a href=#239 id=239 data-nosnippet>239</a>            <span class="string">"Unsupported temporal adjacency format version: {} (expected: {})"</span>,
+<a href=#240 id=240 data-nosnippet>240</a>            data.version, MANIFEST_VERSION
+<a href=#241 id=241 data-nosnippet>241</a>        )));
+<a href=#242 id=242 data-nosnippet>242</a>    }
+<a href=#243 id=243 data-nosnippet>243</a>
+<a href=#244 id=244 data-nosnippet>244</a>    <span class="comment">// Verify magic bytes
+<a href=#245 id=245 data-nosnippet>245</a>    </span><span class="kw">if </span>data.magic != TEMPORAL_ADJACENCY_MAGIC {
+<a href=#246 id=246 data-nosnippet>246</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::InvalidMagic {
+<a href=#247 id=247 data-nosnippet>247</a>            path: adjacency_file,
+<a href=#248 id=248 data-nosnippet>248</a>            expected: TEMPORAL_ADJACENCY_MAGIC,
+<a href=#249 id=249 data-nosnippet>249</a>            got: data.magic,
+<a href=#250 id=250 data-nosnippet>250</a>        });
+<a href=#251 id=251 data-nosnippet>251</a>    }
+<a href=#252 id=252 data-nosnippet>252</a>
+<a href=#253 id=253 data-nosnippet>253</a>    <span class="prelude-val">Ok</span>(data)
+<a href=#254 id=254 data-nosnippet>254</a>}
+<a href=#255 id=255 data-nosnippet>255</a>
+<a href=#256 id=256 data-nosnippet>256</a><span class="doccomment">/// Extract outgoing edges for persistence.
+<a href=#257 id=257 data-nosnippet>257</a>///
+<a href=#258 id=258 data-nosnippet>258</a>/// Only outgoing edges are persisted to disk. The incoming index is automatically
+<a href=#259 id=259 data-nosnippet>259</a>/// rebuilt during load by calling insert_edge(), which populates both directions.
+<a href=#260 id=260 data-nosnippet>260</a></span><span class="kw">fn </span>extract_outgoing_data(index: <span class="kw-2">&amp;</span>TemporalAdjacencyIndex) -&gt; Vec&lt;NodeAdjacencyEntry&gt; {
+<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">let </span><span class="kw-2">mut </span>outgoing_entries = Vec::with_capacity(index.outgoing.len());
+<a href=#262 id=262 data-nosnippet>262</a>
+<a href=#263 id=263 data-nosnippet>263</a>    <span class="comment">// Extract outgoing edges
+<a href=#264 id=264 data-nosnippet>264</a>    </span><span class="kw">for </span>item <span class="kw">in </span>index.outgoing.iter() {
+<a href=#265 id=265 data-nosnippet>265</a>        <span class="kw">let </span>node_id = item.key().as_u64();
+<a href=#266 id=266 data-nosnippet>266</a>        <span class="kw">let </span>entries: Vec&lt;PersistedTemporalAdjacencyEntry&gt; =
+<a href=#267 id=267 data-nosnippet>267</a>            item.value().iter().map(convert_to_persisted).collect();
+<a href=#268 id=268 data-nosnippet>268</a>
+<a href=#269 id=269 data-nosnippet>269</a>        outgoing_entries.push(NodeAdjacencyEntry { node_id, entries });
+<a href=#270 id=270 data-nosnippet>270</a>    }
+<a href=#271 id=271 data-nosnippet>271</a>
+<a href=#272 id=272 data-nosnippet>272</a>    outgoing_entries
+<a href=#273 id=273 data-nosnippet>273</a>}
+<a href=#274 id=274 data-nosnippet>274</a>
+<a href=#275 id=275 data-nosnippet>275</a><span class="doccomment">/// Convert runtime entry to persisted format.
+<a href=#276 id=276 data-nosnippet>276</a></span><span class="kw">fn </span>convert_to_persisted(entry: <span class="kw-2">&amp;</span>TemporalAdjacencyEntry) -&gt; PersistedTemporalAdjacencyEntry {
+<a href=#277 id=277 data-nosnippet>277</a>    PersistedTemporalAdjacencyEntry {
+<a href=#278 id=278 data-nosnippet>278</a>        edge_id: entry.edge_id.as_u64(),
+<a href=#279 id=279 data-nosnippet>279</a>        neighbor: entry.neighbor.as_u64(),
+<a href=#280 id=280 data-nosnippet>280</a>        label: entry.label.as_u32(),
+<a href=#281 id=281 data-nosnippet>281</a>        valid_from_wallclock: entry.valid_from.wallclock(),
+<a href=#282 id=282 data-nosnippet>282</a>        valid_from_logical: entry.valid_from.logical(),
+<a href=#283 id=283 data-nosnippet>283</a>        valid_to_wallclock: entry.valid_to.wallclock(),
+<a href=#284 id=284 data-nosnippet>284</a>        valid_to_logical: entry.valid_to.logical(),
+<a href=#285 id=285 data-nosnippet>285</a>        tx_from_wallclock: entry.tx_from.wallclock(),
+<a href=#286 id=286 data-nosnippet>286</a>        tx_from_logical: entry.tx_from.logical(),
+<a href=#287 id=287 data-nosnippet>287</a>        tx_to_wallclock: entry.tx_to.wallclock(),
+<a href=#288 id=288 data-nosnippet>288</a>        tx_to_logical: entry.tx_to.logical(),
+<a href=#289 id=289 data-nosnippet>289</a>    }
+<a href=#290 id=290 data-nosnippet>290</a>}
+<a href=#291 id=291 data-nosnippet>291</a>
+<a href=#292 id=292 data-nosnippet>292</a><span class="doccomment">/// Reconstruct index from persisted data.
+<a href=#293 id=293 data-nosnippet>293</a>///
+<a href=#294 id=294 data-nosnippet>294</a>/// Only outgoing edges are loaded from disk. The incoming index is automatically
+<a href=#295 id=295 data-nosnippet>295</a>/// rebuilt by calling `insert_edge()`, which populates both directions.
+<a href=#296 id=296 data-nosnippet>296</a></span><span class="kw">fn </span>reconstruct_index(data: TemporalAdjacencyData) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalAdjacencyIndex&gt; {
+<a href=#297 id=297 data-nosnippet>297</a>    <span class="kw">let </span>index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+<a href=#298 id=298 data-nosnippet>298</a>
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="comment">// Count entries whose edge-type label does not resolve to a live interned
+<a href=#300 id=300 data-nosnippet>300</a>    // string, so an unmappable label (the Issue #3490 UNMAPPABLE_FILE_ID
+<a href=#301 id=301 data-nosnippet>301</a>    // sentinel written by the remap, or any other on-disk corruption) is
+<a href=#302 id=302 data-nosnippet>302</a>    // skipped LOUDLY rather than stored as a garbage edge type that would
+<a href=#303 id=303 data-nosnippet>303</a>    // silently break #3225 AS-OF edge-type filtering. Mirrors the graph
+<a href=#304 id=304 data-nosnippet>304</a>    // restore path's label validation in `load_indexes_startup`.
+<a href=#305 id=305 data-nosnippet>305</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>skipped_unresolvable_labels = <span class="number">0usize</span>;
+<a href=#306 id=306 data-nosnippet>306</a>
+<a href=#307 id=307 data-nosnippet>307</a>    <span class="comment">// Reconstruct outgoing edges
+<a href=#308 id=308 data-nosnippet>308</a>    </span><span class="kw">for </span>node_entry <span class="kw">in </span>data.outgoing {
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span>node_id = NodeId::new(node_entry.node_id)
+<a href=#310 id=310 data-nosnippet>310</a>            .map_err(|e| IndexPersistenceError::Serialization(<span class="macro">format!</span>(<span class="string">"Invalid node ID: {e}"</span>)))<span class="question-mark">?</span>;
+<a href=#311 id=311 data-nosnippet>311</a>
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">for </span>entry <span class="kw">in </span>node_entry.entries {
+<a href=#313 id=313 data-nosnippet>313</a>            <span class="kw">let </span>persisted_entry = convert_from_persisted(entry)<span class="question-mark">?</span>;
+<a href=#314 id=314 data-nosnippet>314</a>
+<a href=#315 id=315 data-nosnippet>315</a>            <span class="comment">// Validate the edge-type label resolves against the live interner.
+<a href=#316 id=316 data-nosnippet>316</a>            // `from_raw` never fails, so a bad/unmappable id would otherwise be
+<a href=#317 id=317 data-nosnippet>317</a>            // stored verbatim and later resolve to the wrong (or no) string.
+<a href=#318 id=318 data-nosnippet>318</a>            </span><span class="kw">if </span><span class="kw">crate</span>::core::GLOBAL_INTERNER
+<a href=#319 id=319 data-nosnippet>319</a>                .resolve_with(persisted_entry.label, |<span class="kw">_</span>| ())
+<a href=#320 id=320 data-nosnippet>320</a>                .is_none()
+<a href=#321 id=321 data-nosnippet>321</a>            {
+<a href=#322 id=322 data-nosnippet>322</a>                skipped_unresolvable_labels += <span class="number">1</span>;
+<a href=#323 id=323 data-nosnippet>323</a>                <span class="kw">continue</span>;
+<a href=#324 id=324 data-nosnippet>324</a>            }
+<a href=#325 id=325 data-nosnippet>325</a>
+<a href=#326 id=326 data-nosnippet>326</a>            <span class="comment">// Insert into index
+<a href=#327 id=327 data-nosnippet>327</a>            </span>index
+<a href=#328 id=328 data-nosnippet>328</a>                .insert_edge(
+<a href=#329 id=329 data-nosnippet>329</a>                    persisted_entry.edge_id,
+<a href=#330 id=330 data-nosnippet>330</a>                    node_id,
+<a href=#331 id=331 data-nosnippet>331</a>                    persisted_entry.neighbor,
+<a href=#332 id=332 data-nosnippet>332</a>                    persisted_entry.label,
+<a href=#333 id=333 data-nosnippet>333</a>                    persisted_entry.valid_from,
+<a href=#334 id=334 data-nosnippet>334</a>                    persisted_entry.valid_to,
+<a href=#335 id=335 data-nosnippet>335</a>                    persisted_entry.tx_from,
+<a href=#336 id=336 data-nosnippet>336</a>                    persisted_entry.tx_to,
+<a href=#337 id=337 data-nosnippet>337</a>                )
+<a href=#338 id=338 data-nosnippet>338</a>                .map_err(|e| {
+<a href=#339 id=339 data-nosnippet>339</a>                    IndexPersistenceError::Serialization(<span class="macro">format!</span>(
+<a href=#340 id=340 data-nosnippet>340</a>                        <span class="string">"Failed to insert edge into index: {e}"
+<a href=#341 id=341 data-nosnippet>341</a>                    </span>))
+<a href=#342 id=342 data-nosnippet>342</a>                })<span class="question-mark">?</span>;
+<a href=#343 id=343 data-nosnippet>343</a>        }
+<a href=#344 id=344 data-nosnippet>344</a>    }
+<a href=#345 id=345 data-nosnippet>345</a>
+<a href=#346 id=346 data-nosnippet>346</a>    <span class="kw">if </span>skipped_unresolvable_labels &gt; <span class="number">0 </span>{
+<a href=#347 id=347 data-nosnippet>347</a>        <span class="macro">eprintln!</span>(
+<a href=#348 id=348 data-nosnippet>348</a>            <span class="string">"Warning: Skipped {} temporal adjacency entr{} whose edge-type label \
+<a href=#349 id=349 data-nosnippet>349</a>             could not be resolved in the string interner (unmappable/corrupt id); \
+<a href=#350 id=350 data-nosnippet>350</a>             these edges are omitted from the temporal adjacency index"</span>,
+<a href=#351 id=351 data-nosnippet>351</a>            skipped_unresolvable_labels,
+<a href=#352 id=352 data-nosnippet>352</a>            <span class="kw">if </span>skipped_unresolvable_labels == <span class="number">1 </span>{
+<a href=#353 id=353 data-nosnippet>353</a>                <span class="string">"y"
+<a href=#354 id=354 data-nosnippet>354</a>            </span>} <span class="kw">else </span>{
+<a href=#355 id=355 data-nosnippet>355</a>                <span class="string">"ies"
+<a href=#356 id=356 data-nosnippet>356</a>            </span>}
+<a href=#357 id=357 data-nosnippet>357</a>        );
+<a href=#358 id=358 data-nosnippet>358</a>    }
+<a href=#359 id=359 data-nosnippet>359</a>
+<a href=#360 id=360 data-nosnippet>360</a>    <span class="prelude-val">Ok</span>(index)
+<a href=#361 id=361 data-nosnippet>361</a>}
+<a href=#362 id=362 data-nosnippet>362</a>
+<a href=#363 id=363 data-nosnippet>363</a><span class="doccomment">/// Convert persisted entry back to runtime format.
+<a href=#364 id=364 data-nosnippet>364</a></span><span class="kw">fn </span>convert_from_persisted(
+<a href=#365 id=365 data-nosnippet>365</a>    entry: PersistedTemporalAdjacencyEntry,
+<a href=#366 id=366 data-nosnippet>366</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalAdjacencyEntry&gt; {
+<a href=#367 id=367 data-nosnippet>367</a>    <span class="kw">let </span>edge_id = EdgeId::new(entry.edge_id)
+<a href=#368 id=368 data-nosnippet>368</a>        .map_err(|e| IndexPersistenceError::Serialization(<span class="macro">format!</span>(<span class="string">"Invalid edge ID: {e}"</span>)))<span class="question-mark">?</span>;
+<a href=#369 id=369 data-nosnippet>369</a>
+<a href=#370 id=370 data-nosnippet>370</a>    <span class="kw">let </span>neighbor = NodeId::new(entry.neighbor)
+<a href=#371 id=371 data-nosnippet>371</a>        .map_err(|e| IndexPersistenceError::Serialization(<span class="macro">format!</span>(<span class="string">"Invalid neighbor ID: {e}"</span>)))<span class="question-mark">?</span>;
+<a href=#372 id=372 data-nosnippet>372</a>
+<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">let </span>label = InternedString::from_raw(entry.label);
+<a href=#374 id=374 data-nosnippet>374</a>
+<a href=#375 id=375 data-nosnippet>375</a>    <span class="comment">// SAFETY: Timestamps were validated when originally created by HybridTimestamp::new()
+<a href=#376 id=376 data-nosnippet>376</a>    // before being persisted. We trust the persisted data to contain valid timestamp values.
+<a href=#377 id=377 data-nosnippet>377</a>    // This avoids redundant validation on every load while maintaining correctness.
+<a href=#378 id=378 data-nosnippet>378</a>    </span><span class="kw">let </span>valid_from =
+<a href=#379 id=379 data-nosnippet>379</a>        HybridTimestamp::new_unchecked(entry.valid_from_wallclock, entry.valid_from_logical);
+<a href=#380 id=380 data-nosnippet>380</a>    <span class="kw">let </span>valid_to = HybridTimestamp::new_unchecked(entry.valid_to_wallclock, entry.valid_to_logical);
+<a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">let </span>tx_from = HybridTimestamp::new_unchecked(entry.tx_from_wallclock, entry.tx_from_logical);
+<a href=#382 id=382 data-nosnippet>382</a>    <span class="kw">let </span>tx_to = HybridTimestamp::new_unchecked(entry.tx_to_wallclock, entry.tx_to_logical);
+<a href=#383 id=383 data-nosnippet>383</a>
+<a href=#384 id=384 data-nosnippet>384</a>    <span class="prelude-val">Ok</span>(TemporalAdjacencyEntry {
+<a href=#385 id=385 data-nosnippet>385</a>        edge_id,
+<a href=#386 id=386 data-nosnippet>386</a>        neighbor,
+<a href=#387 id=387 data-nosnippet>387</a>        label,
+<a href=#388 id=388 data-nosnippet>388</a>        valid_from,
+<a href=#389 id=389 data-nosnippet>389</a>        valid_to,
+<a href=#390 id=390 data-nosnippet>390</a>        tx_from,
+<a href=#391 id=391 data-nosnippet>391</a>        tx_to,
+<a href=#392 id=392 data-nosnippet>392</a>    })
+<a href=#393 id=393 data-nosnippet>393</a>}
+<a href=#394 id=394 data-nosnippet>394</a>
+<a href=#395 id=395 data-nosnippet>395</a><span class="attr">#[cfg(test)]
+<a href=#396 id=396 data-nosnippet>396</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

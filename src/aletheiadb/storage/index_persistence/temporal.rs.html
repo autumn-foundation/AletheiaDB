@@ -802,151 +802,145 @@
 <a href=#802 id=802 data-nosnippet>802</a>/// # Validation
 <a href=#803 id=803 data-nosnippet>803</a>///
 <a href=#804 id=804 data-nosnippet>804</a>/// This function performs strict validation:
-<a href=#805 id=805 data-nosnippet>805</a>/// - File size check (against `MAX_TEMPORAL_INDEX_FILE_SIZE`)
-<a href=#806 id=806 data-nosnippet>806</a>/// - CRC32 checksum verification
-<a href=#807 id=807 data-nosnippet>807</a>/// - Magic bytes check (`TEMPORAL_MAGIC`)
-<a href=#808 id=808 data-nosnippet>808</a>/// - Version check (`MANIFEST_VERSION`)
-<a href=#809 id=809 data-nosnippet>809</a>///
-<a href=#810 id=810 data-nosnippet>810</a>/// Load temporal index data from disk.
-<a href=#811 id=811 data-nosnippet>811</a>///
-<a href=#812 id=812 data-nosnippet>812</a>/// Reads the encoded temporal data and verifies its CRC32 checksum before decoding
-<a href=#813 id=813 data-nosnippet>813</a>/// to ensure we don't load corrupted historical states into memory.
-<a href=#814 id=814 data-nosnippet>814</a>///
-<a href=#815 id=815 data-nosnippet>815</a>/// # Errors
-<a href=#816 id=816 data-nosnippet>816</a>///
-<a href=#817 id=817 data-nosnippet>817</a>/// Returns an error if the file is missing, corrupted, or incompatible.
-<a href=#818 id=818 data-nosnippet>818</a></span><span class="kw">pub fn </span>load_temporal_index(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
-<a href=#819 id=819 data-nosnippet>819</a>    decode_temporal_blob(path, <span class="prelude-val">None</span>)
-<a href=#820 id=820 data-nosnippet>820</a>}
-<a href=#821 id=821 data-nosnippet>821</a>
-<a href=#822 id=822 data-nosnippet>822</a><span class="doccomment">/// Load temporal index data, transparently decrypting it if written encrypted
-<a href=#823 id=823 data-nosnippet>823</a>/// (Issue #481). A legacy plaintext temporal index is loaded even when a
-<a href=#824 id=824 data-nosnippet>824</a>/// cipher is supplied (header sniffing), and all four version fallbacks run on
-<a href=#825 id=825 data-nosnippet>825</a>/// the decrypted bytes.
-<a href=#826 id=826 data-nosnippet>826</a>///
-<a href=#827 id=827 data-nosnippet>827</a>/// # Errors
-<a href=#828 id=828 data-nosnippet>828</a>///
-<a href=#829 id=829 data-nosnippet>829</a>/// Same as [`load_temporal_index`], plus a structured error if the file is
-<a href=#830 id=830 data-nosnippet>830</a>/// encrypted but no cipher is supplied or decryption fails.
-<a href=#831 id=831 data-nosnippet>831</a></span><span class="kw">pub fn </span>load_temporal_index_with_cipher(
-<a href=#832 id=832 data-nosnippet>832</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#833 id=833 data-nosnippet>833</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt;,
-<a href=#834 id=834 data-nosnippet>834</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
-<a href=#835 id=835 data-nosnippet>835</a>    <span class="kw">let </span>ring = cipher.map(|c| <span class="kw">super</span>::common::IndexKeyring::single(c.clone()));
-<a href=#836 id=836 data-nosnippet>836</a>    decode_temporal_blob(path, ring.as_ref())
-<a href=#837 id=837 data-nosnippet>837</a>}
-<a href=#838 id=838 data-nosnippet>838</a>
-<a href=#839 id=839 data-nosnippet>839</a><span class="doccomment">/// Load temporal index data, decrypting via an
-<a href=#840 id=840 data-nosnippet>840</a>/// [`IndexKeyring`](super::common::IndexKeyring) that dispatches on the header
-<a href=#841 id=841 data-nosnippet>841</a>/// `key_version` (Issue #488 key rotation).
-<a href=#842 id=842 data-nosnippet>842</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#843 id=843 data-nosnippet>843</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_temporal_index_with_keyring(
-<a href=#844 id=844 data-nosnippet>844</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#845 id=845 data-nosnippet>845</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
-<a href=#846 id=846 data-nosnippet>846</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
-<a href=#847 id=847 data-nosnippet>847</a>    decode_temporal_blob(path, keyring)
-<a href=#848 id=848 data-nosnippet>848</a>}
-<a href=#849 id=849 data-nosnippet>849</a>
-<a href=#850 id=850 data-nosnippet>850</a><span class="doccomment">/// Decode temporal index bytes, transparently upgrading pre-fidelity
-<a href=#851 id=851 data-nosnippet>851</a>/// (Issue #3387, `version == 3`), pre-principal (Issue #3350,
-<a href=#852 id=852 data-nosnippet>852</a>/// `version == 2`), and pre-provenance (Issue #3224, `version == 1`) files.
-<a href=#853 id=853 data-nosnippet>853</a>///
-<a href=#854 id=854 data-nosnippet>854</a>/// `bitcode` is positional and non-self-describing, so an older-version file
-<a href=#855 id=855 data-nosnippet>855</a>/// cannot decode directly as the current [`TemporalIndexData`]: version 1
-<a href=#856 id=856 data-nosnippet>856</a>/// predates the `provenance` field on `NodeVersionEntry`/`EdgeVersionEntry`,
-<a href=#857 id=857 data-nosnippet>857</a>/// version 2 predates the `principal` field inside [`PersistedProvenance`],
-<a href=#858 id=858 data-nosnippet>858</a>/// and version 3 predates the Issue #3387 tx-end/chain-link fields. We try
-<a href=#859 id=859 data-nosnippet>859</a>/// decoding candidate shapes newest-first; a decode only "wins" when it
-<a href=#860 id=860 data-nosnippet>860</a>/// also produces a plausible magic + the version that shape was written at
-<a href=#861 id=861 data-nosnippet>861</a>/// (guarding against a decode "succeeding" on bytes it wasn't meant for) --
-<a href=#862 id=862 data-nosnippet>862</a>/// this is the same magic+version cross-check used throughout this module,
-<a href=#863 id=863 data-nosnippet>863</a>/// just applied across four candidate shapes instead of one.
-<a href=#864 id=864 data-nosnippet>864</a>///
-<a href=#865 id=865 data-nosnippet>865</a>/// The file is read from disk and CRC32-verified exactly once via
-<a href=#866 id=866 data-nosnippet>866</a>/// [`super::common::read_and_verify_crc`]; all candidate decodes are
-<a href=#867 id=867 data-nosnippet>867</a>/// attempted against that single in-memory buffer, avoiding extra disk
-<a href=#868 id=868 data-nosnippet>868</a>/// reads and checksum passes on the (common, cheap) legacy-fallback paths.
-<a href=#869 id=869 data-nosnippet>869</a></span><span class="kw">fn </span>decode_temporal_blob(
-<a href=#870 id=870 data-nosnippet>870</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#871 id=871 data-nosnippet>871</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
-<a href=#872 id=872 data-nosnippet>872</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
-<a href=#873 id=873 data-nosnippet>873</a>    <span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::formats::legacy_v2::TemporalIndexDataV2;
-<a href=#874 id=874 data-nosnippet>874</a>    <span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::formats::legacy_v3::TemporalIndexDataV3;
-<a href=#875 id=875 data-nosnippet>875</a>
-<a href=#876 id=876 data-nosnippet>876</a>    <span class="kw">let </span>bytes = <span class="kw">super</span>::common::read_and_verify_crc_maybe_encrypted_with_keyring(
-<a href=#877 id=877 data-nosnippet>877</a>        path,
-<a href=#878 id=878 data-nosnippet>878</a>        <span class="kw">super</span>::MAX_TEMPORAL_INDEX_FILE_SIZE,
-<a href=#879 id=879 data-nosnippet>879</a>        <span class="string">"Temporal index"</span>,
-<a href=#880 id=880 data-nosnippet>880</a>        keyring,
-<a href=#881 id=881 data-nosnippet>881</a>    )<span class="question-mark">?</span>;
-<a href=#882 id=882 data-nosnippet>882</a>
-<a href=#883 id=883 data-nosnippet>883</a>    <span class="kw">if let </span><span class="prelude-val">Ok</span>(data) = bitcode::decode::&lt;TemporalIndexData&gt;(<span class="kw-2">&amp;</span>bytes)
-<a href=#884 id=884 data-nosnippet>884</a>        &amp;&amp; data.magic == TEMPORAL_MAGIC
-<a href=#885 id=885 data-nosnippet>885</a>        &amp;&amp; data.version == MANIFEST_VERSION
-<a href=#886 id=886 data-nosnippet>886</a>    {
-<a href=#887 id=887 data-nosnippet>887</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(data);
-<a href=#888 id=888 data-nosnippet>888</a>    }
-<a href=#889 id=889 data-nosnippet>889</a>
-<a href=#890 id=890 data-nosnippet>890</a>    <span class="comment">// Issue #3350 shape (principal-carrying provenance, no tx-end /
-<a href=#891 id=891 data-nosnippet>891</a>    // chain-link fields), written at MANIFEST_VERSION == 3.
-<a href=#892 id=892 data-nosnippet>892</a>    </span><span class="kw">if let </span><span class="prelude-val">Ok</span>(v3) = bitcode::decode::&lt;TemporalIndexDataV3&gt;(<span class="kw-2">&amp;</span>bytes)
-<a href=#893 id=893 data-nosnippet>893</a>        &amp;&amp; v3.magic == TEMPORAL_MAGIC
-<a href=#894 id=894 data-nosnippet>894</a>        &amp;&amp; v3.version == <span class="number">3
-<a href=#895 id=895 data-nosnippet>895</a>    </span>{
-<a href=#896 id=896 data-nosnippet>896</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(v3.into());
-<a href=#897 id=897 data-nosnippet>897</a>    }
-<a href=#898 id=898 data-nosnippet>898</a>
-<a href=#899 id=899 data-nosnippet>899</a>    <span class="comment">// Issue #3224 shape (provenance without principal), written at
-<a href=#900 id=900 data-nosnippet>900</a>    // MANIFEST_VERSION == 2.
-<a href=#901 id=901 data-nosnippet>901</a>    </span><span class="kw">if let </span><span class="prelude-val">Ok</span>(v2) = bitcode::decode::&lt;TemporalIndexDataV2&gt;(<span class="kw-2">&amp;</span>bytes)
-<a href=#902 id=902 data-nosnippet>902</a>        &amp;&amp; v2.magic == TEMPORAL_MAGIC
-<a href=#903 id=903 data-nosnippet>903</a>        &amp;&amp; v2.version == <span class="number">2
-<a href=#904 id=904 data-nosnippet>904</a>    </span>{
-<a href=#905 id=905 data-nosnippet>905</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(v2.into());
-<a href=#906 id=906 data-nosnippet>906</a>    }
+<a href=#805 id=805 data-nosnippet>805</a>/// - CRC32 checksum verification
+<a href=#806 id=806 data-nosnippet>806</a>/// - Magic bytes check (`TEMPORAL_MAGIC`)
+<a href=#807 id=807 data-nosnippet>807</a>/// - Version check (`MANIFEST_VERSION`)
+<a href=#808 id=808 data-nosnippet>808</a>///
+<a href=#809 id=809 data-nosnippet>809</a>/// Load temporal index data from disk.
+<a href=#810 id=810 data-nosnippet>810</a>///
+<a href=#811 id=811 data-nosnippet>811</a>/// Reads the encoded temporal data and verifies its CRC32 checksum before decoding
+<a href=#812 id=812 data-nosnippet>812</a>/// to ensure we don't load corrupted historical states into memory.
+<a href=#813 id=813 data-nosnippet>813</a>///
+<a href=#814 id=814 data-nosnippet>814</a>/// # Errors
+<a href=#815 id=815 data-nosnippet>815</a>///
+<a href=#816 id=816 data-nosnippet>816</a>/// Returns an error if the file is missing, corrupted, or incompatible.
+<a href=#817 id=817 data-nosnippet>817</a></span><span class="kw">pub fn </span>load_temporal_index(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
+<a href=#818 id=818 data-nosnippet>818</a>    decode_temporal_blob(path, <span class="prelude-val">None</span>)
+<a href=#819 id=819 data-nosnippet>819</a>}
+<a href=#820 id=820 data-nosnippet>820</a>
+<a href=#821 id=821 data-nosnippet>821</a><span class="doccomment">/// Load temporal index data, transparently decrypting it if written encrypted
+<a href=#822 id=822 data-nosnippet>822</a>/// (Issue #481). A legacy plaintext temporal index is loaded even when a
+<a href=#823 id=823 data-nosnippet>823</a>/// cipher is supplied (header sniffing), and all four version fallbacks run on
+<a href=#824 id=824 data-nosnippet>824</a>/// the decrypted bytes.
+<a href=#825 id=825 data-nosnippet>825</a>///
+<a href=#826 id=826 data-nosnippet>826</a>/// # Errors
+<a href=#827 id=827 data-nosnippet>827</a>///
+<a href=#828 id=828 data-nosnippet>828</a>/// Same as [`load_temporal_index`], plus a structured error if the file is
+<a href=#829 id=829 data-nosnippet>829</a>/// encrypted but no cipher is supplied or decryption fails.
+<a href=#830 id=830 data-nosnippet>830</a></span><span class="kw">pub fn </span>load_temporal_index_with_cipher(
+<a href=#831 id=831 data-nosnippet>831</a>    path: <span class="kw-2">&amp;</span>Path,
+<a href=#832 id=832 data-nosnippet>832</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt;,
+<a href=#833 id=833 data-nosnippet>833</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
+<a href=#834 id=834 data-nosnippet>834</a>    <span class="kw">let </span>ring = cipher.map(|c| <span class="kw">super</span>::common::IndexKeyring::single(c.clone()));
+<a href=#835 id=835 data-nosnippet>835</a>    decode_temporal_blob(path, ring.as_ref())
+<a href=#836 id=836 data-nosnippet>836</a>}
+<a href=#837 id=837 data-nosnippet>837</a>
+<a href=#838 id=838 data-nosnippet>838</a><span class="doccomment">/// Load temporal index data, decrypting via an
+<a href=#839 id=839 data-nosnippet>839</a>/// [`IndexKeyring`](super::common::IndexKeyring) that dispatches on the header
+<a href=#840 id=840 data-nosnippet>840</a>/// `key_version` (Issue #488 key rotation).
+<a href=#841 id=841 data-nosnippet>841</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#842 id=842 data-nosnippet>842</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_temporal_index_with_keyring(
+<a href=#843 id=843 data-nosnippet>843</a>    path: <span class="kw-2">&amp;</span>Path,
+<a href=#844 id=844 data-nosnippet>844</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
+<a href=#845 id=845 data-nosnippet>845</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
+<a href=#846 id=846 data-nosnippet>846</a>    decode_temporal_blob(path, keyring)
+<a href=#847 id=847 data-nosnippet>847</a>}
+<a href=#848 id=848 data-nosnippet>848</a>
+<a href=#849 id=849 data-nosnippet>849</a><span class="doccomment">/// Decode temporal index bytes, transparently upgrading pre-fidelity
+<a href=#850 id=850 data-nosnippet>850</a>/// (Issue #3387, `version == 3`), pre-principal (Issue #3350,
+<a href=#851 id=851 data-nosnippet>851</a>/// `version == 2`), and pre-provenance (Issue #3224, `version == 1`) files.
+<a href=#852 id=852 data-nosnippet>852</a>///
+<a href=#853 id=853 data-nosnippet>853</a>/// `bitcode` is positional and non-self-describing, so an older-version file
+<a href=#854 id=854 data-nosnippet>854</a>/// cannot decode directly as the current [`TemporalIndexData`]: version 1
+<a href=#855 id=855 data-nosnippet>855</a>/// predates the `provenance` field on `NodeVersionEntry`/`EdgeVersionEntry`,
+<a href=#856 id=856 data-nosnippet>856</a>/// version 2 predates the `principal` field inside [`PersistedProvenance`],
+<a href=#857 id=857 data-nosnippet>857</a>/// and version 3 predates the Issue #3387 tx-end/chain-link fields. We try
+<a href=#858 id=858 data-nosnippet>858</a>/// decoding candidate shapes newest-first; a decode only "wins" when it
+<a href=#859 id=859 data-nosnippet>859</a>/// also produces a plausible magic + the version that shape was written at
+<a href=#860 id=860 data-nosnippet>860</a>/// (guarding against a decode "succeeding" on bytes it wasn't meant for) --
+<a href=#861 id=861 data-nosnippet>861</a>/// this is the same magic+version cross-check used throughout this module,
+<a href=#862 id=862 data-nosnippet>862</a>/// just applied across four candidate shapes instead of one.
+<a href=#863 id=863 data-nosnippet>863</a>///
+<a href=#864 id=864 data-nosnippet>864</a>/// The file is read from disk and CRC32-verified exactly once via
+<a href=#865 id=865 data-nosnippet>865</a>/// [`super::common::read_and_verify_crc`]; all candidate decodes are
+<a href=#866 id=866 data-nosnippet>866</a>/// attempted against that single in-memory buffer, avoiding extra disk
+<a href=#867 id=867 data-nosnippet>867</a>/// reads and checksum passes on the (common, cheap) legacy-fallback paths.
+<a href=#868 id=868 data-nosnippet>868</a></span><span class="kw">fn </span>decode_temporal_blob(
+<a href=#869 id=869 data-nosnippet>869</a>    path: <span class="kw-2">&amp;</span>Path,
+<a href=#870 id=870 data-nosnippet>870</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
+<a href=#871 id=871 data-nosnippet>871</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TemporalIndexData&gt; {
+<a href=#872 id=872 data-nosnippet>872</a>    <span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::formats::legacy_v2::TemporalIndexDataV2;
+<a href=#873 id=873 data-nosnippet>873</a>    <span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::formats::legacy_v3::TemporalIndexDataV3;
+<a href=#874 id=874 data-nosnippet>874</a>
+<a href=#875 id=875 data-nosnippet>875</a>    <span class="kw">let </span>bytes = <span class="kw">super</span>::common::read_and_verify_crc_maybe_encrypted_with_keyring(path, keyring)<span class="question-mark">?</span>;
+<a href=#876 id=876 data-nosnippet>876</a>
+<a href=#877 id=877 data-nosnippet>877</a>    <span class="kw">if let </span><span class="prelude-val">Ok</span>(data) = bitcode::decode::&lt;TemporalIndexData&gt;(<span class="kw-2">&amp;</span>bytes)
+<a href=#878 id=878 data-nosnippet>878</a>        &amp;&amp; data.magic == TEMPORAL_MAGIC
+<a href=#879 id=879 data-nosnippet>879</a>        &amp;&amp; data.version == MANIFEST_VERSION
+<a href=#880 id=880 data-nosnippet>880</a>    {
+<a href=#881 id=881 data-nosnippet>881</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(data);
+<a href=#882 id=882 data-nosnippet>882</a>    }
+<a href=#883 id=883 data-nosnippet>883</a>
+<a href=#884 id=884 data-nosnippet>884</a>    <span class="comment">// Issue #3350 shape (principal-carrying provenance, no tx-end /
+<a href=#885 id=885 data-nosnippet>885</a>    // chain-link fields), written at MANIFEST_VERSION == 3.
+<a href=#886 id=886 data-nosnippet>886</a>    </span><span class="kw">if let </span><span class="prelude-val">Ok</span>(v3) = bitcode::decode::&lt;TemporalIndexDataV3&gt;(<span class="kw-2">&amp;</span>bytes)
+<a href=#887 id=887 data-nosnippet>887</a>        &amp;&amp; v3.magic == TEMPORAL_MAGIC
+<a href=#888 id=888 data-nosnippet>888</a>        &amp;&amp; v3.version == <span class="number">3
+<a href=#889 id=889 data-nosnippet>889</a>    </span>{
+<a href=#890 id=890 data-nosnippet>890</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(v3.into());
+<a href=#891 id=891 data-nosnippet>891</a>    }
+<a href=#892 id=892 data-nosnippet>892</a>
+<a href=#893 id=893 data-nosnippet>893</a>    <span class="comment">// Issue #3224 shape (provenance without principal), written at
+<a href=#894 id=894 data-nosnippet>894</a>    // MANIFEST_VERSION == 2.
+<a href=#895 id=895 data-nosnippet>895</a>    </span><span class="kw">if let </span><span class="prelude-val">Ok</span>(v2) = bitcode::decode::&lt;TemporalIndexDataV2&gt;(<span class="kw-2">&amp;</span>bytes)
+<a href=#896 id=896 data-nosnippet>896</a>        &amp;&amp; v2.magic == TEMPORAL_MAGIC
+<a href=#897 id=897 data-nosnippet>897</a>        &amp;&amp; v2.version == <span class="number">2
+<a href=#898 id=898 data-nosnippet>898</a>    </span>{
+<a href=#899 id=899 data-nosnippet>899</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(v2.into());
+<a href=#900 id=900 data-nosnippet>900</a>    }
+<a href=#901 id=901 data-nosnippet>901</a>
+<a href=#902 id=902 data-nosnippet>902</a>    <span class="kw">let </span>legacy: TemporalIndexDataV1 =
+<a href=#903 id=903 data-nosnippet>903</a>        bitcode::decode(<span class="kw-2">&amp;</span>bytes).map_err(|e| IndexPersistenceError::Corrupted {
+<a href=#904 id=904 data-nosnippet>904</a>            path: path.to_path_buf(),
+<a href=#905 id=905 data-nosnippet>905</a>            source: <span class="macro">format!</span>(<span class="string">"Failed to decode temporal index: {e}"</span>).into(),
+<a href=#906 id=906 data-nosnippet>906</a>        })<span class="question-mark">?</span>;
 <a href=#907 id=907 data-nosnippet>907</a>
-<a href=#908 id=908 data-nosnippet>908</a>    <span class="kw">let </span>legacy: TemporalIndexDataV1 =
-<a href=#909 id=909 data-nosnippet>909</a>        bitcode::decode(<span class="kw-2">&amp;</span>bytes).map_err(|e| IndexPersistenceError::Corrupted {
+<a href=#908 id=908 data-nosnippet>908</a>    <span class="kw">if </span>legacy.magic != TEMPORAL_MAGIC {
+<a href=#909 id=909 data-nosnippet>909</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::InvalidMagic {
 <a href=#910 id=910 data-nosnippet>910</a>            path: path.to_path_buf(),
-<a href=#911 id=911 data-nosnippet>911</a>            source: <span class="macro">format!</span>(<span class="string">"Failed to decode temporal index: {e}"</span>).into(),
-<a href=#912 id=912 data-nosnippet>912</a>        })<span class="question-mark">?</span>;
-<a href=#913 id=913 data-nosnippet>913</a>
-<a href=#914 id=914 data-nosnippet>914</a>    <span class="kw">if </span>legacy.magic != TEMPORAL_MAGIC {
-<a href=#915 id=915 data-nosnippet>915</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::InvalidMagic {
-<a href=#916 id=916 data-nosnippet>916</a>            path: path.to_path_buf(),
-<a href=#917 id=917 data-nosnippet>917</a>            expected: TEMPORAL_MAGIC,
-<a href=#918 id=918 data-nosnippet>918</a>            got: legacy.magic,
-<a href=#919 id=919 data-nosnippet>919</a>        });
-<a href=#920 id=920 data-nosnippet>920</a>    }
-<a href=#921 id=921 data-nosnippet>921</a>    <span class="comment">// The V1 shape is the last candidate: only an exact version-1 stamp may
-<a href=#922 id=922 data-nosnippet>922</a>    // decode through it. Anything else (0, or a 2/3/4 whose proper-shape
-<a href=#923 id=923 data-nosnippet>923</a>    // decode failed above, or a future version) would be a misdecode, not a
-<a href=#924 id=924 data-nosnippet>924</a>    // legacy file.
-<a href=#925 id=925 data-nosnippet>925</a>    </span><span class="kw">if </span>legacy.version != <span class="number">1 </span>{
-<a href=#926 id=926 data-nosnippet>926</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::UnsupportedVersion {
-<a href=#927 id=927 data-nosnippet>927</a>            found: legacy.version,
-<a href=#928 id=928 data-nosnippet>928</a>            supported: MANIFEST_VERSION,
-<a href=#929 id=929 data-nosnippet>929</a>        });
-<a href=#930 id=930 data-nosnippet>930</a>    }
-<a href=#931 id=931 data-nosnippet>931</a>
-<a href=#932 id=932 data-nosnippet>932</a>    <span class="prelude-val">Ok</span>(legacy.into())
-<a href=#933 id=933 data-nosnippet>933</a>}
-<a href=#934 id=934 data-nosnippet>934</a>
-<a href=#935 id=935 data-nosnippet>935</a><span class="doccomment">/// Create a new empty TemporalIndexData.
-<a href=#936 id=936 data-nosnippet>936</a>///
-<a href=#937 id=937 data-nosnippet>937</a>/// Initializes a new temporal index container with the correct magic bytes
-<a href=#938 id=938 data-nosnippet>938</a>/// (`TEMPORAL_MAGIC`) and the current manifest version.
-<a href=#939 id=939 data-nosnippet>939</a></span><span class="kw">pub fn </span>new_temporal_index_data() -&gt; TemporalIndexData {
-<a href=#940 id=940 data-nosnippet>940</a>    TemporalIndexData {
-<a href=#941 id=941 data-nosnippet>941</a>        magic: TEMPORAL_MAGIC,
-<a href=#942 id=942 data-nosnippet>942</a>        version: MANIFEST_VERSION,
-<a href=#943 id=943 data-nosnippet>943</a>        node_versions: Vec::new(),
-<a href=#944 id=944 data-nosnippet>944</a>        node_anchors: Vec::new(),
-<a href=#945 id=945 data-nosnippet>945</a>        edge_versions: Vec::new(),
-<a href=#946 id=946 data-nosnippet>946</a>        edge_anchors: Vec::new(),
-<a href=#947 id=947 data-nosnippet>947</a>    }
-<a href=#948 id=948 data-nosnippet>948</a>}
-<a href=#949 id=949 data-nosnippet>949</a>
-<a href=#950 id=950 data-nosnippet>950</a><span class="attr">#[cfg(test)]
-<a href=#951 id=951 data-nosnippet>951</a></span><span class="kw">mod </span>tests;
+<a href=#911 id=911 data-nosnippet>911</a>            expected: TEMPORAL_MAGIC,
+<a href=#912 id=912 data-nosnippet>912</a>            got: legacy.magic,
+<a href=#913 id=913 data-nosnippet>913</a>        });
+<a href=#914 id=914 data-nosnippet>914</a>    }
+<a href=#915 id=915 data-nosnippet>915</a>    <span class="comment">// The V1 shape is the last candidate: only an exact version-1 stamp may
+<a href=#916 id=916 data-nosnippet>916</a>    // decode through it. Anything else (0, or a 2/3/4 whose proper-shape
+<a href=#917 id=917 data-nosnippet>917</a>    // decode failed above, or a future version) would be a misdecode, not a
+<a href=#918 id=918 data-nosnippet>918</a>    // legacy file.
+<a href=#919 id=919 data-nosnippet>919</a>    </span><span class="kw">if </span>legacy.version != <span class="number">1 </span>{
+<a href=#920 id=920 data-nosnippet>920</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(IndexPersistenceError::UnsupportedVersion {
+<a href=#921 id=921 data-nosnippet>921</a>            found: legacy.version,
+<a href=#922 id=922 data-nosnippet>922</a>            supported: MANIFEST_VERSION,
+<a href=#923 id=923 data-nosnippet>923</a>        });
+<a href=#924 id=924 data-nosnippet>924</a>    }
+<a href=#925 id=925 data-nosnippet>925</a>
+<a href=#926 id=926 data-nosnippet>926</a>    <span class="prelude-val">Ok</span>(legacy.into())
+<a href=#927 id=927 data-nosnippet>927</a>}
+<a href=#928 id=928 data-nosnippet>928</a>
+<a href=#929 id=929 data-nosnippet>929</a><span class="doccomment">/// Create a new empty TemporalIndexData.
+<a href=#930 id=930 data-nosnippet>930</a>///
+<a href=#931 id=931 data-nosnippet>931</a>/// Initializes a new temporal index container with the correct magic bytes
+<a href=#932 id=932 data-nosnippet>932</a>/// (`TEMPORAL_MAGIC`) and the current manifest version.
+<a href=#933 id=933 data-nosnippet>933</a></span><span class="kw">pub fn </span>new_temporal_index_data() -&gt; TemporalIndexData {
+<a href=#934 id=934 data-nosnippet>934</a>    TemporalIndexData {
+<a href=#935 id=935 data-nosnippet>935</a>        magic: TEMPORAL_MAGIC,
+<a href=#936 id=936 data-nosnippet>936</a>        version: MANIFEST_VERSION,
+<a href=#937 id=937 data-nosnippet>937</a>        node_versions: Vec::new(),
+<a href=#938 id=938 data-nosnippet>938</a>        node_anchors: Vec::new(),
+<a href=#939 id=939 data-nosnippet>939</a>        edge_versions: Vec::new(),
+<a href=#940 id=940 data-nosnippet>940</a>        edge_anchors: Vec::new(),
+<a href=#941 id=941 data-nosnippet>941</a>    }
+<a href=#942 id=942 data-nosnippet>942</a>}
+<a href=#943 id=943 data-nosnippet>943</a>
+<a href=#944 id=944 data-nosnippet>944</a><span class="attr">#[cfg(test)]
+<a href=#945 id=945 data-nosnippet>945</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
