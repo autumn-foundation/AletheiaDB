@@ -2734,9 +2734,17 @@ impl AletheiaMcpServer {
         self.positioned_page(obj, "nodes", &responses, &positions)
     }
 
-    /// The coordinate a cursor scan of the current state is pinned to.
-    fn cursor_snapshot(&self) -> ToolResult<(Timestamp, Timestamp)> {
-        self.db.stable_now().map_err(|e| self.db_error(e))
+    /// The coordinate a cursor scan is pinned to: the caller's `as_of` point,
+    /// or now without one. A transaction time ahead of now is lowered to it
+    /// (see [`TemporalContext::snapshot_point`]).
+    fn cursor_snapshot(
+        &self,
+        as_of: Option<(Timestamp, Timestamp)>,
+    ) -> ToolResult<(Timestamp, Timestamp)> {
+        let now = self.db.stable_now().map_err(|e| self.db_error(e))?;
+        Ok(as_of
+            .and_then(|(vt, tt)| TemporalContext::as_of(vt, tt).snapshot_point(now))
+            .unwrap_or(now))
     }
 
     /// Insert the `snapshot_valid_time` / `snapshot_transaction_time` pair a
@@ -3012,7 +3020,7 @@ impl AletheiaMcpServer {
         let node_id =
             self.node_id_arg(args.get("node_id").and_then(|v| v.as_u64()).unwrap_or(0))?;
         let label = Self::arg_str(args, "label");
-        let page = CursorPage::first(tool, args, self.cursor_snapshot()?);
+        let page = CursorPage::first(tool, args, self.cursor_snapshot(None)?);
         self.emit_adjacency_cursor_page(page, node_id, incoming, label.as_deref(), now)
     }
 
@@ -3596,7 +3604,7 @@ impl AletheiaMcpServer {
             ));
         };
         self.first_node_cursor_page(
-            CursorPage::first("list_nodes", args, self.cursor_snapshot()?),
+            CursorPage::first("list_nodes", args, self.cursor_snapshot(None)?),
             self.arg_parallel(args)?,
             &label,
             &property_key,
@@ -4870,8 +4878,8 @@ impl AletheiaMcpServer {
 
     /// Cursor-mode `traverse` (Issue #3360): snapshot-pinned offset
     /// continuation. On the first page the bi-temporal snapshot is pinned
-    /// (to the request's `as_of_*` coordinate, or to "now" if none was given,
-    /// so a current-state traversal still becomes a consistent point-in-time
+    /// (to the request's `as_of_*` coordinate, its transaction time no later
+    /// than now, or to "now" if none was given, so a current-state traversal still becomes a consistent point-in-time
     /// scan for the duration of the cursor). Every continuation re-walks the
     /// deterministic DFS as of that pinned snapshot and skips the already-seen
     /// prefix, so all pages reflect one consistent moment.
@@ -4964,10 +4972,7 @@ impl AletheiaMcpServer {
             &Self::arg_str(args, "as_of_valid_time"),
             &Self::arg_str(args, "as_of_transaction_time"),
         )?;
-        let snapshot = match as_of {
-            Some(point) => point,
-            None => self.cursor_snapshot()?,
-        };
+        let snapshot = self.cursor_snapshot(as_of)?;
         let cursor = CursorPage::first("traverse", args, snapshot);
         let walk = TraversalWalk {
             start_id,
@@ -6357,8 +6362,8 @@ impl AletheiaMcpServer {
 
     /// Cursor-mode `find_nodes_at_time` (Issue #3360): snapshot-anchored keyset
     /// paging. The snapshot is the caller's requested `(valid_time,
-    /// transaction_time)` -- already a point-in-time read, so consistency is
-    /// native; continuation just seeks by node id past the last returned.
+    /// transaction_time)`, with a transaction time ahead of now lowered to now
+    /// (Issue #4225); continuation just seeks by node id past the last returned.
     fn run_find_nodes_at_time_cursor(
         &self,
         args: &serde_json::Value,
@@ -6382,16 +6387,12 @@ impl AletheiaMcpServer {
         let valid_time = self
             .parse_timestamp(&valid_time_str)
             .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
-        let tx_time = match Self::arg_str(args, "transaction_time") {
-            Some(tx_time) => self
-                .parse_optional_tx_time(Some(&tx_time))
-                .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?,
-            // Not the wall clock: a commit in flight must be in every page or
-            // in none.
-            None => self.cursor_snapshot()?.1,
-        };
+        let tx_time = self
+            .parse_optional_tx_time(Self::arg_str(args, "transaction_time").as_deref())
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
+        let snapshot = self.cursor_snapshot(Some((valid_time, tx_time)))?;
         self.first_node_cursor_page(
-            CursorPage::first("find_nodes_at_time", args, (valid_time, tx_time)),
+            CursorPage::first("find_nodes_at_time", args, snapshot),
             self.arg_parallel(args)?,
             &label,
             &property_key,

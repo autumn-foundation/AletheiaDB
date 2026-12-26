@@ -33,6 +33,11 @@ mid-query limit) is refused with `unsupported_construct`.
 before the next commit. With the wall clock, a commit in flight could get a
 timestamp at or below the snapshot and appear only on a later page. The token
 carries the logical part of the timestamps, so a page reads the same point.
+A transaction time that the caller gives and that is later than `stable_now()`
+is lowered to it (Issue #4225). It is not a closed moment, so commits between
+two pages would fall inside it. Nothing is committed after `stable_now()` yet,
+so the first page has the same rows as at the time given. Refusing such a time
+was the alternative. It would fail a client whose clock runs a little fast.
 
 ## Alternatives rejected
 

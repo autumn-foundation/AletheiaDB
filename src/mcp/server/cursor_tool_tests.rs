@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::AletheiaMcpServer;
+use crate::api::transaction::WriteOps;
 use crate::config::{AletheiaDBConfig, HistoricalConfigBuilder};
 use crate::core::PropertyMapBuilder;
 use crate::core::id::NodeId;
@@ -588,5 +589,96 @@ fn a_full_last_page_has_no_cursor() {
         args["limit"] = json!(limit);
         let (_, drained) = drain(&server, tool, args, rows, node_id);
         assert_eq!(drained, pages, "{tool} by {limit}");
+    }
+}
+
+/// A write between two pages: it creates a row the scan would match, or
+/// deletes one that no page has returned yet.
+#[derive(Clone, Copy, Debug)]
+enum Write {
+    Create,
+    Delete,
+}
+
+/// A transaction time ahead of now is not a closed moment, so the scan pins
+/// the last closed one and later commits stay out of it (Issue #4225).
+#[test]
+fn a_transaction_time_ahead_of_now_does_not_let_later_writes_in() {
+    let find = |_| {
+        json!({"label": "Person", "valid_time": AT, "transaction_time": AT,
+               "use_cursor": true, "limit": 1})
+    };
+    let traverse = |hub: NodeId| {
+        json!({"start_node_id": hub.as_u64(), "edge_label": "LIKES",
+               "as_of_valid_time": AT, "as_of_transaction_time": AT,
+               "use_cursor": true, "limit": 1})
+    };
+    type Args = fn(NodeId) -> Value;
+    let tools: [(&str, &str, Args); 2] = [
+        ("find_nodes_at_time", "nodes", find),
+        ("traverse", "results", traverse),
+    ];
+    for (tool, rows, args) in tools {
+        for write in [Write::Create, Write::Delete] {
+            let (db, server) = setup();
+            let ids = seed(&db);
+            let hub = ids[0];
+            let like = |to| {
+                db.create_edge(hub, to, "LIKES", Default::default())
+                    .expect("edge")
+            };
+            for &id in &ids[1..] {
+                like(id);
+            }
+            let row_id = |row: &Value| {
+                let node = row.get("node").unwrap_or(row);
+                node["id"].as_u64().expect("node id")
+            };
+            let page_ids = |page: &Value| -> Vec<u64> {
+                page[rows].as_array().unwrap().iter().map(row_id).collect()
+            };
+
+            let mut unpaged = args(hub);
+            unpaged["use_cursor"] = json!(false);
+            unpaged["limit"] = json!(100);
+            let mut expected = page_ids(&ok(&server, tool, unpaged));
+            expected.sort_unstable();
+
+            let first = ok(&server, tool, args(hub));
+            let mut seen = page_ids(&first);
+            match write {
+                Write::Create => {
+                    let new = db.create_node("Person", Default::default()).expect("node");
+                    like(new);
+                }
+                Write::Delete => {
+                    let victim = *expected.iter().rfind(|id| !seen.contains(id)).unwrap();
+                    db.write(|tx| tx.delete_node_cascade(NodeId::new(victim).unwrap()))
+                        .expect("delete");
+                }
+            }
+
+            let pinned = &first["snapshot_transaction_time"];
+            assert!(pinned.as_str().unwrap() < AT, "{tool}: {pinned}");
+            assert!(
+                first["snapshot_valid_time"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("2100")
+            );
+            let token = first["cursor"].as_str().expect("cursor");
+            let mut page = ok(&server, tool, json!({"cursor": token}));
+            loop {
+                assert_eq!(&page["snapshot_transaction_time"], pinned, "{tool}");
+                seen.extend(page_ids(&page));
+                let Some(token) = page["cursor"].as_str() else {
+                    break;
+                };
+                page = ok(&server, tool, json!({"cursor": token}));
+                assert!(seen.len() < MAX_PAGES, "{tool}: the scan does not end");
+            }
+            seen.sort_unstable();
+            assert_eq!(seen, expected, "{tool}, {write:?}");
+        }
     }
 }

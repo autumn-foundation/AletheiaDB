@@ -2569,6 +2569,19 @@ impl CurrentStorage {
         Ok(())
     }
 
+    /// Make the vector snapshots that the anchors of the commit at
+    /// `commit_time` asked for (Issue #4227).
+    ///
+    /// Call it for every commit, also one with no vector, when all its writes
+    /// are applied. Hold the `historical` write guard, so that no vector of a
+    /// later commit gets into the snapshot.
+    pub(crate) fn create_requested_vector_snapshots(&self, commit_time: Timestamp) -> Result<()> {
+        for (_, index) in self.collect_temporal_vector_indexes() {
+            index.create_requested_snapshot(commit_time)?;
+        }
+        Ok(())
+    }
+
     /// Collect `(property_name, index)` pairs for all enabled temporal vector indexes.
     ///
     /// Snapshots the DashMap into a `Vec` so callers never invoke index operations

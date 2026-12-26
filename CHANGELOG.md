@@ -165,6 +165,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cohort, so facts that are checked often no longer look volatile.
   `fact_freshness` and `staleness_inventory` measure age from when the fact
   began, not from the last time it was written (Issue #4204).
+- A temporal vector snapshot shows whole commits. A commit that made a history
+  anchor (every create, and every few versions of a node) took its
+  snapshot before its own vectors were in the index. `find_similar_as_of_in`,
+  `track_drift_in`, `semantic_evolution_in` and `find_drift_in` then gave old
+  vectors for that time, or only a part of a transaction with several writes.
+  Replicas are fixed too (Issue #4227).
+- Counterfactual replay (experimental, `semantic-temporal`): a view that
+  excludes nothing now equals the real database. An entity with a backdated
+  update was missing from the view, and reads before a later update's valid time
+  found nothing. Without the excluded writes, a backdated update or a retraction
+  now covers the time it would have covered. A replay no longer fails when part
+  of an entity's history is in cold storage (Issue #4215).
 - Cypher `[:A|B]` follows edges of every listed type in single-variable
   queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
   variable-length). It followed only the first type, so rows were missing and
@@ -302,6 +314,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned rows again that the page had kept. On a cursor page, the resume call
   started the page over, and the page's `cursor` skipped the dropped rows. Both
   now carry on from the cut, and a cut last page gets a `cursor` too.
+- MCP cursors: a scan with a transaction time ahead of now no longer sees writes
+  made after its first page (Issue #4225). `find_nodes_at_time`, `traverse` and
+  `query` lower such a time to the moment of the first page and show it in
+  `snapshot_transaction_time`.
 - **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
   Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
   insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
@@ -424,6 +440,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value. `contradiction_genealogy` gives the same claim origin.
   `knowledge_half_life`, `fact_freshness` and `staleness_inventory` no longer
   end a lifespan at a backdated update, or date the current fact from it.
+
+### Fixed
+
+- A relationship pattern under `BETWEEN` now follows the edges that were valid
+  in the range, in Cypher, AQL and SQL (#4149). It followed the current edges,
+  so it missed edges that had ended and returned edges that began later. A
+  path matches if all its nodes and edges are valid together at one instant of
+  the range or more. The same holds for `OPTIONAL MATCH` hops and
+  variable-length patterns. A single hop gives one row for each state of each
+  edge and target node in the range.
+- A lookup by node id under `BETWEEN` now reads the range (#4149). It returned
+  the current node, whatever the range.
+- `BETWEEN` with an explicit transaction time (`QueryBuilder`) kept only the
+  transaction time and read the range as "now".
+
+### Changed
+
+- A transaction-time range (`FOR SYSTEM_TIME BETWEEN` in SQL,
+  `transaction_time_between` in `QueryBuilder`) on a lookup by id or a
+  traversal is now refused with `UnsupportedFeature`, as on a label scan. It
+  was answered from the current state.
+- `PhysicalOp::IndexedTraversal` and `OptionalPhysicalStep::Traverse` hold
+  their `temporal_context` as `Option<ReadTime>`, not a pair of timestamps, and
+  `PhysicalOp` has a new variant, `TemporalNodeRangeLookup`. This matters only
+  to code that builds or matches physical plans by hand.
 
 ## [0.5.0] - 2026-12-23
 
