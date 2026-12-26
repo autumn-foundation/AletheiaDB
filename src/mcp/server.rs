@@ -173,6 +173,7 @@ use super::limits::{
     EffectiveQueryLimits, LimitCounters, LimitCountsSnapshot, LimitDimension, QueryLimitsConfig,
 };
 use super::page::{ChangeRow, PageBody, ScopedTraversalResult, VersionRow};
+use super::read_point::{ReadPoint, ReadPoints};
 use super::resume::{CursorRows, PagePositions, PageRows, PageSource};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
@@ -4608,7 +4609,10 @@ impl AletheiaMcpServer {
         // `total_matching` is omitted; `has_more`/`next_offset` carry the
         // completeness signal.
         Self::attach_completeness(&mut response, page.offset, page_window, has_more, None);
-        self.success_offset_page(response, "results", &results, page.offset, offsets)
+        let mut result =
+            self.success_offset_page(response, "results", &results, page.offset, offsets)?;
+        ReadPoints::at(temporal).attach_to(&mut result);
+        Ok(result)
     }
 
     /// The `{count, as_of_*?}` fields shared by the scoped and unscoped
@@ -4721,7 +4725,10 @@ impl AletheiaMcpServer {
             has_more,
             Some(total),
         );
-        self.success_offset_page(response, "results", &results, page.offset, offsets)
+        let mut result =
+            self.success_offset_page(response, "results", &results, page.offset, offsets)?;
+        ReadPoints::at(page.temporal).attach_to(&mut result);
+        Ok(result)
     }
 
     /// The DFS core of `traverse`, shared by the offset path and the
@@ -6496,7 +6503,9 @@ impl AletheiaMcpServer {
             "transaction_time": Self::format_timestamp_rfc3339(tx_time),
         });
         Self::attach_completeness(&mut response, offset, limit, has_more, Some(total_matching));
-        self.success_page(response, "nodes", &nodes)
+        let mut result = self.success_page(response, "nodes", &nodes)?;
+        ReadPoints::at(Some((valid_time, tx_time))).attach_to(&mut result);
+        Ok(result)
     }
 
     fn handle_list_changes(&self, args: serde_json::Value) -> CallToolResult {
@@ -8981,7 +8990,9 @@ impl AletheiaMcpServer {
                 fields["sampled"] = json!(self.db.as_of_scan_is_capped());
             }
         }
-        self.success_page(fields, "results", &results)
+        let mut result = self.success_page(fields, "results", &results)?;
+        ReadPoints::at(as_of).attach_to(&mut result);
+        Ok(result)
     }
 
     /// The nodes whose current embedding is nearest to the query, best first.
@@ -10051,6 +10062,7 @@ impl AletheiaMcpServer {
             Err(e) => return self.map_query_error(e, language),
         };
 
+        let context = results.temporal_context().cloned();
         // Collect one extra row to detect (and report) truncation at the cap.
         let mut collected = match results.take_n(row_limit.saturating_add(1)) {
             Ok(rows) => rows,
@@ -10058,13 +10070,56 @@ impl AletheiaMcpServer {
         };
         let truncated = collected.len() > row_limit;
         collected.truncate(row_limit);
-        self.query_rows_response(
+        let read_points = self.query_read_points(context.as_ref(), &collected);
+        let mut result = self.query_rows_response(
             effective,
             language,
             collected,
             truncated,
             serde_json::Map::new(),
+        );
+        read_points.attach_to(&mut result);
+        result
+    }
+
+    /// When the rows of a query over `context` were read: the `AS OF` point, or
+    /// for a time range the version that each row shows.
+    fn query_read_points(
+        &self,
+        context: Option<&TemporalContext>,
+        rows: &[crate::query::executor::QueryRow],
+    ) -> ReadPoints {
+        let Some(context) = context else {
+            return ReadPoints::Current;
+        };
+        // The planner resolved both dimensions of an `AS OF`.
+        if let Some(point) = context.valid_time_as_of.zip(context.transaction_time_as_of) {
+            return ReadPoints::at(Some(point));
+        }
+        ReadPoints::Rows(
+            rows.iter()
+                .map(|row| self.version_point(&row.entity))
+                .collect(),
         )
+    }
+
+    /// The first point at which the version in `entity` is the answer: the
+    /// start of its valid time, when it was recorded.
+    fn version_point(&self, entity: &EntityResult) -> Option<ReadPoint> {
+        let metadata = match entity {
+            EntityResult::Node(node) => {
+                self.db.get_node_version_read_metadata(node.current_version)
+            }
+            EntityResult::Edge(edge) => {
+                self.db.get_edge_version_read_metadata(edge.current_version)
+            }
+            EntityResult::NodeId(_) | EntityResult::EdgeId(_) | EntityResult::Null => return None,
+        };
+        let (_provenance, interval) = metadata.ok().flatten()?;
+        Some(ReadPoint::new((
+            interval.valid_time().start(),
+            interval.transaction_time().start(),
+        )))
     }
 
     /// Refuse `$param` bindings on an AQL statement.
@@ -10339,8 +10394,9 @@ impl AletheiaMcpServer {
             }
         }
         let mut result = self.dispatch_read_tool_limited(name, args);
-        // Only the budget shaper reads the row positions.
+        // Only the budget shaper reads the row positions and the read time.
         PagePositions::strip(&mut result);
+        ReadPoints::strip(&mut result);
         result
     }
 
@@ -10359,6 +10415,10 @@ impl AletheiaMcpServer {
         args: &serde_json::Value,
     ) -> CallToolResult {
         let positions = PagePositions::take_from(&mut result);
+        let read = match positions.as_ref().and_then(PagePositions::snapshot) {
+            Some(snapshot) => ReadPoints::at(Some(snapshot)),
+            None => ReadPoints::take_from(&mut result),
+        };
         if result.is_error.unwrap_or(false) {
             return result;
         }
@@ -10392,6 +10452,7 @@ impl AletheiaMcpServer {
             tool: name,
             args,
             rows: PageRows::new(positions, &self.cursors),
+            read,
         };
         let shaped = budget::shape_response(value, budget_req, &source).and_then(|shaped| {
             // A cut gave a cursor to a page that had none, so its scan needs a
@@ -12112,6 +12173,9 @@ mod cursor_tool_tests;
 
 #[cfg(test)]
 mod namespace_tool_tests;
+
+#[cfg(test)]
+mod past_fetch_handle_tests;
 
 #[cfg(test)]
 mod embedding_tool_tests;

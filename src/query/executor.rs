@@ -283,16 +283,17 @@ impl QueryExecutor {
         // Per-query resource limits (Issue #3368 engine lane). The unlimited
         // case (the default, and the overwhelming common case) is a pure
         // pass-through: no guard is allocated and no per-row check is paid.
-        if self.config.limits.is_unlimited() {
-            Ok(QueryResults::new(filtered))
+        let results = if self.config.limits.is_unlimited() {
+            QueryResults::new(filtered)
         } else {
             let guarded = Box::new(iterators::ResourceGuardIterator::new(
                 filtered,
                 self.config.limits.clone(),
                 self.config.counters.clone(),
             ));
-            Ok(QueryResults::new(guarded))
-        }
+            QueryResults::new(guarded)
+        };
+        Ok(results.with_temporal_context(plan.temporal_context))
     }
 
     /// Execute a physical plan with per-operator profiling instrumentation

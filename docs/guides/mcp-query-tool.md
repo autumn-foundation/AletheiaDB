@@ -1631,8 +1631,15 @@ Every response carries a `budget` block naming the rung applied per section:
 Every elision/truncation site carries a **fetch handle**: a concrete follow-up
 call (`tool` + `arguments`) that retrieves exactly the omitted content.
 
-- A **per-entity elision** on a live node/edge points at `get_node`/`get_edge`
-  with `include_vectors: true`.
+- A **per-entity elision** in a read of the current state points at
+  `get_node`/`get_edge` with `include_vectors: true`.
+- A **per-entity elision** in a read of the past points at
+  `get_node_at_time`/`get_edge_at_time` with the time the row was read at, so a
+  later update or delete does not change what it returns (#4224). This covers
+  `find_nodes_at_time`, `traverse` with `as_of_*`, `hybrid_query` with
+  `valid_time` / `transaction_time`, `query` with `AS OF`, and every cursor page,
+  which reads the snapshot of its scan. A `query` with `BETWEEN` can show several
+  versions of one entity; the handle of each row returns the version in that row.
 - A **history version** elision (`get_node_history`/`get_edge_history`) points at
   `get_node_at_time`/`get_edge_at_time` addressing the *exact superseded
   version* — the parent entity id (taken from the history wrapper) plus that

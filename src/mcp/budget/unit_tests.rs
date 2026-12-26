@@ -6,6 +6,7 @@ fn source<'a>(tool: &'a str, args: &'a Value) -> PageSource<'a> {
         tool,
         args,
         rows: PageRows::Contiguous,
+        read: ReadPoints::Current,
     }
 }
 
@@ -349,7 +350,8 @@ fn build_candidate(
     args: &Value,
     cap: u64,
 ) -> Value {
-    let ctx = derive_ctx(&value, tool);
+    let page = source(tool, args);
+    let ctx = derive_ctx(&value, &page);
     // Build the protected-key lookup once per candidate (Issue #3583): the elide
     // and summarize rungs consult it per-property-per-entity, so an O(1)
     // `HashSet` lookup replaces the previous O(len(priority_properties)) linear
