@@ -150,6 +150,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it would round to. A property index answers these predicates, and now also
   holds floats, so `ValueKey` has a new `Float` variant.
   `find_nodes_by_property` and `list_nodes` keep their type-strict match.
+- A commit that returns an error after its writes are visible is now treated
+  as applied everywhere. This happens when a `GroupCommit` flush wait fails or
+  a temporal vector snapshot fails. Changefeed subscribers never got such a
+  commit, and their resume token moved past it. A unique constraint also
+  accepted a duplicate of its values, and a tenant's quota did not count its
+  nodes and edges (Issue #4183).
 - The changefeed works on a read replica (#4184). A read on the replica moved
   the resume token of the next subscription past commits that had not arrived
   yet, so the catch-up loop lost them, and nothing was delivered live. The

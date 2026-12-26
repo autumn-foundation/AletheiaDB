@@ -390,8 +390,8 @@ pub struct AletheiaDB {
     ///
     /// Fan-out hub for [`AletheiaDB::subscribe_changes`]. Each committed write transaction
     /// broadcasts its change set (byte-identical to what `list_changes` would return for
-    /// that window) to matching subscribers, after the write is durable + applied + visible
-    /// and outside every write-path lock. Best-effort at-least-once: the durable ground
+    /// that window) to matching subscribers, after the write is applied, visible and its
+    /// flush wait is over (Issue #4183), and outside every write-path lock. Best-effort at-least-once: the durable ground
     /// truth is `list_changes`, and a lagged/reconnecting/crash-surviving consumer resumes
     /// losslessly from its last cursor. Its internal locks are leaves (never held while
     /// acquiring a write-path primitive).
