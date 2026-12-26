@@ -268,384 +268,394 @@
 <a href=#268 id=268 data-nosnippet>268</a>        logged_ids,
 <a href=#269 id=269 data-nosnippet>269</a>        constraint_registry,
 <a href=#270 id=270 data-nosnippet>270</a>    );
-<a href=#271 id=271 data-nosnippet>271</a>    <span class="kw">for </span>(operation, commit_timestamp) <span class="kw">in </span>resolved {
-<a href=#272 id=272 data-nosnippet>272</a>        replayer.apply(operation, commit_timestamp)<span class="question-mark">?</span>;
-<a href=#273 id=273 data-nosnippet>273</a>    }
-<a href=#274 id=274 data-nosnippet>274</a>
-<a href=#275 id=275 data-nosnippet>275</a>    <span class="kw">let </span>(max_node_id, max_edge_id, next_version_id) = replayer.finish();
-<a href=#276 id=276 data-nosnippet>276</a>    <span class="prelude-val">Ok</span>((wal.current_lsn(), max_node_id, max_edge_id, next_version_id))
-<a href=#277 id=277 data-nosnippet>277</a>}
-<a href=#278 id=278 data-nosnippet>278</a>
-<a href=#279 id=279 data-nosnippet>279</a><span class="doccomment">/// The version id that `operation` logs, if any. The creates (Issue #4143) and
-<a href=#280 id=280 data-nosnippet>280</a>/// the closes (Issue #3406) of old segments log none.
-<a href=#281 id=281 data-nosnippet>281</a></span><span class="kw">const fn </span>logged_version_id(operation: <span class="kw-2">&amp;</span>WalOperation) -&gt; <span class="prelude-ty">Option</span>&lt;VersionId&gt; {
-<a href=#282 id=282 data-nosnippet>282</a>    <span class="kw">match </span>operation {
-<a href=#283 id=283 data-nosnippet>283</a>        WalOperation::UpdateNode { version_id, .. }
-<a href=#284 id=284 data-nosnippet>284</a>        | WalOperation::UpdateEdge { version_id, .. } =&gt; <span class="prelude-val">Some</span>(<span class="kw-2">*</span>version_id),
-<a href=#285 id=285 data-nosnippet>285</a>        WalOperation::CreateNode { version_id, .. }
-<a href=#286 id=286 data-nosnippet>286</a>        | WalOperation::CreateEdge { version_id, .. }
-<a href=#287 id=287 data-nosnippet>287</a>        | WalOperation::DeleteNode { version_id, .. }
-<a href=#288 id=288 data-nosnippet>288</a>        | WalOperation::DeleteEdge { version_id, .. }
-<a href=#289 id=289 data-nosnippet>289</a>        | WalOperation::RetractNode { version_id, .. }
-<a href=#290 id=290 data-nosnippet>290</a>        | WalOperation::RetractEdge { version_id, .. } =&gt; <span class="kw-2">*</span>version_id,
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#292 id=292 data-nosnippet>292</a>    }
-<a href=#293 id=293 data-nosnippet>293</a>}
-<a href=#294 id=294 data-nosnippet>294</a>
-<a href=#295 id=295 data-nosnippet>295</a><span class="doccomment">/// The `(begin_lsn, tx_id)` keys of every band that a framed
-<a href=#296 id=296 data-nosnippet>296</a>/// [`WalOperation::AbortTx`] record names (Issue #3799).
-<a href=#297 id=297 data-nosnippet>297</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>aborted_band_keys(entries: <span class="kw-2">&amp;</span>[WalEntry]) -&gt; HashSet&lt;(LSN, u64)&gt; {
-<a href=#298 id=298 data-nosnippet>298</a>    entries
-<a href=#299 id=299 data-nosnippet>299</a>        .iter()
-<a href=#300 id=300 data-nosnippet>300</a>        .filter(|e| e.framed)
-<a href=#301 id=301 data-nosnippet>301</a>        .filter_map(|e| <span class="kw">match </span>e.operation {
-<a href=#302 id=302 data-nosnippet>302</a>            WalOperation::AbortTx { tx_id, begin_lsn } =&gt; <span class="prelude-val">Some</span>((begin_lsn, tx_id)),
-<a href=#303 id=303 data-nosnippet>303</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#304 id=304 data-nosnippet>304</a>        })
-<a href=#305 id=305 data-nosnippet>305</a>        .collect()
-<a href=#306 id=306 data-nosnippet>306</a>}
-<a href=#307 id=307 data-nosnippet>307</a>
-<a href=#308 id=308 data-nosnippet>308</a><span class="doccomment">/// Remove every aborted band and every abort record (Issue #3799).
-<a href=#309 id=309 data-nosnippet>309</a>///
-<a href=#310 id=310 data-nosnippet>310</a>/// A band is aborted when a framed `AbortTx` names its `BeginTx` LSN and
-<a href=#311 id=311 data-nosnippet>311</a>/// `tx_id`. The record position does not matter. The band ends at its
-<a href=#312 id=312 data-nosnippet>312</a>/// `CommitTx`, or (if it is torn) at the next `BeginTx`, abort record, control
-<a href=#313 id=313 data-nosnippet>313</a>/// op, or unframed entry. That entry stays (an abort record never stays). All other entries stay, in order. With no
-<a href=#314 id=314 data-nosnippet>314</a>/// abort record, the input is returned as it is.
-<a href=#315 id=315 data-nosnippet>315</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>drop_aborted_frames(entries: Vec&lt;WalEntry&gt;) -&gt; Vec&lt;WalEntry&gt; {
-<a href=#316 id=316 data-nosnippet>316</a>    drop_aborted_frames_counted(entries).<span class="number">0
-<a href=#317 id=317 data-nosnippet>317</a></span>}
-<a href=#318 id=318 data-nosnippet>318</a>
-<a href=#319 id=319 data-nosnippet>319</a><span class="doccomment">/// [`drop_aborted_frames`], plus the number of dropped data ops (the markers
-<a href=#320 id=320 data-nosnippet>320</a>/// and abort records are not counted).
-<a href=#321 id=321 data-nosnippet>321</a></span><span class="kw">fn </span>drop_aborted_frames_counted(entries: Vec&lt;WalEntry&gt;) -&gt; (Vec&lt;WalEntry&gt;, usize) {
-<a href=#322 id=322 data-nosnippet>322</a>    <span class="kw">if </span>!entries
-<a href=#323 id=323 data-nosnippet>323</a>        .iter()
-<a href=#324 id=324 data-nosnippet>324</a>        .any(|e| <span class="macro">matches!</span>(e.operation, WalOperation::AbortTx { .. }))
-<a href=#325 id=325 data-nosnippet>325</a>    {
-<a href=#326 id=326 data-nosnippet>326</a>        <span class="kw">return </span>(entries, <span class="number">0</span>);
-<a href=#327 id=327 data-nosnippet>327</a>    }
-<a href=#328 id=328 data-nosnippet>328</a>    <span class="kw">let </span>aborted = aborted_band_keys(<span class="kw-2">&amp;</span>entries);
-<a href=#329 id=329 data-nosnippet>329</a>    <span class="kw">let </span><span class="kw-2">mut </span>kept = Vec::with_capacity(entries.len());
-<a href=#330 id=330 data-nosnippet>330</a>    <span class="comment">// Ops dropped from the band that is open now, if any.
-<a href=#331 id=331 data-nosnippet>331</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>dropping: <span class="prelude-ty">Option</span>&lt;usize&gt; = <span class="prelude-val">None</span>;
-<a href=#332 id=332 data-nosnippet>332</a>    <span class="kw">let </span><span class="kw-2">mut </span>total_dropped = <span class="number">0</span>;
-<a href=#333 id=333 data-nosnippet>333</a>
-<a href=#334 id=334 data-nosnippet>334</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
-<a href=#335 id=335 data-nosnippet>335</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(dropped) = dropping.as_mut() {
-<a href=#336 id=336 data-nosnippet>336</a>            <span class="comment">// Like the resolver, a band ends at any record that cannot be
-<a href=#337 id=337 data-nosnippet>337</a>            // inside a band, including an abort record.
-<a href=#338 id=338 data-nosnippet>338</a>            </span><span class="kw">let </span>in_band = entry.framed
-<a href=#339 id=339 data-nosnippet>339</a>                &amp;&amp; !<span class="macro">matches!</span>(
-<a href=#340 id=340 data-nosnippet>340</a>                    entry.operation,
-<a href=#341 id=341 data-nosnippet>341</a>                    WalOperation::BeginTx { .. }
-<a href=#342 id=342 data-nosnippet>342</a>                        | WalOperation::AbortTx { .. }
-<a href=#343 id=343 data-nosnippet>343</a>                        | WalOperation::Checkpoint { .. }
-<a href=#344 id=344 data-nosnippet>344</a>                        | WalOperation::DeclareUniqueConstraint { .. }
-<a href=#345 id=345 data-nosnippet>345</a>                        | WalOperation::DropUniqueConstraint { .. }
-<a href=#346 id=346 data-nosnippet>346</a>                );
-<a href=#347 id=347 data-nosnippet>347</a>            <span class="kw">if </span>in_band {
-<a href=#348 id=348 data-nosnippet>348</a>                <span class="kw">if </span><span class="macro">matches!</span>(entry.operation, WalOperation::CommitTx { .. }) {
-<a href=#349 id=349 data-nosnippet>349</a>                    warn_discarded_frame(<span class="string">"the frame has an AbortTx record"</span>, <span class="kw-2">*</span>dropped);
-<a href=#350 id=350 data-nosnippet>350</a>                    total_dropped += <span class="kw-2">*</span>dropped;
-<a href=#351 id=351 data-nosnippet>351</a>                    dropping = <span class="prelude-val">None</span>;
-<a href=#352 id=352 data-nosnippet>352</a>                } <span class="kw">else </span>{
-<a href=#353 id=353 data-nosnippet>353</a>                    <span class="kw-2">*</span>dropped += <span class="number">1</span>;
-<a href=#354 id=354 data-nosnippet>354</a>                }
-<a href=#355 id=355 data-nosnippet>355</a>                <span class="kw">continue</span>;
-<a href=#356 id=356 data-nosnippet>356</a>            }
-<a href=#357 id=357 data-nosnippet>357</a>            warn_discarded_frame(<span class="string">"the frame has an AbortTx record (torn frame)"</span>, <span class="kw-2">*</span>dropped);
-<a href=#358 id=358 data-nosnippet>358</a>            total_dropped += <span class="kw-2">*</span>dropped;
-<a href=#359 id=359 data-nosnippet>359</a>            dropping = <span class="prelude-val">None</span>;
-<a href=#360 id=360 data-nosnippet>360</a>        }
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">if </span><span class="macro">matches!</span>(entry.operation, WalOperation::AbortTx { .. }) {
-<a href=#362 id=362 data-nosnippet>362</a>            <span class="kw">continue</span>;
-<a href=#363 id=363 data-nosnippet>363</a>        }
-<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">if </span>entry.framed
-<a href=#365 id=365 data-nosnippet>365</a>            &amp;&amp; <span class="kw">let </span>WalOperation::BeginTx { tx_id } = entry.operation
-<a href=#366 id=366 data-nosnippet>366</a>            &amp;&amp; aborted.contains(<span class="kw-2">&amp;</span>(entry.lsn, tx_id))
-<a href=#367 id=367 data-nosnippet>367</a>        {
-<a href=#368 id=368 data-nosnippet>368</a>            dropping = <span class="prelude-val">Some</span>(<span class="number">0</span>);
-<a href=#369 id=369 data-nosnippet>369</a>            <span class="kw">continue</span>;
+<a href=#271 id=271 data-nosnippet>271</a>    <span class="comment">// On a replica the temporal vector indexes are live. The snapshot that an
+<a href=#272 id=272 data-nosnippet>272</a>    // anchor asked for must hold the whole commit, so make it after the last
+<a href=#273 id=273 data-nosnippet>273</a>    // operation with that commit time (Issue #4227).
+<a href=#274 id=274 data-nosnippet>274</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>operations = resolved.into_iter().peekable();
+<a href=#275 id=275 data-nosnippet>275</a>    <span class="kw">while let </span><span class="prelude-val">Some</span>((operation, commit_timestamp)) = operations.next() {
+<a href=#276 id=276 data-nosnippet>276</a>        replayer.apply(operation, commit_timestamp)<span class="question-mark">?</span>;
+<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw">if </span>operations
+<a href=#278 id=278 data-nosnippet>278</a>            .peek()
+<a href=#279 id=279 data-nosnippet>279</a>            .is_none_or(|(<span class="kw">_</span>, next)| <span class="kw-2">*</span>next != commit_timestamp)
+<a href=#280 id=280 data-nosnippet>280</a>        {
+<a href=#281 id=281 data-nosnippet>281</a>            current.create_requested_vector_snapshots(commit_timestamp)<span class="question-mark">?</span>;
+<a href=#282 id=282 data-nosnippet>282</a>        }
+<a href=#283 id=283 data-nosnippet>283</a>    }
+<a href=#284 id=284 data-nosnippet>284</a>
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">let </span>(max_node_id, max_edge_id, next_version_id) = replayer.finish();
+<a href=#286 id=286 data-nosnippet>286</a>    <span class="prelude-val">Ok</span>((wal.current_lsn(), max_node_id, max_edge_id, next_version_id))
+<a href=#287 id=287 data-nosnippet>287</a>}
+<a href=#288 id=288 data-nosnippet>288</a>
+<a href=#289 id=289 data-nosnippet>289</a><span class="doccomment">/// The version id that `operation` logs, if any. The creates (Issue #4143) and
+<a href=#290 id=290 data-nosnippet>290</a>/// the closes (Issue #3406) of old segments log none.
+<a href=#291 id=291 data-nosnippet>291</a></span><span class="kw">const fn </span>logged_version_id(operation: <span class="kw-2">&amp;</span>WalOperation) -&gt; <span class="prelude-ty">Option</span>&lt;VersionId&gt; {
+<a href=#292 id=292 data-nosnippet>292</a>    <span class="kw">match </span>operation {
+<a href=#293 id=293 data-nosnippet>293</a>        WalOperation::UpdateNode { version_id, .. }
+<a href=#294 id=294 data-nosnippet>294</a>        | WalOperation::UpdateEdge { version_id, .. } =&gt; <span class="prelude-val">Some</span>(<span class="kw-2">*</span>version_id),
+<a href=#295 id=295 data-nosnippet>295</a>        WalOperation::CreateNode { version_id, .. }
+<a href=#296 id=296 data-nosnippet>296</a>        | WalOperation::CreateEdge { version_id, .. }
+<a href=#297 id=297 data-nosnippet>297</a>        | WalOperation::DeleteNode { version_id, .. }
+<a href=#298 id=298 data-nosnippet>298</a>        | WalOperation::DeleteEdge { version_id, .. }
+<a href=#299 id=299 data-nosnippet>299</a>        | WalOperation::RetractNode { version_id, .. }
+<a href=#300 id=300 data-nosnippet>300</a>        | WalOperation::RetractEdge { version_id, .. } =&gt; <span class="kw-2">*</span>version_id,
+<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#302 id=302 data-nosnippet>302</a>    }
+<a href=#303 id=303 data-nosnippet>303</a>}
+<a href=#304 id=304 data-nosnippet>304</a>
+<a href=#305 id=305 data-nosnippet>305</a><span class="doccomment">/// The `(begin_lsn, tx_id)` keys of every band that a framed
+<a href=#306 id=306 data-nosnippet>306</a>/// [`WalOperation::AbortTx`] record names (Issue #3799).
+<a href=#307 id=307 data-nosnippet>307</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>aborted_band_keys(entries: <span class="kw-2">&amp;</span>[WalEntry]) -&gt; HashSet&lt;(LSN, u64)&gt; {
+<a href=#308 id=308 data-nosnippet>308</a>    entries
+<a href=#309 id=309 data-nosnippet>309</a>        .iter()
+<a href=#310 id=310 data-nosnippet>310</a>        .filter(|e| e.framed)
+<a href=#311 id=311 data-nosnippet>311</a>        .filter_map(|e| <span class="kw">match </span>e.operation {
+<a href=#312 id=312 data-nosnippet>312</a>            WalOperation::AbortTx { tx_id, begin_lsn } =&gt; <span class="prelude-val">Some</span>((begin_lsn, tx_id)),
+<a href=#313 id=313 data-nosnippet>313</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#314 id=314 data-nosnippet>314</a>        })
+<a href=#315 id=315 data-nosnippet>315</a>        .collect()
+<a href=#316 id=316 data-nosnippet>316</a>}
+<a href=#317 id=317 data-nosnippet>317</a>
+<a href=#318 id=318 data-nosnippet>318</a><span class="doccomment">/// Remove every aborted band and every abort record (Issue #3799).
+<a href=#319 id=319 data-nosnippet>319</a>///
+<a href=#320 id=320 data-nosnippet>320</a>/// A band is aborted when a framed `AbortTx` names its `BeginTx` LSN and
+<a href=#321 id=321 data-nosnippet>321</a>/// `tx_id`. The record position does not matter. The band ends at its
+<a href=#322 id=322 data-nosnippet>322</a>/// `CommitTx`, or (if it is torn) at the next `BeginTx`, abort record, control
+<a href=#323 id=323 data-nosnippet>323</a>/// op, or unframed entry. That entry stays (an abort record never stays). All other entries stay, in order. With no
+<a href=#324 id=324 data-nosnippet>324</a>/// abort record, the input is returned as it is.
+<a href=#325 id=325 data-nosnippet>325</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>drop_aborted_frames(entries: Vec&lt;WalEntry&gt;) -&gt; Vec&lt;WalEntry&gt; {
+<a href=#326 id=326 data-nosnippet>326</a>    drop_aborted_frames_counted(entries).<span class="number">0
+<a href=#327 id=327 data-nosnippet>327</a></span>}
+<a href=#328 id=328 data-nosnippet>328</a>
+<a href=#329 id=329 data-nosnippet>329</a><span class="doccomment">/// [`drop_aborted_frames`], plus the number of dropped data ops (the markers
+<a href=#330 id=330 data-nosnippet>330</a>/// and abort records are not counted).
+<a href=#331 id=331 data-nosnippet>331</a></span><span class="kw">fn </span>drop_aborted_frames_counted(entries: Vec&lt;WalEntry&gt;) -&gt; (Vec&lt;WalEntry&gt;, usize) {
+<a href=#332 id=332 data-nosnippet>332</a>    <span class="kw">if </span>!entries
+<a href=#333 id=333 data-nosnippet>333</a>        .iter()
+<a href=#334 id=334 data-nosnippet>334</a>        .any(|e| <span class="macro">matches!</span>(e.operation, WalOperation::AbortTx { .. }))
+<a href=#335 id=335 data-nosnippet>335</a>    {
+<a href=#336 id=336 data-nosnippet>336</a>        <span class="kw">return </span>(entries, <span class="number">0</span>);
+<a href=#337 id=337 data-nosnippet>337</a>    }
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">let </span>aborted = aborted_band_keys(<span class="kw-2">&amp;</span>entries);
+<a href=#339 id=339 data-nosnippet>339</a>    <span class="kw">let </span><span class="kw-2">mut </span>kept = Vec::with_capacity(entries.len());
+<a href=#340 id=340 data-nosnippet>340</a>    <span class="comment">// Ops dropped from the band that is open now, if any.
+<a href=#341 id=341 data-nosnippet>341</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>dropping: <span class="prelude-ty">Option</span>&lt;usize&gt; = <span class="prelude-val">None</span>;
+<a href=#342 id=342 data-nosnippet>342</a>    <span class="kw">let </span><span class="kw-2">mut </span>total_dropped = <span class="number">0</span>;
+<a href=#343 id=343 data-nosnippet>343</a>
+<a href=#344 id=344 data-nosnippet>344</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(dropped) = dropping.as_mut() {
+<a href=#346 id=346 data-nosnippet>346</a>            <span class="comment">// Like the resolver, a band ends at any record that cannot be
+<a href=#347 id=347 data-nosnippet>347</a>            // inside a band, including an abort record.
+<a href=#348 id=348 data-nosnippet>348</a>            </span><span class="kw">let </span>in_band = entry.framed
+<a href=#349 id=349 data-nosnippet>349</a>                &amp;&amp; !<span class="macro">matches!</span>(
+<a href=#350 id=350 data-nosnippet>350</a>                    entry.operation,
+<a href=#351 id=351 data-nosnippet>351</a>                    WalOperation::BeginTx { .. }
+<a href=#352 id=352 data-nosnippet>352</a>                        | WalOperation::AbortTx { .. }
+<a href=#353 id=353 data-nosnippet>353</a>                        | WalOperation::Checkpoint { .. }
+<a href=#354 id=354 data-nosnippet>354</a>                        | WalOperation::DeclareUniqueConstraint { .. }
+<a href=#355 id=355 data-nosnippet>355</a>                        | WalOperation::DropUniqueConstraint { .. }
+<a href=#356 id=356 data-nosnippet>356</a>                );
+<a href=#357 id=357 data-nosnippet>357</a>            <span class="kw">if </span>in_band {
+<a href=#358 id=358 data-nosnippet>358</a>                <span class="kw">if </span><span class="macro">matches!</span>(entry.operation, WalOperation::CommitTx { .. }) {
+<a href=#359 id=359 data-nosnippet>359</a>                    warn_discarded_frame(<span class="string">"the frame has an AbortTx record"</span>, <span class="kw-2">*</span>dropped);
+<a href=#360 id=360 data-nosnippet>360</a>                    total_dropped += <span class="kw-2">*</span>dropped;
+<a href=#361 id=361 data-nosnippet>361</a>                    dropping = <span class="prelude-val">None</span>;
+<a href=#362 id=362 data-nosnippet>362</a>                } <span class="kw">else </span>{
+<a href=#363 id=363 data-nosnippet>363</a>                    <span class="kw-2">*</span>dropped += <span class="number">1</span>;
+<a href=#364 id=364 data-nosnippet>364</a>                }
+<a href=#365 id=365 data-nosnippet>365</a>                <span class="kw">continue</span>;
+<a href=#366 id=366 data-nosnippet>366</a>            }
+<a href=#367 id=367 data-nosnippet>367</a>            warn_discarded_frame(<span class="string">"the frame has an AbortTx record (torn frame)"</span>, <span class="kw-2">*</span>dropped);
+<a href=#368 id=368 data-nosnippet>368</a>            total_dropped += <span class="kw-2">*</span>dropped;
+<a href=#369 id=369 data-nosnippet>369</a>            dropping = <span class="prelude-val">None</span>;
 <a href=#370 id=370 data-nosnippet>370</a>        }
-<a href=#371 id=371 data-nosnippet>371</a>        kept.push(entry);
-<a href=#372 id=372 data-nosnippet>372</a>    }
-<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(dropped) = dropping {
-<a href=#374 id=374 data-nosnippet>374</a>        warn_discarded_frame(<span class="string">"the frame has an AbortTx record (torn frame)"</span>, dropped);
-<a href=#375 id=375 data-nosnippet>375</a>        total_dropped += dropped;
-<a href=#376 id=376 data-nosnippet>376</a>    }
-<a href=#377 id=377 data-nosnippet>377</a>    (kept, total_dropped)
-<a href=#378 id=378 data-nosnippet>378</a>}
-<a href=#379 id=379 data-nosnippet>379</a>
-<a href=#380 id=380 data-nosnippet>380</a><span class="doccomment">/// Warn about a discarded (torn / uncommitted) transaction frame during replay.
-<a href=#381 id=381 data-nosnippet>381</a></span><span class="kw">fn </span>warn_discarded_frame(reason: <span class="kw-2">&amp;</span>str, dropped: usize) {
-<a href=#382 id=382 data-nosnippet>382</a>    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
-<a href=#383 id=383 data-nosnippet>383</a>    </span><span class="macro">tracing::warn!</span>(
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="string">"Discarding {} buffered WAL op(s) during recovery: {}"</span>,
-<a href=#385 id=385 data-nosnippet>385</a>        dropped,
-<a href=#386 id=386 data-nosnippet>386</a>        reason
-<a href=#387 id=387 data-nosnippet>387</a>    );
-<a href=#388 id=388 data-nosnippet>388</a>    <span class="attr">#[cfg(not(feature = <span class="string">"observability"</span>))]
-<a href=#389 id=389 data-nosnippet>389</a>    </span><span class="macro">eprintln!</span>(
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="string">"WARNING: discarding {} buffered WAL op(s) during recovery: {}"</span>,
-<a href=#391 id=391 data-nosnippet>391</a>        dropped, reason
-<a href=#392 id=392 data-nosnippet>392</a>    );
-<a href=#393 id=393 data-nosnippet>393</a>}
-<a href=#394 id=394 data-nosnippet>394</a>
-<a href=#395 id=395 data-nosnippet>395</a><span class="doccomment">/// Are the buffered ops' LSNs strictly consecutive (`l, l+1, l+2, …`)?
-<a href=#396 id=396 data-nosnippet>396</a>///
-<a href=#397 id=397 data-nosnippet>397</a>/// A committing transaction owns one contiguous LSN band (single atomic
-<a href=#398 id=398 data-nosnippet>398</a>/// `allocate_batch`), so a gap means the buffer does not correspond to an
-<a href=#399 id=399 data-nosnippet>399</a>/// intact batch and the frame must be rejected (Issue #3413, integrity check
-<a href=#400 id=400 data-nosnippet>400</a>/// R4).
-<a href=#401 id=401 data-nosnippet>401</a></span><span class="kw">fn </span>lsns_contiguous(pending: <span class="kw-2">&amp;</span>[(LSN, WalOperation)]) -&gt; bool {
-<a href=#402 id=402 data-nosnippet>402</a>    pending
-<a href=#403 id=403 data-nosnippet>403</a>        .windows(<span class="number">2</span>)
-<a href=#404 id=404 data-nosnippet>404</a>        .all(|w| w[<span class="number">1</span>].<span class="number">0.0 </span>== w[<span class="number">0</span>].<span class="number">0.0</span>.wrapping_add(<span class="number">1</span>))
-<a href=#405 id=405 data-nosnippet>405</a>}
-<a href=#406 id=406 data-nosnippet>406</a>
-<a href=#407 id=407 data-nosnippet>407</a><span class="doccomment">/// Resolve transaction framing (Issue #3413), turning the raw, LSN-ordered WAL
-<a href=#408 id=408 data-nosnippet>408</a>/// entry stream into the ordered list of `(operation, transaction_timestamp)`
-<a href=#409 id=409 data-nosnippet>409</a>/// pairs that replay must apply — with uncommitted transaction tails removed.
-<a href=#410 id=410 data-nosnippet>410</a>///
-<a href=#411 id=411 data-nosnippet>411</a>/// # Load-bearing invariant: replay begins at a transaction-frame boundary
-<a href=#412 id=412 data-nosnippet>412</a>///
-<a href=#413 id=413 data-nosnippet>413</a>/// This resolver assumes the entry stream it is handed **never begins in the
-<a href=#414 id=414 data-nosnippet>414</a>/// middle of a `[BeginTx .. CommitTx]` band** — i.e. `start_lsn` is always a
-<a href=#415 id=415 data-nosnippet>415</a>/// band start (or a legacy/unframed boundary), never a data op or `CommitTx`
-<a href=#416 id=416 data-nosnippet>416</a>/// whose `BeginTx` was already skipped. Production guarantees this: startup
-<a href=#417 id=417 data-nosnippet>417</a>/// replays from an inclusive `start_lsn = manifest.lsn` (see `db::config`), and
-<a href=#418 id=418 data-nosnippet>418</a>/// the manifest LSN is the observable next-to-allocate LSN, which
-<a href=#419 id=419 data-nosnippet>419</a>/// `allocate_batch` only ever advances by a WHOLE `[BeginTx .. CommitTx]` band
-<a href=#420 id=420 data-nosnippet>420</a>/// in one atomic step — so it can never fall mid-band. If that invariant were
-<a href=#421 id=421 data-nosnippet>421</a>/// ever violated (see the note on `checkpoint.rs`'s exclusive `.next()`
-<a href=#422 id=422 data-nosnippet>422</a>/// convention, currently test-only and unwired), a `CommitTx` could arrive with
-<a href=#423 id=423 data-nosnippet>423</a>/// no open frame; this resolver treats that as a **benign skip** (its `BeginTx`
-<a href=#424 id=424 data-nosnippet>424</a>/// lies below `start_lsn`, so there are no buffered ops to apply) rather than a
-<a href=#425 id=425 data-nosnippet>425</a>/// "failed validation" corruption warning.
-<a href=#426 id=426 data-nosnippet>426</a>///
-<a href=#427 id=427 data-nosnippet>427</a>/// # Framed-replay invariant
-<a href=#428 id=428 data-nosnippet>428</a>///
-<a href=#429 id=429 data-nosnippet>429</a>/// A committing `WriteTransaction` writes `[BeginTx, ..data ops.., CommitTx]`
-<a href=#430 id=430 data-nosnippet>430</a>/// as one atomic, contiguous LSN band inside a single flush epoch (see
-<a href=#431 id=431 data-nosnippet>431</a>/// `api::transaction::write::wal::log_operations_to_wal`). Because the durable
-<a href=#432 id=432 data-nosnippet>432</a>/// suffix of the WAL is always an LSN-ordered *prefix* of what was appended,
-<a href=#433 id=433 data-nosnippet>433</a>/// the terminal `CommitTx` marker is present on disk **iff** every op of its
-<a href=#434 id=434 data-nosnippet>434</a>/// batch is — so:
-<a href=#435 id=435 data-nosnippet>435</a>///
-<a href=#436 id=436 data-nosnippet>436</a>/// * A `BeginTx … data … CommitTx` frame whose marker validated (matching
-<a href=#437 id=437 data-nosnippet>437</a>///   `tx_id`, `entry_count` equal to the buffered op count, contiguous LSNs)
-<a href=#438 id=438 data-nosnippet>438</a>///   is applied **atomically**, and every one of its ops is stamped with the
-<a href=#439 id=439 data-nosnippet>439</a>///   marker's single `commit_timestamp`. This is what makes an atomic batch's
-<a href=#440 id=440 data-nosnippet>440</a>///   versions share one transaction time so `AS OF SYSTEM_TIME` can never
-<a href=#441 id=441 data-nosnippet>441</a>///   observe a half-batch.
-<a href=#442 id=442 data-nosnippet>442</a>/// * A frame whose marker never reached disk (a crash tail), or that fails the
-<a href=#443 id=443 data-nosnippet>443</a>///   integrity checks, is **discarded whole** — never applied as a torn prefix.
-<a href=#444 id=444 data-nosnippet>444</a>/// * A frame named by an `AbortTx` record (a commit that failed after its
-<a href=#445 id=445 data-nosnippet>445</a>///   append, Issue #3799) is removed first by [`drop_aborted_frames`], even
-<a href=#446 id=446 data-nosnippet>446</a>///   if its marker validated.
-<a href=#447 id=447 data-nosnippet>447</a>/// * Entries from pre-v7 segments (`!framed`), and any op appended outside a
-<a href=#448 id=448 data-nosnippet>448</a>///   frame (raw `append`/`append_async`, control ops such as checkpoints and
-<a href=#449 id=449 data-nosnippet>449</a>///   constraint declarations), keep the legacy **immediate-apply** path using
-<a href=#450 id=450 data-nosnippet>450</a>///   their own logged timestamp. This preserves the behavior of every existing
-<a href=#451 id=451 data-nosnippet>451</a>///   non-transactional WAL producer unchanged.
-<a href=#452 id=452 data-nosnippet>452</a></span><span class="kw">fn </span>resolve_transaction_frames(entries: Vec&lt;WalEntry&gt;) -&gt; Vec&lt;(WalOperation, Timestamp)&gt; {
-<a href=#453 id=453 data-nosnippet>453</a>    <span class="comment">// Issue #3799: a failed commit's band never replays.
-<a href=#454 id=454 data-nosnippet>454</a>    </span><span class="kw">let </span>entries = drop_aborted_frames(entries);
-<a href=#455 id=455 data-nosnippet>455</a>    <span class="kw">let </span><span class="kw-2">mut </span>resolved: Vec&lt;(WalOperation, Timestamp)&gt; = Vec::with_capacity(entries.len());
-<a href=#456 id=456 data-nosnippet>456</a>    <span class="comment">// Buffered data ops of the currently-open frame, with their LSNs.
-<a href=#457 id=457 data-nosnippet>457</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>pending: Vec&lt;(LSN, WalOperation)&gt; = Vec::new();
-<a href=#458 id=458 data-nosnippet>458</a>    <span class="comment">// `(tx_id, begin_lsn)` of the currently-open frame, if any. The `BeginTx`
-<a href=#459 id=459 data-nosnippet>459</a>    // LSN is retained so the terminal `CommitTx` can bracket-check the band
-<a href=#460 id=460 data-nosnippet>460</a>    // (Issue #3413 integrity check R5): the whole `[BeginTx .. CommitTx]` band
-<a href=#461 id=461 data-nosnippet>461</a>    // must be gap-free at BOTH ends, not just internally contiguous.
-<a href=#462 id=462 data-nosnippet>462</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>open_tx: <span class="prelude-ty">Option</span>&lt;(u64, LSN)&gt; = <span class="prelude-val">None</span>;
-<a href=#463 id=463 data-nosnippet>463</a>
-<a href=#464 id=464 data-nosnippet>464</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
-<a href=#465 id=465 data-nosnippet>465</a>        <span class="comment">// Legacy / non-transactional entries apply immediately with their own
-<a href=#466 id=466 data-nosnippet>466</a>        // logged timestamp (pre-v7 segments never carry framing markers).
-<a href=#467 id=467 data-nosnippet>467</a>        </span><span class="kw">if </span>!entry.framed {
-<a href=#468 id=468 data-nosnippet>468</a>            resolved.push((entry.operation, entry.timestamp));
-<a href=#469 id=469 data-nosnippet>469</a>            <span class="kw">continue</span>;
-<a href=#470 id=470 data-nosnippet>470</a>        }
-<a href=#471 id=471 data-nosnippet>471</a>
-<a href=#472 id=472 data-nosnippet>472</a>        <span class="comment">// Copy the header fields we need before moving `operation` out.
-<a href=#473 id=473 data-nosnippet>473</a>        </span><span class="kw">let </span>entry_lsn = entry.lsn;
-<a href=#474 id=474 data-nosnippet>474</a>        <span class="kw">let </span>entry_ts = entry.timestamp;
-<a href=#475 id=475 data-nosnippet>475</a>
-<a href=#476 id=476 data-nosnippet>476</a>        <span class="kw">match </span>entry.operation {
-<a href=#477 id=477 data-nosnippet>477</a>            WalOperation::BeginTx { tx_id } =&gt; {
-<a href=#478 id=478 data-nosnippet>478</a>                <span class="kw">if </span>!pending.is_empty() {
-<a href=#479 id=479 data-nosnippet>479</a>                    warn_discarded_frame(
-<a href=#480 id=480 data-nosnippet>480</a>                        <span class="string">"new BeginTx encountered before the previous frame committed"</span>,
-<a href=#481 id=481 data-nosnippet>481</a>                        pending.len(),
-<a href=#482 id=482 data-nosnippet>482</a>                    );
-<a href=#483 id=483 data-nosnippet>483</a>                    pending.clear();
-<a href=#484 id=484 data-nosnippet>484</a>                }
-<a href=#485 id=485 data-nosnippet>485</a>                open_tx = <span class="prelude-val">Some</span>((tx_id, entry_lsn));
-<a href=#486 id=486 data-nosnippet>486</a>            }
-<a href=#487 id=487 data-nosnippet>487</a>            WalOperation::CommitTx {
-<a href=#488 id=488 data-nosnippet>488</a>                tx_id,
-<a href=#489 id=489 data-nosnippet>489</a>                entry_count,
-<a href=#490 id=490 data-nosnippet>490</a>                commit_timestamp,
-<a href=#491 id=491 data-nosnippet>491</a>            } =&gt; {
-<a href=#492 id=492 data-nosnippet>492</a>                <span class="kw">match </span>open_tx {
-<a href=#493 id=493 data-nosnippet>493</a>                    <span class="comment">// Benign skip (see the load-bearing invariant on this fn): a
-<a href=#494 id=494 data-nosnippet>494</a>                    // `CommitTx` with no open frame is a band whose `BeginTx`
-<a href=#495 id=495 data-nosnippet>495</a>                    // lies below `start_lsn`. Under the production invariant this
-<a href=#496 id=496 data-nosnippet>496</a>                    // never happens; if it ever did, `pending` is empty and there
-<a href=#497 id=497 data-nosnippet>497</a>                    // is nothing to apply — quietly skip rather than emit a
-<a href=#498 id=498 data-nosnippet>498</a>                    // spurious corruption warning.
-<a href=#499 id=499 data-nosnippet>499</a>                    </span><span class="prelude-val">None </span>=&gt; {
-<a href=#500 id=500 data-nosnippet>500</a>                        <span class="macro">debug_assert!</span>(
-<a href=#501 id=501 data-nosnippet>501</a>                            pending.is_empty(),
-<a href=#502 id=502 data-nosnippet>502</a>                            <span class="string">"a CommitTx with no open frame must have no buffered ops"
-<a href=#503 id=503 data-nosnippet>503</a>                        </span>);
-<a href=#504 id=504 data-nosnippet>504</a>                    }
-<a href=#505 id=505 data-nosnippet>505</a>                    <span class="prelude-val">Some</span>((open_id, begin_lsn)) =&gt; {
-<a href=#506 id=506 data-nosnippet>506</a>                        <span class="comment">// Bracket check (R5): the band must be gap-free at both
-<a href=#507 id=507 data-nosnippet>507</a>                        // ends — the first data op immediately follows BeginTx
-<a href=#508 id=508 data-nosnippet>508</a>                        // and CommitTx immediately follows the last data op — in
-<a href=#509 id=509 data-nosnippet>509</a>                        // addition to being internally contiguous (R4) and
-<a href=#510 id=510 data-nosnippet>510</a>                        // matching the marker's tx_id / entry_count.
-<a href=#511 id=511 data-nosnippet>511</a>                        </span><span class="kw">let </span>brackets_ok = pending.first().map(|(l, <span class="kw">_</span>)| l.<span class="number">0</span>)
-<a href=#512 id=512 data-nosnippet>512</a>                            == <span class="prelude-val">Some</span>(begin_lsn.<span class="number">0</span>.wrapping_add(<span class="number">1</span>))
-<a href=#513 id=513 data-nosnippet>513</a>                            &amp;&amp; pending.last().map(|(l, <span class="kw">_</span>)| l.<span class="number">0</span>.wrapping_add(<span class="number">1</span>))
-<a href=#514 id=514 data-nosnippet>514</a>                                == <span class="prelude-val">Some</span>(entry_lsn.<span class="number">0</span>);
-<a href=#515 id=515 data-nosnippet>515</a>                        <span class="kw">let </span>valid = open_id == tx_id
-<a href=#516 id=516 data-nosnippet>516</a>                            &amp;&amp; pending.len() == entry_count <span class="kw">as </span>usize
-<a href=#517 id=517 data-nosnippet>517</a>                            &amp;&amp; lsns_contiguous(<span class="kw-2">&amp;</span>pending)
-<a href=#518 id=518 data-nosnippet>518</a>                            &amp;&amp; brackets_ok;
-<a href=#519 id=519 data-nosnippet>519</a>                        <span class="kw">if </span>valid {
-<a href=#520 id=520 data-nosnippet>520</a>                            <span class="comment">// Commit the frame atomically: every op takes the
-<a href=#521 id=521 data-nosnippet>521</a>                            // marker's authoritative commit timestamp.
-<a href=#522 id=522 data-nosnippet>522</a>                            </span><span class="kw">for </span>(_lsn, op) <span class="kw">in </span>pending.drain(..) {
-<a href=#523 id=523 data-nosnippet>523</a>                                resolved.push((op, commit_timestamp));
-<a href=#524 id=524 data-nosnippet>524</a>                            }
-<a href=#525 id=525 data-nosnippet>525</a>                        } <span class="kw">else </span>{
-<a href=#526 id=526 data-nosnippet>526</a>                            warn_discarded_frame(
-<a href=#527 id=527 data-nosnippet>527</a>                                <span class="string">"CommitTx failed validation (tx_id / entry_count / LSN contiguity / band brackets)"</span>,
-<a href=#528 id=528 data-nosnippet>528</a>                                pending.len(),
-<a href=#529 id=529 data-nosnippet>529</a>                            );
-<a href=#530 id=530 data-nosnippet>530</a>                            pending.clear();
-<a href=#531 id=531 data-nosnippet>531</a>                        }
-<a href=#532 id=532 data-nosnippet>532</a>                    }
-<a href=#533 id=533 data-nosnippet>533</a>                }
-<a href=#534 id=534 data-nosnippet>534</a>                open_tx = <span class="prelude-val">None</span>;
-<a href=#535 id=535 data-nosnippet>535</a>            }
-<a href=#536 id=536 data-nosnippet>536</a>            <span class="comment">// Self-committing control ops are never written inside a
-<a href=#537 id=537 data-nosnippet>537</a>            // transaction batch; if a frame is somehow open it is torn, so
-<a href=#538 id=538 data-nosnippet>538</a>            // discard it, then apply the control op immediately.
-<a href=#539 id=539 data-nosnippet>539</a>            </span>op @ (WalOperation::Checkpoint { .. }
-<a href=#540 id=540 data-nosnippet>540</a>            | WalOperation::DeclareUniqueConstraint { .. }
-<a href=#541 id=541 data-nosnippet>541</a>            | WalOperation::DropUniqueConstraint { .. }) =&gt; {
-<a href=#542 id=542 data-nosnippet>542</a>                <span class="kw">if </span>!pending.is_empty() {
-<a href=#543 id=543 data-nosnippet>543</a>                    warn_discarded_frame(
-<a href=#544 id=544 data-nosnippet>544</a>                        <span class="string">"control op encountered inside an open transaction frame"</span>,
-<a href=#545 id=545 data-nosnippet>545</a>                        pending.len(),
-<a href=#546 id=546 data-nosnippet>546</a>                    );
-<a href=#547 id=547 data-nosnippet>547</a>                    pending.clear();
-<a href=#548 id=548 data-nosnippet>548</a>                }
-<a href=#549 id=549 data-nosnippet>549</a>                open_tx = <span class="prelude-val">None</span>;
-<a href=#550 id=550 data-nosnippet>550</a>                resolved.push((op, entry_ts));
-<a href=#551 id=551 data-nosnippet>551</a>            }
-<a href=#552 id=552 data-nosnippet>552</a>            <span class="comment">// Never reached: `drop_aborted_frames` (above) removed every abort
-<a href=#553 id=553 data-nosnippet>553</a>            // record. The arm exists for match exhaustiveness only.
-<a href=#554 id=554 data-nosnippet>554</a>            </span>WalOperation::AbortTx { .. } =&gt; {}
-<a href=#555 id=555 data-nosnippet>555</a>            <span class="comment">// A framed data op.
-<a href=#556 id=556 data-nosnippet>556</a>            </span>op =&gt; {
-<a href=#557 id=557 data-nosnippet>557</a>                <span class="kw">if </span>open_tx.is_some() {
-<a href=#558 id=558 data-nosnippet>558</a>                    pending.push((entry_lsn, op));
-<a href=#559 id=559 data-nosnippet>559</a>                } <span class="kw">else </span>{
-<a href=#560 id=560 data-nosnippet>560</a>                    <span class="comment">// ⚠️ LANDMINE (Issue #3413): a framed data op with NO open
-<a href=#561 id=561 data-nosnippet>561</a>                    // frame falls through to immediate-apply with its OWN
-<a href=#562 id=562 data-nosnippet>562</a>                    // per-entry timestamp — exactly the per-op timestamp
-<a href=#563 id=563 data-nosnippet>563</a>                    // bisection transaction framing exists to prevent. This is
-<a href=#564 id=564 data-nosnippet>564</a>                    // deliberately reachable ONLY for raw `append`/`append_async`
-<a href=#565 id=565 data-nosnippet>565</a>                    // into a v7+ segment (test/tooling paths), which carry the
-<a href=#566 id=566 data-nosnippet>566</a>                    // `framed` flag from the segment version yet legitimately
-<a href=#567 id=567 data-nosnippet>567</a>                    // have no `BeginTx`; for them immediate-apply is correct.
-<a href=#568 id=568 data-nosnippet>568</a>                    // The real committing producer (`log_operations_to_wal`)
-<a href=#569 id=569 data-nosnippet>569</a>                    // ALWAYS brackets its data ops in a `[BeginTx .. CommitTx]`
-<a href=#570 id=570 data-nosnippet>570</a>                    // band, so a *transactional* op never lands here. If any
-<a href=#571 id=571 data-nosnippet>571</a>                    // future producer raw-appends framed data ops that were
-<a href=#572 id=572 data-nosnippet>572</a>                    // meant to share a commit timestamp, this branch would
-<a href=#573 id=573 data-nosnippet>573</a>                    // silently re-bisect them — audit this path before adding
-<a href=#574 id=574 data-nosnippet>574</a>                    // one.
-<a href=#575 id=575 data-nosnippet>575</a>                    </span>resolved.push((op, entry_ts));
-<a href=#576 id=576 data-nosnippet>576</a>                }
-<a href=#577 id=577 data-nosnippet>577</a>            }
-<a href=#578 id=578 data-nosnippet>578</a>        }
-<a href=#579 id=579 data-nosnippet>579</a>    }
-<a href=#580 id=580 data-nosnippet>580</a>
-<a href=#581 id=581 data-nosnippet>581</a>    <span class="comment">// Any buffer still open at end-of-stream is an uncommitted crash tail.
-<a href=#582 id=582 data-nosnippet>582</a>    </span><span class="kw">if </span>!pending.is_empty() {
-<a href=#583 id=583 data-nosnippet>583</a>        warn_discarded_frame(
-<a href=#584 id=584 data-nosnippet>584</a>            <span class="string">"WAL ended with an uncommitted transaction frame (crash tail)"</span>,
-<a href=#585 id=585 data-nosnippet>585</a>            pending.len(),
-<a href=#586 id=586 data-nosnippet>586</a>        );
-<a href=#587 id=587 data-nosnippet>587</a>    }
-<a href=#588 id=588 data-nosnippet>588</a>
-<a href=#589 id=589 data-nosnippet>589</a>    resolved
-<a href=#590 id=590 data-nosnippet>590</a>}
-<a href=#591 id=591 data-nosnippet>591</a>
-<a href=#592 id=592 data-nosnippet>592</a><span class="doccomment">/// Replay ONLY constraint declaration/drop entries from the full WAL history.
-<a href=#593 id=593 data-nosnippet>593</a>///
-<a href=#594 id=594 data-nosnippet>594</a>/// Because constraint declarations are written to the WAL before the
-<a href=#595 id=595 data-nosnippet>595</a>/// corresponding node data, they may lie at LSNs below the persisted snapshot
-<a href=#596 id=596 data-nosnippet>596</a>/// LSN and therefore be skipped by the normal differential replay. This reads
-<a href=#597 id=597 data-nosnippet>597</a>/// every WAL entry from LSN 0 and replays only the two constraint-related
-<a href=#598 id=598 data-nosnippet>598</a>/// operations, giving the net constraint state.
-<a href=#599 id=599 data-nosnippet>599</a>///
-<a href=#600 id=600 data-nosnippet>600</a>/// As of Issue #3429 the startup path no longer calls this: it decodes the WAL
-<a href=#601 id=601 data-nosnippet>601</a>/// once and folds the constraint net-state out of the already-read entries via
-<a href=#602 id=602 data-nosnippet>602</a>/// [`apply_constraint_declarations`], avoiding a dedicated full read. This
-<a href=#603 id=603 data-nosnippet>603</a>/// wrapper (a thin `read_from` + `apply_constraint_declarations`) is retained
-<a href=#604 id=604 data-nosnippet>604</a>/// for the recovery unit tests that exercise the read-and-apply path directly.
-<a href=#605 id=605 data-nosnippet>605</a></span><span class="attr">#[cfg(test)]
-<a href=#606 id=606 data-nosnippet>606</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>replay_constraint_declarations_from_wal(
-<a href=#607 id=607 data-nosnippet>607</a>    wal: <span class="kw-2">&amp;</span>ConcurrentWalSystem,
-<a href=#608 id=608 data-nosnippet>608</a>    registry: <span class="kw-2">&amp;</span>ConstraintRegistry,
-<a href=#609 id=609 data-nosnippet>609</a>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#610 id=610 data-nosnippet>610</a>    <span class="kw">let </span>all_entries = wal.read_from(LSN::initial())<span class="question-mark">?</span>;
-<a href=#611 id=611 data-nosnippet>611</a>    apply_constraint_declarations(<span class="kw-2">&amp;</span>all_entries, registry);
-<a href=#612 id=612 data-nosnippet>612</a>    <span class="prelude-val">Ok</span>(())
-<a href=#613 id=613 data-nosnippet>613</a>}
-<a href=#614 id=614 data-nosnippet>614</a>
-<a href=#615 id=615 data-nosnippet>615</a><span class="doccomment">/// Fold the constraint declare/drop net-state out of an already-decoded WAL
-<a href=#616 id=616 data-nosnippet>616</a>/// entry stream (Issue #3429).
-<a href=#617 id=617 data-nosnippet>617</a>///
-<a href=#618 id=618 data-nosnippet>618</a>/// Same net effect as [`replay_constraint_declarations_from_wal`] but operates
-<a href=#619 id=619 data-nosnippet>619</a>/// on entries the startup path has *already* read from disk, so recovery does
-<a href=#620 id=620 data-nosnippet>620</a>/// not decode the segment directory a second time just to recover constraint
-<a href=#621 id=621 data-nosnippet>621</a>/// state. `entries` is expected to span the full WAL history (from
-<a href=#622 id=622 data-nosnippet>622</a>/// [`LSN::initial()`]) so declarations that predate the index snapshot LSN --
-<a href=#623 id=623 data-nosnippet>623</a>/// and would be skipped by the differential replay -- are still applied.
-<a href=#624 id=624 data-nosnippet>624</a>///
-<a href=#625 id=625 data-nosnippet>625</a>/// Declares and drops are replayed in stream order; the net set is
-<a href=#626 id=626 data-nosnippet>626</a>/// order-dependent (declare then drop == dropped), matching the prior full-read
-<a href=#627 id=627 data-nosnippet>627</a>/// pass exactly. Borrows the entries (does not consume them) so the same vector
-<a href=#628 id=628 data-nosnippet>628</a>/// can then be filtered and handed to the differential replay.
-<a href=#629 id=629 data-nosnippet>629</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>apply_constraint_declarations(entries: <span class="kw-2">&amp;</span>[WalEntry], registry: <span class="kw-2">&amp;</span>ConstraintRegistry) {
-<a href=#630 id=630 data-nosnippet>630</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
-<a href=#631 id=631 data-nosnippet>631</a>        <span class="kw">match </span>entry.operation {
-<a href=#632 id=632 data-nosnippet>632</a>            WalOperation::DeclareUniqueConstraint { label, property } =&gt; {
-<a href=#633 id=633 data-nosnippet>633</a>                registry.declare(label, property);
-<a href=#634 id=634 data-nosnippet>634</a>            }
-<a href=#635 id=635 data-nosnippet>635</a>            WalOperation::DropUniqueConstraint { label, property } =&gt; {
-<a href=#636 id=636 data-nosnippet>636</a>                registry.undeclare(label, property);
-<a href=#637 id=637 data-nosnippet>637</a>            }
-<a href=#638 id=638 data-nosnippet>638</a>            <span class="kw">_ </span>=&gt; {}
-<a href=#639 id=639 data-nosnippet>639</a>        }
-<a href=#640 id=640 data-nosnippet>640</a>    }
-<a href=#641 id=641 data-nosnippet>641</a>}
-<a href=#642 id=642 data-nosnippet>642</a>
-<a href=#643 id=643 data-nosnippet>643</a><span class="doccomment">/// Unit tests for the `resolve_transaction_frames` framing resolver
-<a href=#644 id=644 data-nosnippet>644</a>/// (Issue #3413). These exercise the buffer-until-marker logic directly on
-<a href=#645 id=645 data-nosnippet>645</a>/// synthetic `WalEntry` streams, independent of disk/replay.
-<a href=#646 id=646 data-nosnippet>646</a></span><span class="attr">#[cfg(test)]
-<a href=#647 id=647 data-nosnippet>647</a></span><span class="kw">mod </span>framing_tests;
-<a href=#648 id=648 data-nosnippet>648</a>
-<a href=#649 id=649 data-nosnippet>649</a><span class="attr">#[cfg(test)]
-<a href=#650 id=650 data-nosnippet>650</a></span><span class="kw">mod </span>tests;
+<a href=#371 id=371 data-nosnippet>371</a>        <span class="kw">if </span><span class="macro">matches!</span>(entry.operation, WalOperation::AbortTx { .. }) {
+<a href=#372 id=372 data-nosnippet>372</a>            <span class="kw">continue</span>;
+<a href=#373 id=373 data-nosnippet>373</a>        }
+<a href=#374 id=374 data-nosnippet>374</a>        <span class="kw">if </span>entry.framed
+<a href=#375 id=375 data-nosnippet>375</a>            &amp;&amp; <span class="kw">let </span>WalOperation::BeginTx { tx_id } = entry.operation
+<a href=#376 id=376 data-nosnippet>376</a>            &amp;&amp; aborted.contains(<span class="kw-2">&amp;</span>(entry.lsn, tx_id))
+<a href=#377 id=377 data-nosnippet>377</a>        {
+<a href=#378 id=378 data-nosnippet>378</a>            dropping = <span class="prelude-val">Some</span>(<span class="number">0</span>);
+<a href=#379 id=379 data-nosnippet>379</a>            <span class="kw">continue</span>;
+<a href=#380 id=380 data-nosnippet>380</a>        }
+<a href=#381 id=381 data-nosnippet>381</a>        kept.push(entry);
+<a href=#382 id=382 data-nosnippet>382</a>    }
+<a href=#383 id=383 data-nosnippet>383</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(dropped) = dropping {
+<a href=#384 id=384 data-nosnippet>384</a>        warn_discarded_frame(<span class="string">"the frame has an AbortTx record (torn frame)"</span>, dropped);
+<a href=#385 id=385 data-nosnippet>385</a>        total_dropped += dropped;
+<a href=#386 id=386 data-nosnippet>386</a>    }
+<a href=#387 id=387 data-nosnippet>387</a>    (kept, total_dropped)
+<a href=#388 id=388 data-nosnippet>388</a>}
+<a href=#389 id=389 data-nosnippet>389</a>
+<a href=#390 id=390 data-nosnippet>390</a><span class="doccomment">/// Warn about a discarded (torn / uncommitted) transaction frame during replay.
+<a href=#391 id=391 data-nosnippet>391</a></span><span class="kw">fn </span>warn_discarded_frame(reason: <span class="kw-2">&amp;</span>str, dropped: usize) {
+<a href=#392 id=392 data-nosnippet>392</a>    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
+<a href=#393 id=393 data-nosnippet>393</a>    </span><span class="macro">tracing::warn!</span>(
+<a href=#394 id=394 data-nosnippet>394</a>        <span class="string">"Discarding {} buffered WAL op(s) during recovery: {}"</span>,
+<a href=#395 id=395 data-nosnippet>395</a>        dropped,
+<a href=#396 id=396 data-nosnippet>396</a>        reason
+<a href=#397 id=397 data-nosnippet>397</a>    );
+<a href=#398 id=398 data-nosnippet>398</a>    <span class="attr">#[cfg(not(feature = <span class="string">"observability"</span>))]
+<a href=#399 id=399 data-nosnippet>399</a>    </span><span class="macro">eprintln!</span>(
+<a href=#400 id=400 data-nosnippet>400</a>        <span class="string">"WARNING: discarding {} buffered WAL op(s) during recovery: {}"</span>,
+<a href=#401 id=401 data-nosnippet>401</a>        dropped, reason
+<a href=#402 id=402 data-nosnippet>402</a>    );
+<a href=#403 id=403 data-nosnippet>403</a>}
+<a href=#404 id=404 data-nosnippet>404</a>
+<a href=#405 id=405 data-nosnippet>405</a><span class="doccomment">/// Are the buffered ops' LSNs strictly consecutive (`l, l+1, l+2, …`)?
+<a href=#406 id=406 data-nosnippet>406</a>///
+<a href=#407 id=407 data-nosnippet>407</a>/// A committing transaction owns one contiguous LSN band (single atomic
+<a href=#408 id=408 data-nosnippet>408</a>/// `allocate_batch`), so a gap means the buffer does not correspond to an
+<a href=#409 id=409 data-nosnippet>409</a>/// intact batch and the frame must be rejected (Issue #3413, integrity check
+<a href=#410 id=410 data-nosnippet>410</a>/// R4).
+<a href=#411 id=411 data-nosnippet>411</a></span><span class="kw">fn </span>lsns_contiguous(pending: <span class="kw-2">&amp;</span>[(LSN, WalOperation)]) -&gt; bool {
+<a href=#412 id=412 data-nosnippet>412</a>    pending
+<a href=#413 id=413 data-nosnippet>413</a>        .windows(<span class="number">2</span>)
+<a href=#414 id=414 data-nosnippet>414</a>        .all(|w| w[<span class="number">1</span>].<span class="number">0.0 </span>== w[<span class="number">0</span>].<span class="number">0.0</span>.wrapping_add(<span class="number">1</span>))
+<a href=#415 id=415 data-nosnippet>415</a>}
+<a href=#416 id=416 data-nosnippet>416</a>
+<a href=#417 id=417 data-nosnippet>417</a><span class="doccomment">/// Resolve transaction framing (Issue #3413), turning the raw, LSN-ordered WAL
+<a href=#418 id=418 data-nosnippet>418</a>/// entry stream into the ordered list of `(operation, transaction_timestamp)`
+<a href=#419 id=419 data-nosnippet>419</a>/// pairs that replay must apply — with uncommitted transaction tails removed.
+<a href=#420 id=420 data-nosnippet>420</a>///
+<a href=#421 id=421 data-nosnippet>421</a>/// # Load-bearing invariant: replay begins at a transaction-frame boundary
+<a href=#422 id=422 data-nosnippet>422</a>///
+<a href=#423 id=423 data-nosnippet>423</a>/// This resolver assumes the entry stream it is handed **never begins in the
+<a href=#424 id=424 data-nosnippet>424</a>/// middle of a `[BeginTx .. CommitTx]` band** — i.e. `start_lsn` is always a
+<a href=#425 id=425 data-nosnippet>425</a>/// band start (or a legacy/unframed boundary), never a data op or `CommitTx`
+<a href=#426 id=426 data-nosnippet>426</a>/// whose `BeginTx` was already skipped. Production guarantees this: startup
+<a href=#427 id=427 data-nosnippet>427</a>/// replays from an inclusive `start_lsn = manifest.lsn` (see `db::config`), and
+<a href=#428 id=428 data-nosnippet>428</a>/// the manifest LSN is the observable next-to-allocate LSN, which
+<a href=#429 id=429 data-nosnippet>429</a>/// `allocate_batch` only ever advances by a WHOLE `[BeginTx .. CommitTx]` band
+<a href=#430 id=430 data-nosnippet>430</a>/// in one atomic step — so it can never fall mid-band. If that invariant were
+<a href=#431 id=431 data-nosnippet>431</a>/// ever violated (see the note on `checkpoint.rs`'s exclusive `.next()`
+<a href=#432 id=432 data-nosnippet>432</a>/// convention, currently test-only and unwired), a `CommitTx` could arrive with
+<a href=#433 id=433 data-nosnippet>433</a>/// no open frame; this resolver treats that as a **benign skip** (its `BeginTx`
+<a href=#434 id=434 data-nosnippet>434</a>/// lies below `start_lsn`, so there are no buffered ops to apply) rather than a
+<a href=#435 id=435 data-nosnippet>435</a>/// "failed validation" corruption warning.
+<a href=#436 id=436 data-nosnippet>436</a>///
+<a href=#437 id=437 data-nosnippet>437</a>/// # Framed-replay invariant
+<a href=#438 id=438 data-nosnippet>438</a>///
+<a href=#439 id=439 data-nosnippet>439</a>/// A committing `WriteTransaction` writes `[BeginTx, ..data ops.., CommitTx]`
+<a href=#440 id=440 data-nosnippet>440</a>/// as one atomic, contiguous LSN band inside a single flush epoch (see
+<a href=#441 id=441 data-nosnippet>441</a>/// `api::transaction::write::wal::log_operations_to_wal`). Because the durable
+<a href=#442 id=442 data-nosnippet>442</a>/// suffix of the WAL is always an LSN-ordered *prefix* of what was appended,
+<a href=#443 id=443 data-nosnippet>443</a>/// the terminal `CommitTx` marker is present on disk **iff** every op of its
+<a href=#444 id=444 data-nosnippet>444</a>/// batch is — so:
+<a href=#445 id=445 data-nosnippet>445</a>///
+<a href=#446 id=446 data-nosnippet>446</a>/// * A `BeginTx … data … CommitTx` frame whose marker validated (matching
+<a href=#447 id=447 data-nosnippet>447</a>///   `tx_id`, `entry_count` equal to the buffered op count, contiguous LSNs)
+<a href=#448 id=448 data-nosnippet>448</a>///   is applied **atomically**, and every one of its ops is stamped with the
+<a href=#449 id=449 data-nosnippet>449</a>///   marker's single `commit_timestamp`. This is what makes an atomic batch's
+<a href=#450 id=450 data-nosnippet>450</a>///   versions share one transaction time so `AS OF SYSTEM_TIME` can never
+<a href=#451 id=451 data-nosnippet>451</a>///   observe a half-batch.
+<a href=#452 id=452 data-nosnippet>452</a>/// * A frame whose marker never reached disk (a crash tail), or that fails the
+<a href=#453 id=453 data-nosnippet>453</a>///   integrity checks, is **discarded whole** — never applied as a torn prefix.
+<a href=#454 id=454 data-nosnippet>454</a>/// * A frame named by an `AbortTx` record (a commit that failed after its
+<a href=#455 id=455 data-nosnippet>455</a>///   append, Issue #3799) is removed first by [`drop_aborted_frames`], even
+<a href=#456 id=456 data-nosnippet>456</a>///   if its marker validated.
+<a href=#457 id=457 data-nosnippet>457</a>/// * Entries from pre-v7 segments (`!framed`), and any op appended outside a
+<a href=#458 id=458 data-nosnippet>458</a>///   frame (raw `append`/`append_async`, control ops such as checkpoints and
+<a href=#459 id=459 data-nosnippet>459</a>///   constraint declarations), keep the legacy **immediate-apply** path using
+<a href=#460 id=460 data-nosnippet>460</a>///   their own logged timestamp. This preserves the behavior of every existing
+<a href=#461 id=461 data-nosnippet>461</a>///   non-transactional WAL producer unchanged.
+<a href=#462 id=462 data-nosnippet>462</a></span><span class="kw">fn </span>resolve_transaction_frames(entries: Vec&lt;WalEntry&gt;) -&gt; Vec&lt;(WalOperation, Timestamp)&gt; {
+<a href=#463 id=463 data-nosnippet>463</a>    <span class="comment">// Issue #3799: a failed commit's band never replays.
+<a href=#464 id=464 data-nosnippet>464</a>    </span><span class="kw">let </span>entries = drop_aborted_frames(entries);
+<a href=#465 id=465 data-nosnippet>465</a>    <span class="kw">let </span><span class="kw-2">mut </span>resolved: Vec&lt;(WalOperation, Timestamp)&gt; = Vec::with_capacity(entries.len());
+<a href=#466 id=466 data-nosnippet>466</a>    <span class="comment">// Buffered data ops of the currently-open frame, with their LSNs.
+<a href=#467 id=467 data-nosnippet>467</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>pending: Vec&lt;(LSN, WalOperation)&gt; = Vec::new();
+<a href=#468 id=468 data-nosnippet>468</a>    <span class="comment">// `(tx_id, begin_lsn)` of the currently-open frame, if any. The `BeginTx`
+<a href=#469 id=469 data-nosnippet>469</a>    // LSN is retained so the terminal `CommitTx` can bracket-check the band
+<a href=#470 id=470 data-nosnippet>470</a>    // (Issue #3413 integrity check R5): the whole `[BeginTx .. CommitTx]` band
+<a href=#471 id=471 data-nosnippet>471</a>    // must be gap-free at BOTH ends, not just internally contiguous.
+<a href=#472 id=472 data-nosnippet>472</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>open_tx: <span class="prelude-ty">Option</span>&lt;(u64, LSN)&gt; = <span class="prelude-val">None</span>;
+<a href=#473 id=473 data-nosnippet>473</a>
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="comment">// Legacy / non-transactional entries apply immediately with their own
+<a href=#476 id=476 data-nosnippet>476</a>        // logged timestamp (pre-v7 segments never carry framing markers).
+<a href=#477 id=477 data-nosnippet>477</a>        </span><span class="kw">if </span>!entry.framed {
+<a href=#478 id=478 data-nosnippet>478</a>            resolved.push((entry.operation, entry.timestamp));
+<a href=#479 id=479 data-nosnippet>479</a>            <span class="kw">continue</span>;
+<a href=#480 id=480 data-nosnippet>480</a>        }
+<a href=#481 id=481 data-nosnippet>481</a>
+<a href=#482 id=482 data-nosnippet>482</a>        <span class="comment">// Copy the header fields we need before moving `operation` out.
+<a href=#483 id=483 data-nosnippet>483</a>        </span><span class="kw">let </span>entry_lsn = entry.lsn;
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span>entry_ts = entry.timestamp;
+<a href=#485 id=485 data-nosnippet>485</a>
+<a href=#486 id=486 data-nosnippet>486</a>        <span class="kw">match </span>entry.operation {
+<a href=#487 id=487 data-nosnippet>487</a>            WalOperation::BeginTx { tx_id } =&gt; {
+<a href=#488 id=488 data-nosnippet>488</a>                <span class="kw">if </span>!pending.is_empty() {
+<a href=#489 id=489 data-nosnippet>489</a>                    warn_discarded_frame(
+<a href=#490 id=490 data-nosnippet>490</a>                        <span class="string">"new BeginTx encountered before the previous frame committed"</span>,
+<a href=#491 id=491 data-nosnippet>491</a>                        pending.len(),
+<a href=#492 id=492 data-nosnippet>492</a>                    );
+<a href=#493 id=493 data-nosnippet>493</a>                    pending.clear();
+<a href=#494 id=494 data-nosnippet>494</a>                }
+<a href=#495 id=495 data-nosnippet>495</a>                open_tx = <span class="prelude-val">Some</span>((tx_id, entry_lsn));
+<a href=#496 id=496 data-nosnippet>496</a>            }
+<a href=#497 id=497 data-nosnippet>497</a>            WalOperation::CommitTx {
+<a href=#498 id=498 data-nosnippet>498</a>                tx_id,
+<a href=#499 id=499 data-nosnippet>499</a>                entry_count,
+<a href=#500 id=500 data-nosnippet>500</a>                commit_timestamp,
+<a href=#501 id=501 data-nosnippet>501</a>            } =&gt; {
+<a href=#502 id=502 data-nosnippet>502</a>                <span class="kw">match </span>open_tx {
+<a href=#503 id=503 data-nosnippet>503</a>                    <span class="comment">// Benign skip (see the load-bearing invariant on this fn): a
+<a href=#504 id=504 data-nosnippet>504</a>                    // `CommitTx` with no open frame is a band whose `BeginTx`
+<a href=#505 id=505 data-nosnippet>505</a>                    // lies below `start_lsn`. Under the production invariant this
+<a href=#506 id=506 data-nosnippet>506</a>                    // never happens; if it ever did, `pending` is empty and there
+<a href=#507 id=507 data-nosnippet>507</a>                    // is nothing to apply — quietly skip rather than emit a
+<a href=#508 id=508 data-nosnippet>508</a>                    // spurious corruption warning.
+<a href=#509 id=509 data-nosnippet>509</a>                    </span><span class="prelude-val">None </span>=&gt; {
+<a href=#510 id=510 data-nosnippet>510</a>                        <span class="macro">debug_assert!</span>(
+<a href=#511 id=511 data-nosnippet>511</a>                            pending.is_empty(),
+<a href=#512 id=512 data-nosnippet>512</a>                            <span class="string">"a CommitTx with no open frame must have no buffered ops"
+<a href=#513 id=513 data-nosnippet>513</a>                        </span>);
+<a href=#514 id=514 data-nosnippet>514</a>                    }
+<a href=#515 id=515 data-nosnippet>515</a>                    <span class="prelude-val">Some</span>((open_id, begin_lsn)) =&gt; {
+<a href=#516 id=516 data-nosnippet>516</a>                        <span class="comment">// Bracket check (R5): the band must be gap-free at both
+<a href=#517 id=517 data-nosnippet>517</a>                        // ends — the first data op immediately follows BeginTx
+<a href=#518 id=518 data-nosnippet>518</a>                        // and CommitTx immediately follows the last data op — in
+<a href=#519 id=519 data-nosnippet>519</a>                        // addition to being internally contiguous (R4) and
+<a href=#520 id=520 data-nosnippet>520</a>                        // matching the marker's tx_id / entry_count.
+<a href=#521 id=521 data-nosnippet>521</a>                        </span><span class="kw">let </span>brackets_ok = pending.first().map(|(l, <span class="kw">_</span>)| l.<span class="number">0</span>)
+<a href=#522 id=522 data-nosnippet>522</a>                            == <span class="prelude-val">Some</span>(begin_lsn.<span class="number">0</span>.wrapping_add(<span class="number">1</span>))
+<a href=#523 id=523 data-nosnippet>523</a>                            &amp;&amp; pending.last().map(|(l, <span class="kw">_</span>)| l.<span class="number">0</span>.wrapping_add(<span class="number">1</span>))
+<a href=#524 id=524 data-nosnippet>524</a>                                == <span class="prelude-val">Some</span>(entry_lsn.<span class="number">0</span>);
+<a href=#525 id=525 data-nosnippet>525</a>                        <span class="kw">let </span>valid = open_id == tx_id
+<a href=#526 id=526 data-nosnippet>526</a>                            &amp;&amp; pending.len() == entry_count <span class="kw">as </span>usize
+<a href=#527 id=527 data-nosnippet>527</a>                            &amp;&amp; lsns_contiguous(<span class="kw-2">&amp;</span>pending)
+<a href=#528 id=528 data-nosnippet>528</a>                            &amp;&amp; brackets_ok;
+<a href=#529 id=529 data-nosnippet>529</a>                        <span class="kw">if </span>valid {
+<a href=#530 id=530 data-nosnippet>530</a>                            <span class="comment">// Commit the frame atomically: every op takes the
+<a href=#531 id=531 data-nosnippet>531</a>                            // marker's authoritative commit timestamp.
+<a href=#532 id=532 data-nosnippet>532</a>                            </span><span class="kw">for </span>(_lsn, op) <span class="kw">in </span>pending.drain(..) {
+<a href=#533 id=533 data-nosnippet>533</a>                                resolved.push((op, commit_timestamp));
+<a href=#534 id=534 data-nosnippet>534</a>                            }
+<a href=#535 id=535 data-nosnippet>535</a>                        } <span class="kw">else </span>{
+<a href=#536 id=536 data-nosnippet>536</a>                            warn_discarded_frame(
+<a href=#537 id=537 data-nosnippet>537</a>                                <span class="string">"CommitTx failed validation (tx_id / entry_count / LSN contiguity / band brackets)"</span>,
+<a href=#538 id=538 data-nosnippet>538</a>                                pending.len(),
+<a href=#539 id=539 data-nosnippet>539</a>                            );
+<a href=#540 id=540 data-nosnippet>540</a>                            pending.clear();
+<a href=#541 id=541 data-nosnippet>541</a>                        }
+<a href=#542 id=542 data-nosnippet>542</a>                    }
+<a href=#543 id=543 data-nosnippet>543</a>                }
+<a href=#544 id=544 data-nosnippet>544</a>                open_tx = <span class="prelude-val">None</span>;
+<a href=#545 id=545 data-nosnippet>545</a>            }
+<a href=#546 id=546 data-nosnippet>546</a>            <span class="comment">// Self-committing control ops are never written inside a
+<a href=#547 id=547 data-nosnippet>547</a>            // transaction batch; if a frame is somehow open it is torn, so
+<a href=#548 id=548 data-nosnippet>548</a>            // discard it, then apply the control op immediately.
+<a href=#549 id=549 data-nosnippet>549</a>            </span>op @ (WalOperation::Checkpoint { .. }
+<a href=#550 id=550 data-nosnippet>550</a>            | WalOperation::DeclareUniqueConstraint { .. }
+<a href=#551 id=551 data-nosnippet>551</a>            | WalOperation::DropUniqueConstraint { .. }) =&gt; {
+<a href=#552 id=552 data-nosnippet>552</a>                <span class="kw">if </span>!pending.is_empty() {
+<a href=#553 id=553 data-nosnippet>553</a>                    warn_discarded_frame(
+<a href=#554 id=554 data-nosnippet>554</a>                        <span class="string">"control op encountered inside an open transaction frame"</span>,
+<a href=#555 id=555 data-nosnippet>555</a>                        pending.len(),
+<a href=#556 id=556 data-nosnippet>556</a>                    );
+<a href=#557 id=557 data-nosnippet>557</a>                    pending.clear();
+<a href=#558 id=558 data-nosnippet>558</a>                }
+<a href=#559 id=559 data-nosnippet>559</a>                open_tx = <span class="prelude-val">None</span>;
+<a href=#560 id=560 data-nosnippet>560</a>                resolved.push((op, entry_ts));
+<a href=#561 id=561 data-nosnippet>561</a>            }
+<a href=#562 id=562 data-nosnippet>562</a>            <span class="comment">// Never reached: `drop_aborted_frames` (above) removed every abort
+<a href=#563 id=563 data-nosnippet>563</a>            // record. The arm exists for match exhaustiveness only.
+<a href=#564 id=564 data-nosnippet>564</a>            </span>WalOperation::AbortTx { .. } =&gt; {}
+<a href=#565 id=565 data-nosnippet>565</a>            <span class="comment">// A framed data op.
+<a href=#566 id=566 data-nosnippet>566</a>            </span>op =&gt; {
+<a href=#567 id=567 data-nosnippet>567</a>                <span class="kw">if </span>open_tx.is_some() {
+<a href=#568 id=568 data-nosnippet>568</a>                    pending.push((entry_lsn, op));
+<a href=#569 id=569 data-nosnippet>569</a>                } <span class="kw">else </span>{
+<a href=#570 id=570 data-nosnippet>570</a>                    <span class="comment">// ⚠️ LANDMINE (Issue #3413): a framed data op with NO open
+<a href=#571 id=571 data-nosnippet>571</a>                    // frame falls through to immediate-apply with its OWN
+<a href=#572 id=572 data-nosnippet>572</a>                    // per-entry timestamp — exactly the per-op timestamp
+<a href=#573 id=573 data-nosnippet>573</a>                    // bisection transaction framing exists to prevent. This is
+<a href=#574 id=574 data-nosnippet>574</a>                    // deliberately reachable ONLY for raw `append`/`append_async`
+<a href=#575 id=575 data-nosnippet>575</a>                    // into a v7+ segment (test/tooling paths), which carry the
+<a href=#576 id=576 data-nosnippet>576</a>                    // `framed` flag from the segment version yet legitimately
+<a href=#577 id=577 data-nosnippet>577</a>                    // have no `BeginTx`; for them immediate-apply is correct.
+<a href=#578 id=578 data-nosnippet>578</a>                    // The real committing producer (`log_operations_to_wal`)
+<a href=#579 id=579 data-nosnippet>579</a>                    // ALWAYS brackets its data ops in a `[BeginTx .. CommitTx]`
+<a href=#580 id=580 data-nosnippet>580</a>                    // band, so a *transactional* op never lands here. If any
+<a href=#581 id=581 data-nosnippet>581</a>                    // future producer raw-appends framed data ops that were
+<a href=#582 id=582 data-nosnippet>582</a>                    // meant to share a commit timestamp, this branch would
+<a href=#583 id=583 data-nosnippet>583</a>                    // silently re-bisect them — audit this path before adding
+<a href=#584 id=584 data-nosnippet>584</a>                    // one.
+<a href=#585 id=585 data-nosnippet>585</a>                    </span>resolved.push((op, entry_ts));
+<a href=#586 id=586 data-nosnippet>586</a>                }
+<a href=#587 id=587 data-nosnippet>587</a>            }
+<a href=#588 id=588 data-nosnippet>588</a>        }
+<a href=#589 id=589 data-nosnippet>589</a>    }
+<a href=#590 id=590 data-nosnippet>590</a>
+<a href=#591 id=591 data-nosnippet>591</a>    <span class="comment">// Any buffer still open at end-of-stream is an uncommitted crash tail.
+<a href=#592 id=592 data-nosnippet>592</a>    </span><span class="kw">if </span>!pending.is_empty() {
+<a href=#593 id=593 data-nosnippet>593</a>        warn_discarded_frame(
+<a href=#594 id=594 data-nosnippet>594</a>            <span class="string">"WAL ended with an uncommitted transaction frame (crash tail)"</span>,
+<a href=#595 id=595 data-nosnippet>595</a>            pending.len(),
+<a href=#596 id=596 data-nosnippet>596</a>        );
+<a href=#597 id=597 data-nosnippet>597</a>    }
+<a href=#598 id=598 data-nosnippet>598</a>
+<a href=#599 id=599 data-nosnippet>599</a>    resolved
+<a href=#600 id=600 data-nosnippet>600</a>}
+<a href=#601 id=601 data-nosnippet>601</a>
+<a href=#602 id=602 data-nosnippet>602</a><span class="doccomment">/// Replay ONLY constraint declaration/drop entries from the full WAL history.
+<a href=#603 id=603 data-nosnippet>603</a>///
+<a href=#604 id=604 data-nosnippet>604</a>/// Because constraint declarations are written to the WAL before the
+<a href=#605 id=605 data-nosnippet>605</a>/// corresponding node data, they may lie at LSNs below the persisted snapshot
+<a href=#606 id=606 data-nosnippet>606</a>/// LSN and therefore be skipped by the normal differential replay. This reads
+<a href=#607 id=607 data-nosnippet>607</a>/// every WAL entry from LSN 0 and replays only the two constraint-related
+<a href=#608 id=608 data-nosnippet>608</a>/// operations, giving the net constraint state.
+<a href=#609 id=609 data-nosnippet>609</a>///
+<a href=#610 id=610 data-nosnippet>610</a>/// As of Issue #3429 the startup path no longer calls this: it decodes the WAL
+<a href=#611 id=611 data-nosnippet>611</a>/// once and folds the constraint net-state out of the already-read entries via
+<a href=#612 id=612 data-nosnippet>612</a>/// [`apply_constraint_declarations`], avoiding a dedicated full read. This
+<a href=#613 id=613 data-nosnippet>613</a>/// wrapper (a thin `read_from` + `apply_constraint_declarations`) is retained
+<a href=#614 id=614 data-nosnippet>614</a>/// for the recovery unit tests that exercise the read-and-apply path directly.
+<a href=#615 id=615 data-nosnippet>615</a></span><span class="attr">#[cfg(test)]
+<a href=#616 id=616 data-nosnippet>616</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>replay_constraint_declarations_from_wal(
+<a href=#617 id=617 data-nosnippet>617</a>    wal: <span class="kw-2">&amp;</span>ConcurrentWalSystem,
+<a href=#618 id=618 data-nosnippet>618</a>    registry: <span class="kw-2">&amp;</span>ConstraintRegistry,
+<a href=#619 id=619 data-nosnippet>619</a>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#620 id=620 data-nosnippet>620</a>    <span class="kw">let </span>all_entries = wal.read_from(LSN::initial())<span class="question-mark">?</span>;
+<a href=#621 id=621 data-nosnippet>621</a>    apply_constraint_declarations(<span class="kw-2">&amp;</span>all_entries, registry);
+<a href=#622 id=622 data-nosnippet>622</a>    <span class="prelude-val">Ok</span>(())
+<a href=#623 id=623 data-nosnippet>623</a>}
+<a href=#624 id=624 data-nosnippet>624</a>
+<a href=#625 id=625 data-nosnippet>625</a><span class="doccomment">/// Fold the constraint declare/drop net-state out of an already-decoded WAL
+<a href=#626 id=626 data-nosnippet>626</a>/// entry stream (Issue #3429).
+<a href=#627 id=627 data-nosnippet>627</a>///
+<a href=#628 id=628 data-nosnippet>628</a>/// Same net effect as [`replay_constraint_declarations_from_wal`] but operates
+<a href=#629 id=629 data-nosnippet>629</a>/// on entries the startup path has *already* read from disk, so recovery does
+<a href=#630 id=630 data-nosnippet>630</a>/// not decode the segment directory a second time just to recover constraint
+<a href=#631 id=631 data-nosnippet>631</a>/// state. `entries` is expected to span the full WAL history (from
+<a href=#632 id=632 data-nosnippet>632</a>/// [`LSN::initial()`]) so declarations that predate the index snapshot LSN --
+<a href=#633 id=633 data-nosnippet>633</a>/// and would be skipped by the differential replay -- are still applied.
+<a href=#634 id=634 data-nosnippet>634</a>///
+<a href=#635 id=635 data-nosnippet>635</a>/// Declares and drops are replayed in stream order; the net set is
+<a href=#636 id=636 data-nosnippet>636</a>/// order-dependent (declare then drop == dropped), matching the prior full-read
+<a href=#637 id=637 data-nosnippet>637</a>/// pass exactly. Borrows the entries (does not consume them) so the same vector
+<a href=#638 id=638 data-nosnippet>638</a>/// can then be filtered and handed to the differential replay.
+<a href=#639 id=639 data-nosnippet>639</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>apply_constraint_declarations(entries: <span class="kw-2">&amp;</span>[WalEntry], registry: <span class="kw-2">&amp;</span>ConstraintRegistry) {
+<a href=#640 id=640 data-nosnippet>640</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
+<a href=#641 id=641 data-nosnippet>641</a>        <span class="kw">match </span>entry.operation {
+<a href=#642 id=642 data-nosnippet>642</a>            WalOperation::DeclareUniqueConstraint { label, property } =&gt; {
+<a href=#643 id=643 data-nosnippet>643</a>                registry.declare(label, property);
+<a href=#644 id=644 data-nosnippet>644</a>            }
+<a href=#645 id=645 data-nosnippet>645</a>            WalOperation::DropUniqueConstraint { label, property } =&gt; {
+<a href=#646 id=646 data-nosnippet>646</a>                registry.undeclare(label, property);
+<a href=#647 id=647 data-nosnippet>647</a>            }
+<a href=#648 id=648 data-nosnippet>648</a>            <span class="kw">_ </span>=&gt; {}
+<a href=#649 id=649 data-nosnippet>649</a>        }
+<a href=#650 id=650 data-nosnippet>650</a>    }
+<a href=#651 id=651 data-nosnippet>651</a>}
+<a href=#652 id=652 data-nosnippet>652</a>
+<a href=#653 id=653 data-nosnippet>653</a><span class="doccomment">/// Unit tests for the `resolve_transaction_frames` framing resolver
+<a href=#654 id=654 data-nosnippet>654</a>/// (Issue #3413). These exercise the buffer-until-marker logic directly on
+<a href=#655 id=655 data-nosnippet>655</a>/// synthetic `WalEntry` streams, independent of disk/replay.
+<a href=#656 id=656 data-nosnippet>656</a></span><span class="attr">#[cfg(test)]
+<a href=#657 id=657 data-nosnippet>657</a></span><span class="kw">mod </span>framing_tests;
+<a href=#658 id=658 data-nosnippet>658</a>
+<a href=#659 id=659 data-nosnippet>659</a><span class="attr">#[cfg(test)]
+<a href=#660 id=660 data-nosnippet>660</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
