@@ -82,6 +82,7 @@ use std::time::Instant;
 
 mod apply;
 pub(crate) mod cas;
+mod chain_seal;
 mod conflict;
 pub(crate) mod constraint;
 mod in_flight;
@@ -206,6 +207,10 @@ pub struct WriteTransaction {
     /// current or the historical tier.
     #[cfg(feature = "audit-export")]
     pub(crate) sealing: Option<crate::db::crypto_shred::SealingContext>,
+
+    /// Provenance hash chain that seals this transaction's versions
+    /// (Issue #3351). `None` when the chain is off, which is the default.
+    pub(crate) chain: Option<Arc<crate::provenance_chain::ProvenanceChain>>,
 }
 
 impl WriteTransaction {
@@ -350,6 +355,7 @@ impl WriteTransaction {
             changefeed: None,
             #[cfg(feature = "audit-export")]
             sealing: None,
+            chain: None,
         }
     }
 
@@ -431,6 +437,17 @@ impl WriteTransaction {
         sealing: crate::db::crypto_shred::SealingContext,
     ) -> Self {
         self.sealing = Some(sealing);
+        self
+    }
+
+    /// Attach the parent database's provenance hash chain (Issue #3351, called
+    /// by the DB layer), so that every commit is sealed, also one that a caller
+    /// makes with [`commit`](Self::commit) and not through `AletheiaDB::write`.
+    pub(crate) fn with_provenance_chain(
+        mut self,
+        chain: Option<Arc<crate::provenance_chain::ProvenanceChain>>,
+    ) -> Self {
+        self.chain = chain;
         self
     }
 
@@ -1147,6 +1164,13 @@ impl WriteTransaction {
         // snapshot. After a failed wait it is in the snapshot, and its
         // durability is UNKNOWN.
         drop(in_flight_guard.take());
+
+        // Provenance hash chain (Issue #3351): hand the committed versions to
+        // the sealer. Only after the flush, so the chain never binds a version
+        // that a crash can still take back.
+        if let Some(chain) = &self.chain {
+            chain.enqueue_commit(self.pending_chain_tx(commit_timestamp, &closing_version_ids));
+        }
 
         // Notify temporal vector index of transaction completion (for snapshot creation).
         // Only call this if the transaction modified vector properties to avoid unnecessary overhead.

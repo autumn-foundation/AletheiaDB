@@ -33,4 +33,5 @@ mod temporal_adjacency_reopen;
 mod temporal_vector_anchor_snapshots;
 mod version_id_seed_reopen;
 mod wal_config_reopen;
+mod warden_chain_unsealed_state;
 mod warden_window_limits;
