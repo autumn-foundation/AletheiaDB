@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The MCP `query` tool answers with less than half the work.** Each row of a
+  Cypher or AQL result was copied through up to three JSON trees and printed
+  twice, once only to measure it. The rows now print once, straight from the
+  query result, and printing stops at the result-byte cap. An agent session of
+  six statements runs 56% fewer instructions and makes 76% fewer allocations.
+  The responses are unchanged.
 - **The embedding history of one node reads only that node's vectors.**
   `track_drift_in` and `semantic_evolution_in` loaded the vectors of every node
   in the temporal vector index, and every vector that changed after that, to
