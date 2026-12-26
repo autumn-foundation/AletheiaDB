@@ -484,6 +484,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the range or more. The same holds for `OPTIONAL MATCH` hops and
   variable-length patterns. A single hop gives one row for each state of each
   edge and target node in the range.
+- A namespace-scoped `traverse` with `as_of_*` now follows an edge that
+  existed at the requested time and was deleted later (#4235). It looked for
+  past edges among the current ones, so it missed the edge and reported no
+  error. This also fixes `traverse_scoped_as_of` and
+  `traverse_scoped_as_of_directed`.
 - A lookup by node id under `BETWEEN` now reads the range (#4149). It returned
   the current node, whatever the range.
 - `BETWEEN` with an explicit transaction time (`QueryBuilder`) kept only the
