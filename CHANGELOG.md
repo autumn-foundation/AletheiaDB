@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **AQL `WINDOW` queries walk each history once, not once per window.** For
+  every window, the query searched all versions of every matched entity and
+  looked each property up by name again, under the history read lock. It now
+  goes through the versions once and reads a property once per version. On the
+  window workload (monthly, weekly and daily windows over 2,000 accounts), the
+  queries run 38% fewer instructions. Results are unchanged.
 - **The MCP history tools answer with half the work.** `list_changes`,
   `await_changes`, `get_node_history`, `get_edge_history` and the
   `get_*_at_time` family built each response as a JSON tree, copied it into a
