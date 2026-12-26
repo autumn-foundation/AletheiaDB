@@ -56,6 +56,42 @@ const ESTIMATED_FIELDS_PER_NODE: usize = 10;
 /// Estimated number of property fields stored per temporal (versioned) node.
 const ESTIMATED_FIELDS_PER_TEMPORAL_NODE: usize = 20;
 
+/// Upper bound for a cardinality estimate.
+///
+/// A cost estimate only has to *order* plans, so an estimate beyond any real
+/// result size can be clamped without changing which plan wins. The clamp
+/// keeps every derived figure (a memory term multiplies a cardinality by a
+/// per-row size) far below `usize::MAX`, so the arithmetic cannot overflow.
+/// Without it a variable-length traversal with a large declared depth
+/// estimates `average_out_degree.powi(depth)`, which overflows an `f64` to
+/// `+inf`; `inf as usize` then saturates to `usize::MAX` and
+/// `usize::MAX * size_of::<u64>()` panics under overflow-checks (and wraps to
+/// a meaningless cost otherwise). The depth is caller-controlled query text, so
+/// this must never panic.
+///
+/// The cap is `2^(usize::BITS / 2)` so it is valid and leaves ample headroom on
+/// both 64-bit targets (`2^32`) and 32-bit ones such as wasm (`2^16`): even the
+/// largest per-row multiplier in this module keeps `cap * multiplier` well
+/// below `usize::MAX` on either width.
+const MAX_CARDINALITY_ESTIMATE: usize = 1 << (usize::BITS / 2);
+
+/// Convert an estimated (fractional, possibly non-finite) cardinality to a
+/// bounded `usize` in `[0, MAX_CARDINALITY_ESTIMATE]`.
+///
+/// `NaN` and non-positive values map to `0`; `+inf` and anything at or above
+/// the cap map to [`MAX_CARDINALITY_ESTIMATE`]. This is the single choke point
+/// for every `f64 → usize` cardinality cast in the cost model, so no downstream
+/// `cardinality * per_row_size` term can overflow.
+fn clamp_cardinality(value: f64) -> usize {
+    if value.is_nan() || value <= 0.0 {
+        0
+    } else if value >= MAX_CARDINALITY_ESTIMATE as f64 {
+        MAX_CARDINALITY_ESTIMATE
+    } else {
+        value as usize
+    }
+}
+
 // ── I/O and overhead factors ─────────────────────────────────────────────────
 
 /// Number of rows assumed per sequential I/O batch during a node scan.
@@ -534,12 +570,13 @@ impl CostModel {
             PhysicalOp::IndexedTraversal { input, depth, .. } => {
                 let input_card = self.estimate_cardinality(input, stats);
                 let avg_degree = stats.average_out_degree();
-                (input_card as f64 * avg_degree.powi(*depth as i32)) as usize
+                clamp_cardinality(input_card as f64 * avg_degree.powi(*depth as i32))
             }
             PhysicalOp::Filter { input, .. } => {
                 // Assume default selectivity when statistics are unavailable
-                (self.estimate_cardinality(input, stats) as f64 * DEFAULT_FILTER_SELECTIVITY)
-                    as usize
+                clamp_cardinality(
+                    self.estimate_cardinality(input, stats) as f64 * DEFAULT_FILTER_SELECTIVITY,
+                )
             }
             // A rerank emits at most `k` rows, never more than its input. Clamp
             // so an unbounded `k` (threshold filter) does not report usize::MAX.
@@ -557,7 +594,9 @@ impl CostModel {
             | PhysicalOp::Variables { input, .. } => self.estimate_cardinality(input, stats),
             PhysicalOp::Distinct { input } => {
                 // Assume default distinct ratio
-                (self.estimate_cardinality(input, stats) as f64 * DEFAULT_DISTINCT_RATIO) as usize
+                clamp_cardinality(
+                    self.estimate_cardinality(input, stats) as f64 * DEFAULT_DISTINCT_RATIO,
+                )
             }
             PhysicalOp::Count { .. } => 1,
             PhysicalOp::Aggregate {
@@ -568,20 +607,21 @@ impl CostModel {
                 } else {
                     // One row per distinct group; approximate with the default
                     // distinct ratio over the input cardinality (at least one).
-                    ((self.estimate_cardinality(input, stats) as f64 * DEFAULT_DISTINCT_RATIO)
-                        as usize)
-                        .max(1)
+                    clamp_cardinality(
+                        self.estimate_cardinality(input, stats) as f64 * DEFAULT_DISTINCT_RATIO,
+                    )
+                    .max(1)
                 }
             }
             PhysicalOp::HashJoin { left, right, .. } => {
                 // Assume default join selectivity of cross product
                 let left_card = self.estimate_cardinality(left, stats);
                 let right_card = self.estimate_cardinality(right, stats);
-                (left_card as f64 * right_card as f64 * DEFAULT_JOIN_SELECTIVITY) as usize
+                clamp_cardinality(left_card as f64 * right_card as f64 * DEFAULT_JOIN_SELECTIVITY)
             }
-            PhysicalOp::Union { left, right } => {
-                self.estimate_cardinality(left, stats) + self.estimate_cardinality(right, stats)
-            }
+            PhysicalOp::Union { left, right } => self
+                .estimate_cardinality(left, stats)
+                .saturating_add(self.estimate_cardinality(right, stats)),
             PhysicalOp::Intersect { left, right } => self
                 .estimate_cardinality(left, stats)
                 .min(self.estimate_cardinality(right, stats)),
@@ -721,8 +761,14 @@ impl CostModel {
             cpu: input_cost.cpu
                 + self.operation_costs.single_hop_traversal * input_card as f64 * traversal_factor,
             io: input_cost.io,
-            memory: input_cost.memory
-                + (input_card as f64 * traversal_factor) as usize * std::mem::size_of::<u64>(),
+            // `traversal_factor` is `average_out_degree.powi(depth)` and `depth`
+            // is caller-controlled query text, so the product can be `+inf`.
+            // Clamp the cardinality and multiply saturatingly so a large
+            // declared depth cannot overflow the memory term.
+            memory: input_cost.memory.saturating_add(
+                clamp_cardinality(input_card as f64 * traversal_factor)
+                    .saturating_mul(std::mem::size_of::<u64>()),
+            ),
             network: 0.0,
         }
     }
@@ -745,7 +791,9 @@ impl CostModel {
         Cost {
             cpu: input_cost.cpu + self.operation_costs.vector_similarity * input_card as f64,
             io: input_cost.io,
-            memory: input_cost.memory + retained * std::mem::size_of::<(u64, f32)>(),
+            memory: input_cost
+                .memory
+                .saturating_add(retained.saturating_mul(std::mem::size_of::<(u64, f32)>())),
             network: 0.0,
         }
     }
@@ -757,7 +805,9 @@ impl CostModel {
         Cost {
             cpu: input_cost.cpu + self.operation_costs.sort_per_element * nlogn,
             io: input_cost.io,
-            memory: input_cost.memory + input_card * std::mem::size_of::<u64>(),
+            memory: input_cost
+                .memory
+                .saturating_add(input_card.saturating_mul(std::mem::size_of::<u64>())),
             network: 0.0,
         }
     }
@@ -782,9 +832,14 @@ impl CostModel {
                 + self.operation_costs.hash_build * build_card as f64
                 + self.operation_costs.hash_probe * probe_card as f64,
             io: left_cost.io + right_cost.io,
-            memory: left_cost.memory
-                + right_cost.memory
-                + build_card * std::mem::size_of::<u64>() * 2,
+            memory: left_cost
+                .memory
+                .saturating_add(right_cost.memory)
+                .saturating_add(
+                    build_card
+                        .saturating_mul(std::mem::size_of::<u64>())
+                        .saturating_mul(2),
+                ),
             network: 0.0,
         }
     }

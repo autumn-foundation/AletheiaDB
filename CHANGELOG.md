@@ -85,6 +85,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can be short and still carry a `cursor` (Issue #3360).
 ### Fixed
 
+- A read-only query whose variable-length traversal named a large finite
+  maximum depth (e.g. `MATCH (a)-[:KNOWS*1..1000000]->(x)`, through the MCP
+  `query` tool, HTTP `POST /query`, `execute_aql` or `execute_cypher`) could
+  panic the planner's cost model with an arithmetic overflow. The fan-out
+  estimate `average_out_degree.powi(depth)` overflowed to `+inf`, which
+  saturated to `usize::MAX` and overflowed a `cardinality * row_size` memory
+  term. The cost model now clamps every cardinality estimate to a bound and
+  uses saturating arithmetic. Query results are unchanged.
 - A variable-length hop with a minimum of 0 includes the start node, in Cypher
   and AQL. `MATCH (c)-[:PARENT_OF*0..3]->(d)` left out `c` itself, and `*0`
   matched nothing (Issue #4202).

@@ -32,4 +32,5 @@ mod sql_table_labels;
 mod temporal_adjacency_reopen;
 mod version_id_seed_reopen;
 mod wal_config_reopen;
+mod warden_traversal_depth_cost;
 mod warden_window_limits;
