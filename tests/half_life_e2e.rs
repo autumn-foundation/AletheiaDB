@@ -1138,11 +1138,11 @@ fn backdated_correction_does_not_end_the_current_fact() {
     let fresh = db
         .fact_freshness(EntityId::Node(id), &HalfLifeOptions::default())
         .expect("freshness");
-    assert_eq!(fresh.age, Duration::from_secs(5 * 86_400));
+    assert_eq!(fresh.age, Duration::from_hours(5 * 24));
     let page = db
         .staleness_inventory(
             Cohort::NodeLabel("Person".into()),
-            StalenessThreshold::AbsoluteAge(Duration::from_secs(6 * 86_400)),
+            StalenessThreshold::AbsoluteAge(Duration::from_hours(6 * 24)),
             0,
             10,
             &HalfLifeOptions::default(),

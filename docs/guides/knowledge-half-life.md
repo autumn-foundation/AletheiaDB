@@ -27,6 +27,9 @@ Four read-only products fall out of that one measurement:
 - **Recheck schedules** (`recheck_schedule`) — which facts to check again, and
   when, given when each was last confirmed. See
   [below](#recheck-schedule-which-facts-should-i-check-again-and-when).
+- **Nowcasts** (`nowcast`) — how many facts began in a window, counting those
+  nobody has recorded yet. See
+  [below](#nowcast-how-much-of-last-week-have-i-not-heard-about-yet).
 
 It is a **pure read** over already-stored history: no writes, no storage-format
 change. Its result is fully determined by `(cohort, options, as-of transaction
@@ -136,6 +139,40 @@ that age to tell.
 
 It reads across namespaces and costs as much as a cold `knowledge_half_life`.
 
+## Nowcast: how much of last week have I not heard about yet?
+
+Facts are recorded some time after they begin, so a count over a recent window is
+too low. Every fact here has both dates. The nowcast learns from them how late this
+kind of fact arrives, and corrects the count.
+
+```rust
+use aletheiadb::experimental::temporal::half_life::{Cohort, NowcastQuery};
+
+let query = NowcastQuery::new(Cohort::NodeLabel("Incident".into()), monday, next_monday);
+let week = db.nowcast(&query)?;
+println!("{} incidents on record", week.recorded);
+if let Some(e) = &week.estimate {
+    println!("about {:.0} (± {:.0}) once all are in", e.expected, e.std_error);
+}
+// week.settled_at: when 95% of them will be on record
+// week.lags: the share recorded within each lag
+```
+
+- For a label or edge type, a fact is a record. For a property, it is a change of
+  the value: "how many prices changed last week?"
+- `estimate` is `None` when the history cannot support one: too few facts to learn
+  the lag from, or a window so recent that nothing in it could be on record yet. An
+  empty window is zero only once everything in it would have arrived.
+- Set `as_of_transaction_time` to a past time to get the nowcast as it read then,
+  and compare it with what was recorded since. That is how to tell if it works for
+  your data.
+- It needs writes that say when the fact began (`valid_from`). Without that, every
+  fact seems to be recorded at once and nothing is corrected.
+- It assumes that facts keep arriving as late as they used to. The limits are in the
+  [design plan](../plans/2026-12-26-nowcast.md#limits).
+
+It reads across namespaces and costs as much as a cold `knowledge_half_life`.
+
 ## Semantics & caveats
 
 - Cohort statistics are computed once per `(cohort, as-of)` and served from a
@@ -149,7 +186,8 @@ It reads across namespaces and costs as much as a cold `knowledge_half_life`.
 ## See also
 
 - Source: `src/experimental/temporal/half_life.rs`,
-  `src/experimental/temporal/half_life/recheck.rs`
+  `src/experimental/temporal/half_life/recheck.rs`,
+  `src/experimental/temporal/half_life/nowcast.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)
 - [Belief-Revision Audit](belief-revision.md) — the shared event oracle
 - [Temporal Drift Alarms demo](drift-alarms-demo.md)
