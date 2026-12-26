@@ -142,7 +142,7 @@
 
 use std::time::Duration;
 
-use super::belief_revision::{RevisionClass, classify};
+use super::belief_revision::{RevisionClass, classify_writes};
 use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::history::{EntityHistory, VersionInfo};
@@ -941,7 +941,7 @@ impl AletheiaDB {
             EntityId::Edge(id) => self.get_edge_history(id)?,
         };
         let visible = visible_versions(&history, as_of);
-        let Some(current) = visible.last().copied() else {
+        let Some(current) = current_version(&visible) else {
             return Err(invalid_argument(
                 "as_of_transaction_time",
                 format!(
@@ -1309,6 +1309,15 @@ fn visible_versions(history: &EntityHistory, as_of: Option<Timestamp>) -> Vec<&V
         .collect()
 }
 
+/// The write that set the entity's current state: the last one that is not a
+/// backfill, since a backfill only changes the past.
+fn current_version<'a>(visible: &[&'a VersionInfo]) -> Option<&'a VersionInfo> {
+    classify_writes(visible.iter().copied())
+        .filter(|write| !write.backfill)
+        .last()
+        .map(|write| write.version)
+}
+
 /// The wall-clock reference ("now") an analysis measures censored durations and
 /// current ages against.
 ///
@@ -1346,7 +1355,7 @@ fn process_entity_history(
     now_us: i64,
 ) -> Option<(Vec<Observation>, i64)> {
     let visible = visible_versions(history, as_of);
-    let current = visible.last().copied()?;
+    let current = current_version(&visible)?;
     if current.label != label {
         return None;
     }
@@ -1400,21 +1409,19 @@ fn lifespans_from_versions(visible: &[&VersionInfo], key: Option<&str>) -> Lifes
     // or `None` when no fact is currently live (before the property appears, or
     // after a retraction).
     let mut life_start: Option<i64> = None;
-    let mut max_prior_valid_from: Option<Timestamp> = None;
 
-    for i in 0..visible.len() {
-        let version = visible[i];
-        let predecessor = (i > 0).then(|| visible[i - 1]);
-        let class = classify(version, predecessor, max_prior_valid_from);
-        let valid_from = version.temporal.valid_time().start();
-        let valid_from_us = valid_from.wallclock();
+    // A backfill restates a past period, so it neither starts nor ends the
+    // lifespan of the current fact.
+    for write in classify_writes(visible.iter().copied()).filter(|write| !write.backfill) {
+        let (version, predecessor) = (write.version, write.predecessor);
+        let valid_from_us = version.temporal.valid_time().start().wallclock();
 
         if predecessor.is_none() {
             // Initial assertion: a lifespan begins iff the property is present
             // (always, for an entity cohort).
             life_start = key_present(version, key).then_some(valid_from_us);
         } else {
-            match class {
+            match write.class {
                 RevisionClass::WorldChange => {
                     // With no lifespan running, the write begins one whatever
                     // the version before it held.
@@ -1459,11 +1466,6 @@ fn lifespans_from_versions(visible: &[&VersionInfo], key: Option<&str>) -> Lifes
                 }
             }
         }
-
-        max_prior_valid_from = Some(match max_prior_valid_from {
-            Some(m) if m >= valid_from => m,
-            _ => valid_from,
-        });
     }
 
     Lifespans {

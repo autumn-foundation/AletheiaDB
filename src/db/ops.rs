@@ -10,6 +10,7 @@ use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{BiTemporalInterval, Timestamp};
 use crate::db::AletheiaDB;
 use crate::storage::current::{IncomingEdgesIter, OutgoingEdgesIter};
+use crate::storage::historical::NodeCandidates;
 use crate::storage::wal::WalOperation;
 
 /// How many candidate node ids the AS OF node-find scan reconstructs per
@@ -17,6 +18,10 @@ use crate::storage::wal::WalOperation;
 /// I/O during property reconstruction from pinning the guard -- and thereby
 /// blocking writers -- for the whole scan.
 const AS_OF_FIND_CHUNK_SIZE: usize = 4096;
+
+/// The smallest first chunk of an AS OF node find. A page with a small limit
+/// starts here, and each chunk doubles the size of the one before it.
+const AS_OF_FIND_FIRST_CHUNK: usize = 64;
 
 /// Result of a point-in-time (AS OF) node find (Issue #3236): the matching
 /// nodes plus a disclosure flag for candidate-set truncation.
@@ -38,11 +43,14 @@ pub struct NodesAtTime {
     pub sampled: bool,
 }
 
-impl NodesAtTime {
-    /// An empty, un-truncated result (e.g. for a never-interned label).
-    fn empty() -> Self {
-        Self::default()
-    }
+/// One page of an AS OF node find ([`AletheiaDB::find_nodes_page_at`]).
+#[derive(Debug, Default)]
+pub(crate) struct NodesPage {
+    /// The matching nodes, sorted by id.
+    pub(crate) nodes: Vec<Node>,
+    /// The id the next page starts at, when candidates may remain. `None` when
+    /// the scan read the last candidate.
+    pub(crate) resume_from: Option<u64>,
 }
 
 impl AletheiaDB {
@@ -1561,12 +1569,9 @@ impl AletheiaDB {
         )
     }
 
-    /// Shared implementation for the AS OF node-find methods: enumerate every
-    /// node that has ever had a version recorded (capped, see
-    /// [`find_nodes_at_time`](Self::find_nodes_at_time)), resolve each
-    /// candidate's version at the queried bi-temporal coordinate, and
-    /// reconstruct properties only for those whose *at-time* label matches,
-    /// then apply the optional exact-property filter.
+    /// Shared implementation for the AS OF node-find methods: every match of
+    /// [`find_nodes_page_at`](Self::find_nodes_page_at) from the first
+    /// candidate on.
     fn find_nodes_at_time_filtered(
         &self,
         label: &str,
@@ -1574,74 +1579,93 @@ impl AletheiaDB {
         valid_time: Timestamp,
         transaction_time: Timestamp,
     ) -> Result<NodesAtTime> {
+        let page = self.find_nodes_page_at(
+            label,
+            property_filter,
+            valid_time,
+            transaction_time,
+            0,
+            usize::MAX,
+        )?;
+        Ok(NodesAtTime {
+            nodes: page.nodes,
+            sampled: page.resume_from.is_some(),
+        })
+    }
+
+    /// Up to `limit` nodes that match at `(valid_time, transaction_time)`,
+    /// among the candidates whose id is `from` or higher, sorted by id.
+    ///
+    /// Candidates are every node that has ever had a version recorded. Unlike
+    /// the current-state label index, this set stays complete for nodes
+    /// deleted from current state, so anchoring both dimensions before a
+    /// deletion still recalls the node. One call reads at most
+    /// `max_schema_as_of_entities` candidates, the lowest ids first, and stops
+    /// at `limit` matches. Properties are reconstructed only for candidates
+    /// whose *at-time* label matches.
+    ///
+    /// Candidates are read in chunks, and each chunk takes the historical read
+    /// guard anew, so cold-tier I/O cannot pin the guard (and block writers)
+    /// for the entire scan. Recorded history is immutable and every candidate
+    /// is resolved at the same coordinate, so for a past `transaction_time`
+    /// the chunks agree with each other. With a `transaction_time` at or near
+    /// now, a write committed between chunks can be visible to later chunks
+    /// but not to earlier ones.
+    pub(crate) fn find_nodes_page_at(
+        &self,
+        label: &str,
+        property_filter: Option<(&str, &PropertyValue)>,
+        valid_time: Timestamp,
+        transaction_time: Timestamp,
+        from: u64,
+        limit: usize,
+    ) -> Result<NodesPage> {
         // A label (or property key) that has never been interned has never
         // been written anywhere -- current or historical -- so the result is
         // an empty set, never an error (mirroring `find_nodes_by_property`).
         let Some(label_id) = GLOBAL_INTERNER.get_id(label) else {
-            return Ok(NodesAtTime::empty());
+            return Ok(NodesPage::default());
         };
         let key_filter = match property_filter {
             Some((key, value)) => match GLOBAL_INTERNER.get_id(key) {
                 Some(key_id) => Some((key_id, value)),
-                None => return Ok(NodesAtTime::empty()),
+                None => return Ok(NodesPage::default()),
             },
             None => None,
         };
 
-        // Candidate set: every node that has ever had a version recorded.
-        // Unlike the current-state label index, this stays complete for nodes
-        // deleted from current state (deletion closes the version's
-        // transaction interval but the version head remains), so anchoring
-        // both dimensions before a deletion still recalls the node.
-        //
-        // The set is capped at the same configurable limit `schema_as_of`
-        // uses, keeping the lowest `cap` ids -- a deterministic subset, so
-        // pagination over a sampled result is still stable. Sorted so the
-        // result order (and thus pagination) is deterministic.
-        let (node_ids, sampled) = {
-            let historical = self.historical.read();
-            let mut ids = historical.versioned_node_ids();
-            let cap = historical.max_schema_as_of_entities();
-            drop(historical);
-            let sampled = crate::core::id::cap_ids(&mut ids, cap);
-            ids.sort_unstable();
-            (ids, sampled)
-        };
-
-        // Reconstruct in chunks, re-acquiring the historical read guard per
-        // chunk, so cold-tier I/O during property reconstruction cannot pin
-        // the guard (and block writers) for the entire scan. Recorded
-        // history is immutable and every candidate is resolved at the same
-        // fixed bi-temporal coordinate, so for a past `transaction_time`
-        // anchor the chunked scan is exactly as consistent as a
-        // single-acquisition scan. The only skew window is a
-        // `transaction_time` at/near now: a write committed between chunks
-        // can be visible to later chunks but not earlier ones -- the same
-        // race a caller already has against writes committed immediately
-        // before or after a single-acquisition call.
+        let mut candidates = NodeCandidates::starting_at(from, &self.historical.read());
+        let mut chunk_size = limit.clamp(AS_OF_FIND_FIRST_CHUNK, AS_OF_FIND_CHUNK_SIZE);
         let mut matches = Vec::new();
-        for chunk in node_ids.chunks(AS_OF_FIND_CHUNK_SIZE) {
-            let chunk_nodes = self
-                .historical
-                .read()
-                .get_nodes_at_time_with_label(chunk, label_id, valid_time, transaction_time)
+        loop {
+            let historical = self.historical.read();
+            let chunk = candidates.take(&historical, chunk_size);
+            if chunk.is_empty() {
+                return Ok(NodesPage {
+                    nodes: matches,
+                    resume_from: candidates.resume_from(&historical),
+                });
+            }
+            let chunk_nodes = historical
+                .get_nodes_at_time_with_label(&chunk, label_id, valid_time, transaction_time)
                 .record_error_metric()?;
-            for node in chunk_nodes {
-                if let Some((key_id, expected)) = &key_filter
-                    && !node
-                        .properties
+            drop(historical);
+            matches.extend(chunk_nodes.into_iter().filter(|node| {
+                key_filter.as_ref().is_none_or(|(key_id, expected)| {
+                    node.properties
                         .get_by_interned_key(key_id)
                         .is_some_and(|v| v == *expected)
-                {
-                    continue;
-                }
-                matches.push(node);
+                })
+            }));
+            if matches.len() >= limit {
+                matches.truncate(limit);
+                return Ok(NodesPage {
+                    resume_from: matches.last().map(|node| node.id.as_u64() + 1),
+                    nodes: matches,
+                });
             }
+            chunk_size = (chunk_size * 2).min(AS_OF_FIND_CHUNK_SIZE);
         }
-        Ok(NodesAtTime {
-            nodes: matches,
-            sampled,
-        })
     }
 
     // ========================================================================

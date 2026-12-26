@@ -1208,3 +1208,62 @@ fn age_runs_from_when_the_fact_began_not_from_its_last_restatement() {
 fn days(n: u64) -> Duration {
     Duration::from_secs(n * 86_400)
 }
+
+// ---- Backdated corrections (Issue #4195) -------------------------------------
+
+#[test]
+fn backdated_correction_does_not_end_the_current_fact() {
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let db = AletheiaDB::new().expect("db");
+
+    let id = make_person(&db, "Paris", T0);
+    clock.jump_to(T0 + 20 * DAY_US);
+    set_city(&db, id, "Lyon", T0 + 10 * DAY_US);
+    set_city(&db, id, "Paris-fixed", T0);
+    // A write that leaves `city` alone.
+    db.update_node_with_valid_time(
+        id,
+        PropertyMapBuilder::new().insert("job", "chef").build(),
+        Some(ts(T0 + 15 * DAY_US)),
+    )
+    .expect("update job");
+    // A key stated only for the past has no running lifespan.
+    db.update_node_with_valid_time(
+        id,
+        PropertyMapBuilder::new().insert("nick", "P").build(),
+        Some(ts(T0)),
+    )
+    .expect("backfill nick");
+
+    let counts = |cohort| {
+        let stats = db
+            .knowledge_half_life(cohort, &HalfLifeOptions::default())
+            .expect("stats");
+        (stats.event_count, stats.censored_count)
+    };
+    let property = |key: &str| Cohort::NodeProperty {
+        label: "Person".into(),
+        key: key.into(),
+    };
+    // Paris -> Lyon, then the job change; the last state is still open.
+    assert_eq!(counts(Cohort::NodeLabel("Person".into())), (2, 1));
+    assert_eq!(counts(property("city")), (1, 1));
+    assert_eq!(counts(property("nick")), (0, 0));
+
+    // The current fact dates from day 15, not from the backdated write.
+    let fresh = db
+        .fact_freshness(EntityId::Node(id), &HalfLifeOptions::default())
+        .expect("freshness");
+    assert_eq!(fresh.age, Duration::from_secs(5 * 86_400));
+    let page = db
+        .staleness_inventory(
+            Cohort::NodeLabel("Person".into()),
+            StalenessThreshold::AbsoluteAge(Duration::from_secs(6 * 86_400)),
+            0,
+            10,
+            &HalfLifeOptions::default(),
+        )
+        .expect("inventory");
+    assert_eq!(page.total_matching, 0);
+}

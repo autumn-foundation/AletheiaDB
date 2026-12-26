@@ -1269,7 +1269,7 @@ impl ResultIterator for TemporalNodeScanIterator {
 /// (Issues #550/#551) treats as "not in the result set" rather than a hard
 /// failure. A per-node lookup, where the caller explicitly named the id, keeps
 /// propagating these as errors.
-fn is_missing_at_time(err: &crate::core::error::Error) -> bool {
+pub(crate) fn is_missing_at_time(err: &crate::core::error::Error) -> bool {
     use crate::core::error::{Error, TemporalError};
     matches!(
         err,
@@ -6039,8 +6039,10 @@ impl ResultIterator for CountIterator {
 
 mod value_key;
 mod variables;
+mod vector_score;
 pub(crate) use value_key::ValueKey;
 pub use variables::VariableIterator;
+pub use vector_score::VectorScoreIterator;
 
 #[cfg(test)]
 mod aggregate_tests;

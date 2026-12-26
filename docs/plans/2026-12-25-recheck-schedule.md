@@ -55,8 +55,9 @@ nothing new about the present, so it does not move the date.
 The two read the same history, but `recheck_schedule` derives its own lifespans,
 and reports them in `stats`:
 
-- A backdated correction is read there as a retraction (Issue #4195). Here it
-  rewrites the past.
+- A backdated correction before a later value is left out there: it neither starts
+  nor ends a lifespan (Issue #4195). Here it rewrites the past, so it can split a
+  past lifespan in two.
 
 Both agree that a write that restates the same record does not end a lifespan.
 `knowledge_half_life` used to end one for a label or edge-type cohort (fixed in

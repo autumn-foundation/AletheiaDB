@@ -1,5 +1,14 @@
 use super::*;
 
+/// A page whose handler reported no row positions.
+fn source<'a>(tool: &'a str, args: &'a Value) -> PageSource<'a> {
+    PageSource {
+        tool,
+        args,
+        rows: PageRows::Contiguous,
+    }
+}
+
 fn budget_req(bytes: u64, priority: &[&str]) -> BudgetRequest {
     BudgetRequest {
         effective_bytes: bytes,
@@ -383,8 +392,13 @@ fn build_candidate(
             // budget/disclosure block) against `cap`, so the finalized response
             // is guaranteed to fit even though the budget block is appended
             // afterward (Issue #3353 F4).
-            let truncations =
-                truncate_arrays_to_fit(&mut value, tool, args, cap, budget, &sections_so_far);
+            let truncations = truncate_arrays_to_fit(
+                &mut value,
+                &source(tool, args),
+                cap,
+                budget,
+                &sections_so_far,
+            );
             sections_so_far.extend(truncations);
             sections = sections_so_far;
         }
@@ -574,7 +588,7 @@ mod ladder_equivalence {
                 None => json!({"max_response_bytes": cap}),
             };
             let expected = outcome(reference_shape_response(value.clone(), &budget, tool, &args));
-            let actual = outcome(shape_response(value, &budget, tool, &args));
+            let actual = outcome(shape_response(value, &budget, &source(tool, &args)));
             prop_assert_eq!(actual, expected);
         }
 
@@ -602,7 +616,7 @@ mod ladder_equivalence {
                 let budget = parse_budget(&args, DEFAULT_MAX_PRIORITY_PROPERTIES)
                     .expect("valid budget")
                     .expect("budget present");
-                shape_response(value.clone(), &budget, tool, &args)
+                shape_response(value.clone(), &budget, &source(tool, &args))
             };
             if let Err(err) = shape(tokens, bytes) {
                 let error = err.to_json();

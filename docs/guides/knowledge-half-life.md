@@ -58,6 +58,8 @@ Stating the same values again from a later valid time does not end a lifespan,
 whoever states them: the fact was checked and had not changed. The age that
 `fact_freshness` and `staleness_inventory` report also runs from when the fact
 began, not from when it was last stated.
+A backdated update that a later value follows changes only the past: it neither
+ends the current fact's lifespan nor dates it.
 
 ## Rust API
 

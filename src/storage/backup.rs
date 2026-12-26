@@ -1206,6 +1206,12 @@ pub(crate) fn materialize_to_dir(
     std::fs::write(&sentinel, b"")
         .map_err(|e| BackupError::Io(format!("failed to write restore sentinel: {e}")))?;
 
+    // The payload carries its own constraints. A set that an earlier replica
+    // left in this directory must not replace them (Issue #4160).
+    manager
+        .remove_replicated_constraints()
+        .map_err(|e| BackupError::Io(e.to_string()))?;
+
     // 1. String interner: NO process-global mutation.
     //
     // We deliberately DO NOT touch the process-global `GLOBAL_INTERNER` here.

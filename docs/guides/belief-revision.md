@@ -33,14 +33,20 @@ oldest-first:
 | Class | Rule |
 |-------|------|
 | `InitialAssertion` | the first visible version |
-| `Retraction` | the version's valid interval is **closed** (`valid_to != ∞`) — a delete tombstone or a valid-time retraction |
+| `Retraction` | the version's valid interval is **closed** (`valid_to != ∞`) by a delete or a valid-time retraction, not by a value that follows it |
 | `Reaffirmation` | value unchanged vs. predecessor **and** provenance `source` is present and differs |
 | `WorldChange` | value changed and `valid_from` advanced beyond every prior `valid_from` — the fact itself changed |
 | `Correction` | value changed but `valid_from` did **not** advance — a later transaction-time rewrite or backfill of a same-or-earlier valid period |
 
 Precedence is strict and evaluated top to bottom. A backfill of a previously
 unrecorded earlier interval is classified `Correction` (a deliberate reading of
-the acceptance criteria — there is no sixth `backfill` class).
+the acceptance criteria — there is no sixth `backfill` class). It is a
+`Correction` too when a later value already exists. Its valid interval is then
+closed: it ends where the later value begins.
+
+`changes` compares a revision with the entity's current state just before it.
+A backfill of a past period does not change the current state, so the next
+revision is compared with the write before the backfill.
 
 ## Rust API
 
