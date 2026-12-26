@@ -250,108 +250,150 @@
 <a href=#250 id=250 data-nosnippet>250</a>        }
 <a href=#251 id=251 data-nosnippet>251</a>    }
 <a href=#252 id=252 data-nosnippet>252</a>
-<a href=#253 id=253 data-nosnippet>253</a>    <span class="kw">fn </span>pop_recent(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;SnapshotMeta&gt; {
-<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">let </span>head = <span class="self">self</span>.recent.pop_front()<span class="question-mark">?</span>;
-<a href=#255 id=255 data-nosnippet>255</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(next) = <span class="self">self</span>.recent.front() {
-<a href=#256 id=256 data-nosnippet>256</a>            apply_changes(<span class="kw-2">&amp;mut </span><span class="self">self</span>.base, <span class="kw-2">&amp;</span>next.changes);
-<a href=#257 id=257 data-nosnippet>257</a>        }
-<a href=#258 id=258 data-nosnippet>258</a>        <span class="prelude-val">Some</span>(head.meta)
-<a href=#259 id=259 data-nosnippet>259</a>    }
-<a href=#260 id=260 data-nosnippet>260</a>
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="doccomment">/// Move the oldest recent snapshots to disk until the window holds.
-<a href=#262 id=262 data-nosnippet>262</a>    ///
-<a href=#263 id=263 data-nosnippet>263</a>    /// A failure leaves the snapshots in memory. The next try comes after
-<a href=#264 id=264 data-nosnippet>264</a>    /// `window` more snapshots.
-<a href=#265 id=265 data-nosnippet>265</a>    ///
-<a href=#266 id=266 data-nosnippet>266</a>    /// It moves at most `budget` snapshots. Returns `true` if more snapshots
-<a href=#267 id=267 data-nosnippet>267</a>    /// are over the window and no back-off stops the next try.
-<a href=#268 id=268 data-nosnippet>268</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>spill_excess(<span class="kw-2">&amp;mut </span><span class="self">self</span>, budget: usize) -&gt; bool {
-<a href=#269 id=269 data-nosnippet>269</a>        <span class="kw">let </span><span class="kw-2">mut </span>moved = <span class="number">0</span>;
-<a href=#270 id=270 data-nosnippet>270</a>        <span class="kw">while </span><span class="self">self</span>.recent.len() &gt; <span class="self">self</span>.window &amp;&amp; <span class="self">self</span>.recent.len() &gt;= <span class="self">self</span>.retry_at {
-<a href=#271 id=271 data-nosnippet>271</a>            <span class="kw">if </span>moved == budget {
-<a href=#272 id=272 data-nosnippet>272</a>                <span class="kw">return </span><span class="bool-val">true</span>;
-<a href=#273 id=273 data-nosnippet>273</a>            }
-<a href=#274 id=274 data-nosnippet>274</a>            moved += <span class="number">1</span>;
-<a href=#275 id=275 data-nosnippet>275</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.spill_one() {
-<a href=#276 id=276 data-nosnippet>276</a>                <span class="self">self</span>.spill_errors += <span class="number">1</span>;
-<a href=#277 id=277 data-nosnippet>277</a>                <span class="self">self</span>.retry_at = <span class="self">self</span>.recent.len() + <span class="self">self</span>.window;
-<a href=#278 id=278 data-nosnippet>278</a>                <span class="kw">if </span><span class="self">self</span>.spill_errors == <span class="number">1 </span>{
-<a href=#279 id=279 data-nosnippet>279</a>                    log_warning(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#280 id=280 data-nosnippet>280</a>                        <span class="string">"temporal vector snapshots stay in memory: spill failed: {e}"
-<a href=#281 id=281 data-nosnippet>281</a>                    </span>));
-<a href=#282 id=282 data-nosnippet>282</a>                }
-<a href=#283 id=283 data-nosnippet>283</a>                <span class="kw">return </span><span class="bool-val">false</span>;
-<a href=#284 id=284 data-nosnippet>284</a>            }
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="self">self</span>.retry_at = <span class="number">0</span>;
-<a href=#286 id=286 data-nosnippet>286</a>        }
-<a href=#287 id=287 data-nosnippet>287</a>        <span class="bool-val">false
-<a href=#288 id=288 data-nosnippet>288</a>    </span>}
-<a href=#289 id=289 data-nosnippet>289</a>
-<a href=#290 id=290 data-nosnippet>290</a>    <span class="kw">fn </span>spill_one(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(head) = <span class="self">self</span>.recent.front() <span class="kw">else </span>{
-<a href=#292 id=292 data-nosnippet>292</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#293 id=293 data-nosnippet>293</a>        };
-<a href=#294 id=294 data-nosnippet>294</a>        <span class="kw">let </span>disk = <span class="kw">match </span><span class="self">self</span>.disk.as_mut() {
-<a href=#295 id=295 data-nosnippet>295</a>            <span class="prelude-val">Some</span>(disk) =&gt; disk,
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.disk.insert(SpillStore::create(
-<a href=#297 id=297 data-nosnippet>297</a>                <span class="self">self</span>.spill_dir.as_deref(),
-<a href=#298 id=298 data-nosnippet>298</a>                <span class="self">self</span>.dims,
-<a href=#299 id=299 data-nosnippet>299</a>                <span class="self">self</span>.max_replay_records,
-<a href=#300 id=300 data-nosnippet>300</a>            )<span class="question-mark">?</span>),
-<a href=#301 id=301 data-nosnippet>301</a>        };
-<a href=#302 id=302 data-nosnippet>302</a>        disk.append(head.meta, <span class="kw-2">&amp;</span>head.changes, <span class="kw-2">&amp;</span><span class="self">self</span>.base)<span class="question-mark">?</span>;
-<a href=#303 id=303 data-nosnippet>303</a>        <span class="self">self</span>.pop_recent();
-<a href=#304 id=304 data-nosnippet>304</a>        <span class="prelude-val">Ok</span>(())
-<a href=#305 id=305 data-nosnippet>305</a>    }
-<a href=#306 id=306 data-nosnippet>306</a>
-<a href=#307 id=307 data-nosnippet>307</a>    <span class="doccomment">/// The full state at `pos`. Call [`StateSource::load`] after you release
-<a href=#308 id=308 data-nosnippet>308</a>    /// the timeline lock.
-<a href=#309 id=309 data-nosnippet>309</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>state_at(<span class="kw-2">&amp;</span><span class="self">self</span>, pos: usize) -&gt; <span class="prelude-ty">Result</span>&lt;StateSource&gt; {
-<a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">let </span>disk = <span class="self">self</span>.disk_len();
-<a href=#311 id=311 data-nosnippet>311</a>        <span class="kw">if </span>pos &lt; disk {
-<a href=#312 id=312 data-nosnippet>312</a>            <span class="kw">return </span><span class="self">self</span>.disk_store()<span class="question-mark">?</span>.state_at(pos).map(StateSource::Disk);
-<a href=#313 id=313 data-nosnippet>313</a>        }
-<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">let </span>i = pos - disk;
-<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">if </span>i &gt;= <span class="self">self</span>.recent.len() {
-<a href=#316 id=316 data-nosnippet>316</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(missing(pos));
-<a href=#317 id=317 data-nosnippet>317</a>        }
-<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.base.clone();
-<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">for </span>record <span class="kw">in </span><span class="self">self</span>.recent.range(<span class="number">1</span>..=i) {
-<a href=#320 id=320 data-nosnippet>320</a>            apply_changes(<span class="kw-2">&amp;mut </span>state, <span class="kw-2">&amp;</span>record.changes);
-<a href=#321 id=321 data-nosnippet>321</a>        }
-<a href=#322 id=322 data-nosnippet>322</a>        <span class="prelude-val">Ok</span>(StateSource::Memory(state))
-<a href=#323 id=323 data-nosnippet>323</a>    }
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a>    <span class="doccomment">/// The changes of the snapshot at `pos`, relative to the one before it.
-<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>changes_at(<span class="kw-2">&amp;</span><span class="self">self</span>, pos: usize) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;ChangeSet&gt;&gt; {
-<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">let </span>disk = <span class="self">self</span>.disk_len();
-<a href=#328 id=328 data-nosnippet>328</a>        <span class="kw">if </span>pos &lt; disk {
-<a href=#329 id=329 data-nosnippet>329</a>            <span class="kw">return </span><span class="self">self</span>.disk_store()<span class="question-mark">?</span>.changes_at(pos).map(Arc::new);
-<a href=#330 id=330 data-nosnippet>330</a>        }
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="self">self</span>.recent
-<a href=#332 id=332 data-nosnippet>332</a>            .get(pos - disk)
-<a href=#333 id=333 data-nosnippet>333</a>            .map(|r| Arc::clone(<span class="kw-2">&amp;</span>r.changes))
-<a href=#334 id=334 data-nosnippet>334</a>            .ok_or_else(|| missing(pos))
-<a href=#335 id=335 data-nosnippet>335</a>    }
-<a href=#336 id=336 data-nosnippet>336</a>
-<a href=#337 id=337 data-nosnippet>337</a>    <span class="kw">fn </span>disk_store(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="kw-2">&amp;</span>SpillStore&gt; {
-<a href=#338 id=338 data-nosnippet>338</a>        <span class="self">self</span>.disk
-<a href=#339 id=339 data-nosnippet>339</a>            .as_ref()
-<a href=#340 id=340 data-nosnippet>340</a>            .ok_or_else(|| VectorError::IndexError(<span class="string">"no disk tier"</span>.to_string()).into())
+<a href=#253 id=253 data-nosnippet>253</a>    <span class="doccomment">/// Compact the spill file, whatever its size.
+<a href=#254 id=254 data-nosnippet>254</a>    </span><span class="attr">#[cfg(test)]
+<a href=#255 id=255 data-nosnippet>255</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>compact_now(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="self">self</span>.disk.as_mut().map_or(<span class="prelude-val">Ok</span>(()), SpillStore::compact)
+<a href=#257 id=257 data-nosnippet>257</a>    }
+<a href=#258 id=258 data-nosnippet>258</a>
+<a href=#259 id=259 data-nosnippet>259</a>    <span class="kw">fn </span>pop_recent(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;SnapshotMeta&gt; {
+<a href=#260 id=260 data-nosnippet>260</a>        <span class="kw">let </span>head = <span class="self">self</span>.recent.pop_front()<span class="question-mark">?</span>;
+<a href=#261 id=261 data-nosnippet>261</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(next) = <span class="self">self</span>.recent.front() {
+<a href=#262 id=262 data-nosnippet>262</a>            apply_changes(<span class="kw-2">&amp;mut </span><span class="self">self</span>.base, <span class="kw-2">&amp;</span>next.changes);
+<a href=#263 id=263 data-nosnippet>263</a>        }
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="prelude-val">Some</span>(head.meta)
+<a href=#265 id=265 data-nosnippet>265</a>    }
+<a href=#266 id=266 data-nosnippet>266</a>
+<a href=#267 id=267 data-nosnippet>267</a>    <span class="doccomment">/// Move the oldest recent snapshots to disk until the window holds.
+<a href=#268 id=268 data-nosnippet>268</a>    ///
+<a href=#269 id=269 data-nosnippet>269</a>    /// A failure leaves the snapshots in memory. The next try comes after
+<a href=#270 id=270 data-nosnippet>270</a>    /// `window` more snapshots.
+<a href=#271 id=271 data-nosnippet>271</a>    ///
+<a href=#272 id=272 data-nosnippet>272</a>    /// It moves at most `budget` snapshots. Returns `true` if more snapshots
+<a href=#273 id=273 data-nosnippet>273</a>    /// are over the window and no back-off stops the next try.
+<a href=#274 id=274 data-nosnippet>274</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>spill_excess(<span class="kw-2">&amp;mut </span><span class="self">self</span>, budget: usize) -&gt; bool {
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">let </span><span class="kw-2">mut </span>moved = <span class="number">0</span>;
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">while </span><span class="self">self</span>.recent.len() &gt; <span class="self">self</span>.window &amp;&amp; <span class="self">self</span>.recent.len() &gt;= <span class="self">self</span>.retry_at {
+<a href=#277 id=277 data-nosnippet>277</a>            <span class="kw">if </span>moved == budget {
+<a href=#278 id=278 data-nosnippet>278</a>                <span class="kw">return </span><span class="bool-val">true</span>;
+<a href=#279 id=279 data-nosnippet>279</a>            }
+<a href=#280 id=280 data-nosnippet>280</a>            moved += <span class="number">1</span>;
+<a href=#281 id=281 data-nosnippet>281</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.spill_one() {
+<a href=#282 id=282 data-nosnippet>282</a>                <span class="self">self</span>.spill_errors += <span class="number">1</span>;
+<a href=#283 id=283 data-nosnippet>283</a>                <span class="self">self</span>.retry_at = <span class="self">self</span>.recent.len() + <span class="self">self</span>.window;
+<a href=#284 id=284 data-nosnippet>284</a>                <span class="kw">if </span><span class="self">self</span>.spill_errors == <span class="number">1 </span>{
+<a href=#285 id=285 data-nosnippet>285</a>                    log_warning(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#286 id=286 data-nosnippet>286</a>                        <span class="string">"temporal vector snapshots stay in memory: spill failed: {e}"
+<a href=#287 id=287 data-nosnippet>287</a>                    </span>));
+<a href=#288 id=288 data-nosnippet>288</a>                }
+<a href=#289 id=289 data-nosnippet>289</a>                <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#290 id=290 data-nosnippet>290</a>            }
+<a href=#291 id=291 data-nosnippet>291</a>            <span class="self">self</span>.retry_at = <span class="number">0</span>;
+<a href=#292 id=292 data-nosnippet>292</a>        }
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="bool-val">false
+<a href=#294 id=294 data-nosnippet>294</a>    </span>}
+<a href=#295 id=295 data-nosnippet>295</a>
+<a href=#296 id=296 data-nosnippet>296</a>    <span class="kw">fn </span>spill_one(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(head) = <span class="self">self</span>.recent.front() <span class="kw">else </span>{
+<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#299 id=299 data-nosnippet>299</a>        };
+<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">let </span>disk = <span class="kw">match </span><span class="self">self</span>.disk.as_mut() {
+<a href=#301 id=301 data-nosnippet>301</a>            <span class="prelude-val">Some</span>(disk) =&gt; disk,
+<a href=#302 id=302 data-nosnippet>302</a>            <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.disk.insert(SpillStore::create(
+<a href=#303 id=303 data-nosnippet>303</a>                <span class="self">self</span>.spill_dir.as_deref(),
+<a href=#304 id=304 data-nosnippet>304</a>                <span class="self">self</span>.dims,
+<a href=#305 id=305 data-nosnippet>305</a>                <span class="self">self</span>.max_replay_records,
+<a href=#306 id=306 data-nosnippet>306</a>            )<span class="question-mark">?</span>),
+<a href=#307 id=307 data-nosnippet>307</a>        };
+<a href=#308 id=308 data-nosnippet>308</a>        disk.append(head.meta, <span class="kw-2">&amp;</span>head.changes, <span class="kw-2">&amp;</span><span class="self">self</span>.base)<span class="question-mark">?</span>;
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="self">self</span>.pop_recent();
+<a href=#310 id=310 data-nosnippet>310</a>        <span class="prelude-val">Ok</span>(())
+<a href=#311 id=311 data-nosnippet>311</a>    }
+<a href=#312 id=312 data-nosnippet>312</a>
+<a href=#313 id=313 data-nosnippet>313</a>    <span class="doccomment">/// The full state at `pos`. Call [`StateSource::load`] after you release
+<a href=#314 id=314 data-nosnippet>314</a>    /// the timeline lock.
+<a href=#315 id=315 data-nosnippet>315</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>state_at(<span class="kw-2">&amp;</span><span class="self">self</span>, pos: usize) -&gt; <span class="prelude-ty">Result</span>&lt;StateSource&gt; {
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">let </span>disk = <span class="self">self</span>.disk_len();
+<a href=#317 id=317 data-nosnippet>317</a>        <span class="kw">if </span>pos &lt; disk {
+<a href=#318 id=318 data-nosnippet>318</a>            <span class="kw">return </span><span class="self">self</span>.disk_store()<span class="question-mark">?</span>.state_at(pos).map(StateSource::Disk);
+<a href=#319 id=319 data-nosnippet>319</a>        }
+<a href=#320 id=320 data-nosnippet>320</a>        <span class="kw">let </span>i = pos - disk;
+<a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">if </span>i &gt;= <span class="self">self</span>.recent.len() {
+<a href=#322 id=322 data-nosnippet>322</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(missing(pos));
+<a href=#323 id=323 data-nosnippet>323</a>        }
+<a href=#324 id=324 data-nosnippet>324</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.base.clone();
+<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw">for </span>record <span class="kw">in </span><span class="self">self</span>.recent.range(<span class="number">1</span>..=i) {
+<a href=#326 id=326 data-nosnippet>326</a>            apply_changes(<span class="kw-2">&amp;mut </span>state, <span class="kw-2">&amp;</span>record.changes);
+<a href=#327 id=327 data-nosnippet>327</a>        }
+<a href=#328 id=328 data-nosnippet>328</a>        <span class="prelude-val">Ok</span>(StateSource::Memory(state))
+<a href=#329 id=329 data-nosnippet>329</a>    }
+<a href=#330 id=330 data-nosnippet>330</a>
+<a href=#331 id=331 data-nosnippet>331</a>    <span class="doccomment">/// The changes of the snapshot at `pos`, relative to the one before it.
+<a href=#332 id=332 data-nosnippet>332</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>changes_at(<span class="kw-2">&amp;</span><span class="self">self</span>, pos: usize) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;ChangeSet&gt;&gt; {
+<a href=#333 id=333 data-nosnippet>333</a>        <span class="kw">let </span>disk = <span class="self">self</span>.disk_len();
+<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">if </span>pos &lt; disk {
+<a href=#335 id=335 data-nosnippet>335</a>            <span class="kw">return </span><span class="self">self</span>.disk_store()<span class="question-mark">?</span>.changes_at(pos).map(Arc::new);
+<a href=#336 id=336 data-nosnippet>336</a>        }
+<a href=#337 id=337 data-nosnippet>337</a>        <span class="self">self</span>.recent
+<a href=#338 id=338 data-nosnippet>338</a>            .get(pos - disk)
+<a href=#339 id=339 data-nosnippet>339</a>            .map(|r| Arc::clone(<span class="kw-2">&amp;</span>r.changes))
+<a href=#340 id=340 data-nosnippet>340</a>            .ok_or_else(|| missing(pos))
 <a href=#341 id=341 data-nosnippet>341</a>    }
-<a href=#342 id=342 data-nosnippet>342</a>}
-<a href=#343 id=343 data-nosnippet>343</a>
-<a href=#344 id=344 data-nosnippet>344</a><span class="kw">fn </span>log_warning(message: <span class="kw-2">&amp;</span>str) {
-<a href=#345 id=345 data-nosnippet>345</a>    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
-<a href=#346 id=346 data-nosnippet>346</a>    </span><span class="macro">tracing::warn!</span>(<span class="string">"{}"</span>, message);
-<a href=#347 id=347 data-nosnippet>347</a>    <span class="attr">#[cfg(not(feature = <span class="string">"observability"</span>))]
-<a href=#348 id=348 data-nosnippet>348</a>    </span><span class="macro">eprintln!</span>(<span class="string">"WARNING: {message}"</span>);
-<a href=#349 id=349 data-nosnippet>349</a>}
-<a href=#350 id=350 data-nosnippet>350</a>
-<a href=#351 id=351 data-nosnippet>351</a><span class="kw">fn </span>missing(pos: usize) -&gt; <span class="kw">crate</span>::core::error::Error {
-<a href=#352 id=352 data-nosnippet>352</a>    VectorError::IndexError(<span class="macro">format!</span>(<span class="string">"no snapshot at position {pos}"</span>)).into()
-<a href=#353 id=353 data-nosnippet>353</a>}
-<a href=#354 id=354 data-nosnippet>354</a>
-<a href=#355 id=355 data-nosnippet>355</a><span class="attr">#[cfg(test)]
-<a href=#356 id=356 data-nosnippet>356</a></span><span class="kw">mod </span>tests;
+<a href=#342 id=342 data-nosnippet>342</a>
+<a href=#343 id=343 data-nosnippet>343</a>    <span class="doccomment">/// The vector of `node` in the snapshot at `pos`, if it has one. Unlike
+<a href=#344 id=344 data-nosnippet>344</a>    /// [`state_at`](Self::state_at), it reads no vector of another node.
+<a href=#345 id=345 data-nosnippet>345</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>node_vector_at(<span class="kw-2">&amp;</span><span class="self">self</span>, pos: usize, node: NodeId) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Arc&lt;[f32]&gt;&gt;&gt; {
+<a href=#346 id=346 data-nosnippet>346</a>        <span class="kw">let </span>disk = <span class="self">self</span>.disk_len();
+<a href=#347 id=347 data-nosnippet>347</a>        <span class="kw">if </span>pos &lt; disk {
+<a href=#348 id=348 data-nosnippet>348</a>            <span class="kw">return </span><span class="self">self</span>.disk_store()<span class="question-mark">?</span>.node_vector_at(pos, node);
+<a href=#349 id=349 data-nosnippet>349</a>        }
+<a href=#350 id=350 data-nosnippet>350</a>        <span class="kw">let </span>i = pos - disk;
+<a href=#351 id=351 data-nosnippet>351</a>        <span class="kw">if </span>i &gt;= <span class="self">self</span>.recent.len() {
+<a href=#352 id=352 data-nosnippet>352</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(missing(pos));
+<a href=#353 id=353 data-nosnippet>353</a>        }
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="comment">// `base` already holds the changes of the first recent record.
+<a href=#355 id=355 data-nosnippet>355</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>newest_first = <span class="self">self</span>.recent.range(<span class="number">1</span>..=i).rev();
+<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw">let </span>vector = newest_first
+<a href=#357 id=357 data-nosnippet>357</a>            .find_map(|record| record.changes.get(<span class="kw-2">&amp;</span>node))
+<a href=#358 id=358 data-nosnippet>358</a>            .map_or_else(|| <span class="self">self</span>.base.get(<span class="kw-2">&amp;</span>node).cloned(), Clone::clone);
+<a href=#359 id=359 data-nosnippet>359</a>        <span class="prelude-val">Ok</span>(vector)
+<a href=#360 id=360 data-nosnippet>360</a>    }
+<a href=#361 id=361 data-nosnippet>361</a>
+<a href=#362 id=362 data-nosnippet>362</a>    <span class="doccomment">/// What the snapshot at `pos` did to `node`, relative to the one before
+<a href=#363 id=363 data-nosnippet>363</a>    /// it. `None` means "nothing"; `Some(None)` means "no vector now".
+<a href=#364 id=364 data-nosnippet>364</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>node_change_at(
+<a href=#365 id=365 data-nosnippet>365</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#366 id=366 data-nosnippet>366</a>        pos: usize,
+<a href=#367 id=367 data-nosnippet>367</a>        node: NodeId,
+<a href=#368 id=368 data-nosnippet>368</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Option</span>&lt;Arc&lt;[f32]&gt;&gt;&gt;&gt; {
+<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">let </span>disk = <span class="self">self</span>.disk_len();
+<a href=#370 id=370 data-nosnippet>370</a>        <span class="kw">if </span>pos &lt; disk {
+<a href=#371 id=371 data-nosnippet>371</a>            <span class="kw">return </span><span class="self">self</span>.disk_store()<span class="question-mark">?</span>.node_change_at(pos, node);
+<a href=#372 id=372 data-nosnippet>372</a>        }
+<a href=#373 id=373 data-nosnippet>373</a>        <span class="self">self</span>.recent
+<a href=#374 id=374 data-nosnippet>374</a>            .get(pos - disk)
+<a href=#375 id=375 data-nosnippet>375</a>            .map(|r| r.changes.get(<span class="kw-2">&amp;</span>node).cloned())
+<a href=#376 id=376 data-nosnippet>376</a>            .ok_or_else(|| missing(pos))
+<a href=#377 id=377 data-nosnippet>377</a>    }
+<a href=#378 id=378 data-nosnippet>378</a>
+<a href=#379 id=379 data-nosnippet>379</a>    <span class="kw">fn </span>disk_store(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="kw-2">&amp;</span>SpillStore&gt; {
+<a href=#380 id=380 data-nosnippet>380</a>        <span class="self">self</span>.disk
+<a href=#381 id=381 data-nosnippet>381</a>            .as_ref()
+<a href=#382 id=382 data-nosnippet>382</a>            .ok_or_else(|| VectorError::IndexError(<span class="string">"no disk tier"</span>.to_string()).into())
+<a href=#383 id=383 data-nosnippet>383</a>    }
+<a href=#384 id=384 data-nosnippet>384</a>}
+<a href=#385 id=385 data-nosnippet>385</a>
+<a href=#386 id=386 data-nosnippet>386</a><span class="kw">fn </span>log_warning(message: <span class="kw-2">&amp;</span>str) {
+<a href=#387 id=387 data-nosnippet>387</a>    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
+<a href=#388 id=388 data-nosnippet>388</a>    </span><span class="macro">tracing::warn!</span>(<span class="string">"{}"</span>, message);
+<a href=#389 id=389 data-nosnippet>389</a>    <span class="attr">#[cfg(not(feature = <span class="string">"observability"</span>))]
+<a href=#390 id=390 data-nosnippet>390</a>    </span><span class="macro">eprintln!</span>(<span class="string">"WARNING: {message}"</span>);
+<a href=#391 id=391 data-nosnippet>391</a>}
+<a href=#392 id=392 data-nosnippet>392</a>
+<a href=#393 id=393 data-nosnippet>393</a><span class="kw">fn </span>missing(pos: usize) -&gt; <span class="kw">crate</span>::core::error::Error {
+<a href=#394 id=394 data-nosnippet>394</a>    VectorError::IndexError(<span class="macro">format!</span>(<span class="string">"no snapshot at position {pos}"</span>)).into()
+<a href=#395 id=395 data-nosnippet>395</a>}
+<a href=#396 id=396 data-nosnippet>396</a>
+<a href=#397 id=397 data-nosnippet>397</a><span class="attr">#[cfg(test)]
+<a href=#398 id=398 data-nosnippet>398</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

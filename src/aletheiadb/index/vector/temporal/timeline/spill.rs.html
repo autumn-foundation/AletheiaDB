@@ -348,276 +348,328 @@
 <a href=#348 id=348 data-nosnippet>348</a>        <span class="prelude-val">Ok</span>(changes)
 <a href=#349 id=349 data-nosnippet>349</a>    }
 <a href=#350 id=350 data-nosnippet>350</a>
-<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">fn </span>base_locations(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Locations&gt; {
-<a href=#352 id=352 data-nosnippet>352</a>        <span class="self">self</span>.base.as_ref().or(<span class="self">self</span>.tail.as_ref())
-<a href=#353 id=353 data-nosnippet>353</a>    }
-<a href=#354 id=354 data-nosnippet>354</a>
-<a href=#355 id=355 data-nosnippet>355</a>    <span class="kw">fn </span>locations_at(<span class="kw-2">&amp;</span><span class="self">self</span>, index: usize) -&gt; <span class="prelude-ty">Result</span>&lt;Locations&gt; {
-<a href=#356 id=356 data-nosnippet>356</a>        <span class="self">self</span>.record(index)<span class="question-mark">?</span>;
-<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">let </span>checkpoint = (<span class="number">1</span>..=index)
-<a href=#358 id=358 data-nosnippet>358</a>            .rev()
-<a href=#359 id=359 data-nosnippet>359</a>            .find_map(|i| <span class="self">self</span>.records[i].checkpoint_at.map(|at| (i, at)));
-<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>locations, from) = <span class="kw">match </span>checkpoint {
-<a href=#361 id=361 data-nosnippet>361</a>            <span class="prelude-val">Some</span>((i, at)) =&gt; (<span class="self">self</span>.read_block(at)<span class="question-mark">?</span>.into_iter().collect(), i + <span class="number">1</span>),
-<a href=#362 id=362 data-nosnippet>362</a>            <span class="prelude-val">None </span>=&gt; (<span class="self">self</span>.base_locations().cloned().unwrap_or_default(), <span class="number">1</span>),
-<a href=#363 id=363 data-nosnippet>363</a>        };
-<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">for </span>record <span class="kw">in </span><span class="self">self</span>.records.range(from..=index) {
-<a href=#365 id=365 data-nosnippet>365</a>            <span class="kw">for </span>(node, loc) <span class="kw">in </span><span class="self">self</span>.read_block(record.changes_at)<span class="question-mark">? </span>{
-<a href=#366 id=366 data-nosnippet>366</a>                <span class="kw">if </span>loc == ABSENT {
-<a href=#367 id=367 data-nosnippet>367</a>                    locations.remove(<span class="kw-2">&amp;</span>node);
-<a href=#368 id=368 data-nosnippet>368</a>                } <span class="kw">else </span>{
-<a href=#369 id=369 data-nosnippet>369</a>                    locations.insert(node, loc);
-<a href=#370 id=370 data-nosnippet>370</a>                }
-<a href=#371 id=371 data-nosnippet>371</a>            }
-<a href=#372 id=372 data-nosnippet>372</a>        }
-<a href=#373 id=373 data-nosnippet>373</a>        <span class="prelude-val">Ok</span>(locations)
-<a href=#374 id=374 data-nosnippet>374</a>    }
-<a href=#375 id=375 data-nosnippet>375</a>
-<a href=#376 id=376 data-nosnippet>376</a>    <span class="kw">fn </span>record(<span class="kw-2">&amp;</span><span class="self">self</span>, index: usize) -&gt; <span class="prelude-ty">Result</span>&lt;DiskRecord&gt; {
-<a href=#377 id=377 data-nosnippet>377</a>        <span class="self">self</span>.records.get(index).copied().ok_or_else(|| {
-<a href=#378 id=378 data-nosnippet>378</a>            StorageError::CorruptedData(<span class="macro">format!</span>(<span class="string">"no spilled snapshot at {index}"</span>)).into()
-<a href=#379 id=379 data-nosnippet>379</a>        })
-<a href=#380 id=380 data-nosnippet>380</a>    }
-<a href=#381 id=381 data-nosnippet>381</a>
-<a href=#382 id=382 data-nosnippet>382</a>    <span class="kw">fn </span>push_payload(<span class="kw-2">&amp;</span><span class="self">self</span>, buf: <span class="kw-2">&amp;mut </span>Vec&lt;u8&gt;, vector: <span class="kw-2">&amp;</span>[f32]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">if </span>vector.len() != <span class="self">self</span>.dims {
-<a href=#384 id=384 data-nosnippet>384</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::CorruptedData(<span class="macro">format!</span>(
-<a href=#385 id=385 data-nosnippet>385</a>                <span class="string">"spill vector has {} dimensions, expected {}"</span>,
-<a href=#386 id=386 data-nosnippet>386</a>                vector.len(),
-<a href=#387 id=387 data-nosnippet>387</a>                <span class="self">self</span>.dims
-<a href=#388 id=388 data-nosnippet>388</a>            ))
-<a href=#389 id=389 data-nosnippet>389</a>            .into());
-<a href=#390 id=390 data-nosnippet>390</a>        }
-<a href=#391 id=391 data-nosnippet>391</a>        <span class="attr">#[cfg(target_endian = <span class="string">"little"</span>)]
-<a href=#392 id=392 data-nosnippet>392</a>        </span>buf.extend_from_slice(bytemuck::cast_slice(vector));
-<a href=#393 id=393 data-nosnippet>393</a>        <span class="attr">#[cfg(not(target_endian = <span class="string">"little"</span>))]
-<a href=#394 id=394 data-nosnippet>394</a>        </span><span class="kw">for </span>x <span class="kw">in </span>vector {
-<a href=#395 id=395 data-nosnippet>395</a>            buf.extend_from_slice(<span class="kw-2">&amp;</span>x.to_le_bytes());
-<a href=#396 id=396 data-nosnippet>396</a>        }
-<a href=#397 id=397 data-nosnippet>397</a>        <span class="prelude-val">Ok</span>(())
-<a href=#398 id=398 data-nosnippet>398</a>    }
-<a href=#399 id=399 data-nosnippet>399</a>
-<a href=#400 id=400 data-nosnippet>400</a>    <span class="kw">fn </span>read_block(<span class="kw-2">&amp;</span><span class="self">self</span>, at: u64) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, u64)&gt;&gt; {
-<a href=#401 id=401 data-nosnippet>401</a>        read_block(<span class="kw-2">&amp;mut </span><span class="self">self</span>.file.lock(), <span class="self">self</span>.len, at)
-<a href=#402 id=402 data-nosnippet>402</a>    }
-<a href=#403 id=403 data-nosnippet>403</a>
-<a href=#404 id=404 data-nosnippet>404</a>    <span class="kw">fn </span>write_at(<span class="kw-2">&amp;</span><span class="self">self</span>, at: u64, buf: <span class="kw-2">&amp;</span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span><span class="kw-2">mut </span>file = <span class="self">self</span>.file.lock();
-<a href=#406 id=406 data-nosnippet>406</a>        file.seek(SeekFrom::Start(at)).map_err(io_error)<span class="question-mark">?</span>;
-<a href=#407 id=407 data-nosnippet>407</a>        file.write_all(buf).map_err(io_error)
-<a href=#408 id=408 data-nosnippet>408</a>    }
-<a href=#409 id=409 data-nosnippet>409</a>
-<a href=#410 id=410 data-nosnippet>410</a>    <span class="doccomment">/// Write the live data to a new file and delete the old file.
-<a href=#411 id=411 data-nosnippet>411</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>compact(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">let </span>generation = <span class="self">self</span>.generation + <span class="number">1</span>;
-<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw">let </span>path = file_path(<span class="kw-2">&amp;</span><span class="self">self</span>.dir, <span class="self">self</span>.file_id, generation);
-<a href=#414 id=414 data-nosnippet>414</a>        <span class="kw">let </span><span class="kw-2">mut </span>file = create_file(<span class="kw-2">&amp;</span>path, <span class="self">self</span>.dims)<span class="question-mark">?</span>;
-<a href=#415 id=415 data-nosnippet>415</a>        <span class="kw">let </span>(records, base, tail, len) = <span class="kw">match </span><span class="self">self</span>.copy_live(<span class="kw-2">&amp;mut </span>file) {
-<a href=#416 id=416 data-nosnippet>416</a>            <span class="prelude-val">Ok</span>(parts) =&gt; parts,
-<a href=#417 id=417 data-nosnippet>417</a>            <span class="prelude-val">Err</span>(e) =&gt; {
-<a href=#418 id=418 data-nosnippet>418</a>                drop(file);
-<a href=#419 id=419 data-nosnippet>419</a>                <span class="kw">let _ </span>= std::fs::remove_file(<span class="kw-2">&amp;</span>path);
-<a href=#420 id=420 data-nosnippet>420</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(e);
-<a href=#421 id=421 data-nosnippet>421</a>            }
-<a href=#422 id=422 data-nosnippet>422</a>        };
-<a href=#423 id=423 data-nosnippet>423</a>        <span class="kw">let </span>old = file_path(<span class="kw-2">&amp;</span><span class="self">self</span>.dir, <span class="self">self</span>.file_id, <span class="self">self</span>.generation);
-<a href=#424 id=424 data-nosnippet>424</a>        <span class="self">self</span>.file = Arc::new(Mutex::new(file));
-<a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">let _ </span>= std::fs::remove_file(old);
-<a href=#426 id=426 data-nosnippet>426</a>        <span class="self">self</span>.generation = generation;
-<a href=#427 id=427 data-nosnippet>427</a>        <span class="self">self</span>.records = records;
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="self">self</span>.base = base;
-<a href=#429 id=429 data-nosnippet>429</a>        <span class="self">self</span>.tail = tail;
-<a href=#430 id=430 data-nosnippet>430</a>        <span class="self">self</span>.len = len;
-<a href=#431 id=431 data-nosnippet>431</a>        <span class="self">self</span>.garbage = <span class="number">0</span>;
-<a href=#432 id=432 data-nosnippet>432</a>        <span class="prelude-val">Ok</span>(())
-<a href=#433 id=433 data-nosnippet>433</a>    }
-<a href=#434 id=434 data-nosnippet>434</a>
-<a href=#435 id=435 data-nosnippet>435</a>    <span class="attr">#[allow(clippy::type_complexity)]
-<a href=#436 id=436 data-nosnippet>436</a>    </span><span class="kw">fn </span>copy_live(
-<a href=#437 id=437 data-nosnippet>437</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#438 id=438 data-nosnippet>438</a>        out: <span class="kw-2">&amp;mut </span>File,
-<a href=#439 id=439 data-nosnippet>439</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(
-<a href=#440 id=440 data-nosnippet>440</a>        VecDeque&lt;DiskRecord&gt;,
-<a href=#441 id=441 data-nosnippet>441</a>        <span class="prelude-ty">Option</span>&lt;Locations&gt;,
-<a href=#442 id=442 data-nosnippet>442</a>        <span class="prelude-ty">Option</span>&lt;Locations&gt;,
-<a href=#443 id=443 data-nosnippet>443</a>        u64,
-<a href=#444 id=444 data-nosnippet>444</a>    )&gt; {
-<a href=#445 id=445 data-nosnippet>445</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(old_base) = <span class="self">self</span>.base_locations() <span class="kw">else </span>{
-<a href=#446 id=446 data-nosnippet>446</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>((VecDeque::new(), <span class="prelude-val">None</span>, <span class="prelude-val">None</span>, HEADER_LEN));
-<a href=#447 id=447 data-nosnippet>447</a>        };
-<a href=#448 id=448 data-nosnippet>448</a>        <span class="kw">let </span><span class="kw-2">mut </span>source = <span class="self">self</span>.file.lock();
-<a href=#449 id=449 data-nosnippet>449</a>        <span class="kw">let </span><span class="kw-2">mut </span>writer = std::io::BufWriter::new(out);
-<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw">let </span><span class="kw-2">mut </span>pos = HEADER_LEN;
-<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">let </span><span class="kw-2">mut </span>moved: HashMap&lt;u64, u64&gt; = HashMap::new();
-<a href=#452 id=452 data-nosnippet>452</a>        <span class="kw">let </span><span class="kw-2">mut </span>copy = |loc: u64,
-<a href=#453 id=453 data-nosnippet>453</a>                        source: <span class="kw-2">&amp;mut </span>File,
-<a href=#454 id=454 data-nosnippet>454</a>                        writer: <span class="kw-2">&amp;mut </span>std::io::BufWriter&lt;<span class="kw-2">&amp;mut </span>File&gt;,
-<a href=#455 id=455 data-nosnippet>455</a>                        pos: <span class="kw-2">&amp;mut </span>u64|
-<a href=#456 id=456 data-nosnippet>456</a>         -&gt; <span class="prelude-ty">Result</span>&lt;u64&gt; {
-<a href=#457 id=457 data-nosnippet>457</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(new) = moved.get(<span class="kw-2">&amp;</span>loc) {
-<a href=#458 id=458 data-nosnippet>458</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="kw-2">*</span>new);
-<a href=#459 id=459 data-nosnippet>459</a>            }
-<a href=#460 id=460 data-nosnippet>460</a>            <span class="kw">let </span><span class="kw-2">mut </span>bytes = <span class="macro">vec!</span>[<span class="number">0u8</span>; <span class="self">self</span>.dims * <span class="number">4</span>];
-<a href=#461 id=461 data-nosnippet>461</a>            read_exact_at(source, loc, <span class="kw-2">&amp;mut </span>bytes)<span class="question-mark">?</span>;
-<a href=#462 id=462 data-nosnippet>462</a>            writer.write_all(<span class="kw-2">&amp;</span>bytes).map_err(io_error)<span class="question-mark">?</span>;
-<a href=#463 id=463 data-nosnippet>463</a>            <span class="kw">let </span>new = <span class="kw-2">*</span>pos;
-<a href=#464 id=464 data-nosnippet>464</a>            <span class="kw-2">*</span>pos += bytes.len() <span class="kw">as </span>u64;
-<a href=#465 id=465 data-nosnippet>465</a>            moved.insert(loc, new);
-<a href=#466 id=466 data-nosnippet>466</a>            <span class="prelude-val">Ok</span>(new)
-<a href=#467 id=467 data-nosnippet>467</a>        };
-<a href=#468 id=468 data-nosnippet>468</a>
-<a href=#469 id=469 data-nosnippet>469</a>        <span class="kw">let </span><span class="kw-2">mut </span>base = Locations::default();
-<a href=#470 id=470 data-nosnippet>470</a>        <span class="kw">for </span>(node, loc) <span class="kw">in </span>old_base {
-<a href=#471 id=471 data-nosnippet>471</a>            base.insert(<span class="kw-2">*</span>node, copy(<span class="kw-2">*</span>loc, <span class="kw-2">&amp;mut </span>source, <span class="kw-2">&amp;mut </span>writer, <span class="kw-2">&amp;mut </span>pos)<span class="question-mark">?</span>);
-<a href=#472 id=472 data-nosnippet>472</a>        }
-<a href=#473 id=473 data-nosnippet>473</a>        <span class="kw">let </span><span class="kw-2">mut </span>running = base.clone();
-<a href=#474 id=474 data-nosnippet>474</a>        <span class="kw">let </span><span class="kw-2">mut </span>records = VecDeque::with_capacity(<span class="self">self</span>.records.len());
-<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">for </span>(i, record) <span class="kw">in </span><span class="self">self</span>.records.iter().enumerate() {
-<a href=#476 id=476 data-nosnippet>476</a>            <span class="kw">let </span><span class="kw-2">mut </span>entries = read_block(<span class="kw-2">&amp;mut </span>source, <span class="self">self</span>.len, record.changes_at)<span class="question-mark">?</span>;
-<a href=#477 id=477 data-nosnippet>477</a>            <span class="kw">for </span>entry <span class="kw">in </span><span class="kw-2">&amp;mut </span>entries {
-<a href=#478 id=478 data-nosnippet>478</a>                <span class="kw">if </span>entry.<span class="number">1 </span>!= ABSENT {
-<a href=#479 id=479 data-nosnippet>479</a>                    entry.<span class="number">1 </span>= <span class="kw">if </span>i == <span class="number">0 </span>{
-<a href=#480 id=480 data-nosnippet>480</a>                        base.get(<span class="kw-2">&amp;</span>entry.<span class="number">0</span>).copied().unwrap_or(ABSENT)
-<a href=#481 id=481 data-nosnippet>481</a>                    } <span class="kw">else </span>{
-<a href=#482 id=482 data-nosnippet>482</a>                        copy(entry.<span class="number">1</span>, <span class="kw-2">&amp;mut </span>source, <span class="kw-2">&amp;mut </span>writer, <span class="kw-2">&amp;mut </span>pos)<span class="question-mark">?
-<a href=#483 id=483 data-nosnippet>483</a>                    </span>};
-<a href=#484 id=484 data-nosnippet>484</a>                }
-<a href=#485 id=485 data-nosnippet>485</a>                <span class="kw">if </span>i &gt; <span class="number">0 </span>{
-<a href=#486 id=486 data-nosnippet>486</a>                    <span class="kw">if </span>entry.<span class="number">1 </span>== ABSENT {
-<a href=#487 id=487 data-nosnippet>487</a>                        running.remove(<span class="kw-2">&amp;</span>entry.<span class="number">0</span>);
-<a href=#488 id=488 data-nosnippet>488</a>                    } <span class="kw">else </span>{
-<a href=#489 id=489 data-nosnippet>489</a>                        running.insert(entry.<span class="number">0</span>, entry.<span class="number">1</span>);
-<a href=#490 id=490 data-nosnippet>490</a>                    }
-<a href=#491 id=491 data-nosnippet>491</a>                }
-<a href=#492 id=492 data-nosnippet>492</a>            }
-<a href=#493 id=493 data-nosnippet>493</a>            <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
-<a href=#494 id=494 data-nosnippet>494</a>            <span class="kw">let </span>changes_at = pos;
-<a href=#495 id=495 data-nosnippet>495</a>            push_block(<span class="kw-2">&amp;mut </span>buf, <span class="kw-2">&amp;</span>entries);
-<a href=#496 id=496 data-nosnippet>496</a>            <span class="kw">let </span><span class="kw-2">mut </span>block_bytes = block_len(entries.len());
-<a href=#497 id=497 data-nosnippet>497</a>            <span class="kw">let </span>checkpoint_at = <span class="kw">if </span>record.checkpoint_at.is_some() &amp;&amp; i &gt; <span class="number">0 </span>{
-<a href=#498 id=498 data-nosnippet>498</a>                <span class="kw">let </span>at = pos + buf.len() <span class="kw">as </span>u64;
-<a href=#499 id=499 data-nosnippet>499</a>                <span class="kw">let </span>entries: Vec&lt;(NodeId, u64)&gt; = running.iter().map(|(n, l)| (<span class="kw-2">*</span>n, <span class="kw-2">*</span>l)).collect();
-<a href=#500 id=500 data-nosnippet>500</a>                push_block(<span class="kw-2">&amp;mut </span>buf, <span class="kw-2">&amp;</span>entries);
-<a href=#501 id=501 data-nosnippet>501</a>                block_bytes += block_len(entries.len());
-<a href=#502 id=502 data-nosnippet>502</a>                <span class="prelude-val">Some</span>(at)
-<a href=#503 id=503 data-nosnippet>503</a>            } <span class="kw">else </span>{
-<a href=#504 id=504 data-nosnippet>504</a>                <span class="prelude-val">None
-<a href=#505 id=505 data-nosnippet>505</a>            </span>};
-<a href=#506 id=506 data-nosnippet>506</a>            writer.write_all(<span class="kw-2">&amp;</span>buf).map_err(io_error)<span class="question-mark">?</span>;
-<a href=#507 id=507 data-nosnippet>507</a>            pos += buf.len() <span class="kw">as </span>u64;
-<a href=#508 id=508 data-nosnippet>508</a>            records.push_back(DiskRecord {
-<a href=#509 id=509 data-nosnippet>509</a>                meta: record.meta,
-<a href=#510 id=510 data-nosnippet>510</a>                changes_at,
-<a href=#511 id=511 data-nosnippet>511</a>                checkpoint_at,
-<a href=#512 id=512 data-nosnippet>512</a>                block_bytes,
-<a href=#513 id=513 data-nosnippet>513</a>            });
-<a href=#514 id=514 data-nosnippet>514</a>        }
-<a href=#515 id=515 data-nosnippet>515</a>        writer.flush().map_err(io_error)<span class="question-mark">?</span>;
-<a href=#516 id=516 data-nosnippet>516</a>        <span class="kw">let </span>base = (records.len() &gt; <span class="number">1</span>).then_some(base);
-<a href=#517 id=517 data-nosnippet>517</a>        <span class="prelude-val">Ok</span>((records, base, <span class="prelude-val">Some</span>(running), pos))
-<a href=#518 id=518 data-nosnippet>518</a>    }
-<a href=#519 id=519 data-nosnippet>519</a>}
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="doccomment">/// What the snapshot at `index` did to `node`, relative to the snapshot
+<a href=#352 id=352 data-nosnippet>352</a>    /// before it. `None` means "nothing"; `Some(None)` means "no vector now".
+<a href=#353 id=353 data-nosnippet>353</a>    ///
+<a href=#354 id=354 data-nosnippet>354</a>    /// Reads the change list and at most one vector.
+<a href=#355 id=355 data-nosnippet>355</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>node_change_at(
+<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#357 id=357 data-nosnippet>357</a>        index: usize,
+<a href=#358 id=358 data-nosnippet>358</a>        node: NodeId,
+<a href=#359 id=359 data-nosnippet>359</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Option</span>&lt;Arc&lt;[f32]&gt;&gt;&gt;&gt; {
+<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>record = <span class="self">self</span>.record(index)<span class="question-mark">?</span>;
+<a href=#361 id=361 data-nosnippet>361</a>        <span class="self">self</span>.location_in_block(record.changes_at, node)<span class="question-mark">?
+<a href=#362 id=362 data-nosnippet>362</a>            </span>.map(|loc| <span class="self">self</span>.read_vector(loc))
+<a href=#363 id=363 data-nosnippet>363</a>            .transpose()
+<a href=#364 id=364 data-nosnippet>364</a>    }
+<a href=#365 id=365 data-nosnippet>365</a>
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="doccomment">/// The vector of `node` in the snapshot at `index`, if it has one.
+<a href=#367 id=367 data-nosnippet>367</a>    ///
+<a href=#368 id=368 data-nosnippet>368</a>    /// Goes back from `index` to the last checkpoint, and stops at the first
+<a href=#369 id=369 data-nosnippet>369</a>    /// change of `node`. Reads change lists and at most one vector.
+<a href=#370 id=370 data-nosnippet>370</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>node_vector_at(<span class="kw-2">&amp;</span><span class="self">self</span>, index: usize, node: NodeId) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Arc&lt;[f32]&gt;&gt;&gt; {
+<a href=#371 id=371 data-nosnippet>371</a>        <span class="self">self</span>.record(index)<span class="question-mark">?</span>;
+<a href=#372 id=372 data-nosnippet>372</a>        <span class="kw">for </span>record <span class="kw">in </span><span class="self">self</span>.records.range(<span class="number">1</span>..=index).rev() {
+<a href=#373 id=373 data-nosnippet>373</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(at) = record.checkpoint_at {
+<a href=#374 id=374 data-nosnippet>374</a>                <span class="comment">// The state after this record: a node that is not in it has
+<a href=#375 id=375 data-nosnippet>375</a>                // no vector.
+<a href=#376 id=376 data-nosnippet>376</a>                </span><span class="kw">let </span>loc = <span class="self">self</span>.location_in_block(at, node)<span class="question-mark">?</span>;
+<a href=#377 id=377 data-nosnippet>377</a>                <span class="kw">return </span><span class="self">self</span>.read_vector(loc.unwrap_or(ABSENT));
+<a href=#378 id=378 data-nosnippet>378</a>            }
+<a href=#379 id=379 data-nosnippet>379</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(loc) = <span class="self">self</span>.location_in_block(record.changes_at, node)<span class="question-mark">? </span>{
+<a href=#380 id=380 data-nosnippet>380</a>                <span class="kw">return </span><span class="self">self</span>.read_vector(loc);
+<a href=#381 id=381 data-nosnippet>381</a>            }
+<a href=#382 id=382 data-nosnippet>382</a>        }
+<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">let </span>loc = <span class="self">self</span>.base_locations().and_then(|base| base.get(<span class="kw-2">&amp;</span>node));
+<a href=#384 id=384 data-nosnippet>384</a>        <span class="self">self</span>.read_vector(loc.copied().unwrap_or(ABSENT))
+<a href=#385 id=385 data-nosnippet>385</a>    }
+<a href=#386 id=386 data-nosnippet>386</a>
+<a href=#387 id=387 data-nosnippet>387</a>    <span class="doccomment">/// The location of `node` in the change or checkpoint block at `at`.
+<a href=#388 id=388 data-nosnippet>388</a>    </span><span class="kw">fn </span>location_in_block(<span class="kw-2">&amp;</span><span class="self">self</span>, at: u64, node: NodeId) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;u64&gt;&gt; {
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">let </span>entries = <span class="self">self</span>.read_block(at)<span class="question-mark">?</span>;
+<a href=#390 id=390 data-nosnippet>390</a>        <span class="prelude-val">Ok</span>(entries
+<a href=#391 id=391 data-nosnippet>391</a>            .iter()
+<a href=#392 id=392 data-nosnippet>392</a>            .find(|(n, <span class="kw">_</span>)| <span class="kw-2">*</span>n == node)
+<a href=#393 id=393 data-nosnippet>393</a>            .map(|(<span class="kw">_</span>, loc)| <span class="kw-2">*</span>loc))
+<a href=#394 id=394 data-nosnippet>394</a>    }
+<a href=#395 id=395 data-nosnippet>395</a>
+<a href=#396 id=396 data-nosnippet>396</a>    <span class="kw">fn </span>read_vector(<span class="kw-2">&amp;</span><span class="self">self</span>, loc: u64) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Arc&lt;[f32]&gt;&gt;&gt; {
+<a href=#397 id=397 data-nosnippet>397</a>        <span class="kw">if </span>loc == ABSENT {
+<a href=#398 id=398 data-nosnippet>398</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#399 id=399 data-nosnippet>399</a>        }
+<a href=#400 id=400 data-nosnippet>400</a>        read_payload(<span class="kw-2">&amp;mut </span><span class="self">self</span>.file.lock(), <span class="self">self</span>.dims, loc).map(<span class="prelude-val">Some</span>)
+<a href=#401 id=401 data-nosnippet>401</a>    }
+<a href=#402 id=402 data-nosnippet>402</a>
+<a href=#403 id=403 data-nosnippet>403</a>    <span class="kw">fn </span>base_locations(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Locations&gt; {
+<a href=#404 id=404 data-nosnippet>404</a>        <span class="self">self</span>.base.as_ref().or(<span class="self">self</span>.tail.as_ref())
+<a href=#405 id=405 data-nosnippet>405</a>    }
+<a href=#406 id=406 data-nosnippet>406</a>
+<a href=#407 id=407 data-nosnippet>407</a>    <span class="kw">fn </span>locations_at(<span class="kw-2">&amp;</span><span class="self">self</span>, index: usize) -&gt; <span class="prelude-ty">Result</span>&lt;Locations&gt; {
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="self">self</span>.record(index)<span class="question-mark">?</span>;
+<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">let </span>checkpoint = (<span class="number">1</span>..=index)
+<a href=#410 id=410 data-nosnippet>410</a>            .rev()
+<a href=#411 id=411 data-nosnippet>411</a>            .find_map(|i| <span class="self">self</span>.records[i].checkpoint_at.map(|at| (i, at)));
+<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>locations, from) = <span class="kw">match </span>checkpoint {
+<a href=#413 id=413 data-nosnippet>413</a>            <span class="prelude-val">Some</span>((i, at)) =&gt; (<span class="self">self</span>.read_block(at)<span class="question-mark">?</span>.into_iter().collect(), i + <span class="number">1</span>),
+<a href=#414 id=414 data-nosnippet>414</a>            <span class="prelude-val">None </span>=&gt; (<span class="self">self</span>.base_locations().cloned().unwrap_or_default(), <span class="number">1</span>),
+<a href=#415 id=415 data-nosnippet>415</a>        };
+<a href=#416 id=416 data-nosnippet>416</a>        <span class="kw">for </span>record <span class="kw">in </span><span class="self">self</span>.records.range(from..=index) {
+<a href=#417 id=417 data-nosnippet>417</a>            <span class="kw">for </span>(node, loc) <span class="kw">in </span><span class="self">self</span>.read_block(record.changes_at)<span class="question-mark">? </span>{
+<a href=#418 id=418 data-nosnippet>418</a>                <span class="kw">if </span>loc == ABSENT {
+<a href=#419 id=419 data-nosnippet>419</a>                    locations.remove(<span class="kw-2">&amp;</span>node);
+<a href=#420 id=420 data-nosnippet>420</a>                } <span class="kw">else </span>{
+<a href=#421 id=421 data-nosnippet>421</a>                    locations.insert(node, loc);
+<a href=#422 id=422 data-nosnippet>422</a>                }
+<a href=#423 id=423 data-nosnippet>423</a>            }
+<a href=#424 id=424 data-nosnippet>424</a>        }
+<a href=#425 id=425 data-nosnippet>425</a>        <span class="prelude-val">Ok</span>(locations)
+<a href=#426 id=426 data-nosnippet>426</a>    }
+<a href=#427 id=427 data-nosnippet>427</a>
+<a href=#428 id=428 data-nosnippet>428</a>    <span class="kw">fn </span>record(<span class="kw-2">&amp;</span><span class="self">self</span>, index: usize) -&gt; <span class="prelude-ty">Result</span>&lt;DiskRecord&gt; {
+<a href=#429 id=429 data-nosnippet>429</a>        <span class="self">self</span>.records.get(index).copied().ok_or_else(|| {
+<a href=#430 id=430 data-nosnippet>430</a>            StorageError::CorruptedData(<span class="macro">format!</span>(<span class="string">"no spilled snapshot at {index}"</span>)).into()
+<a href=#431 id=431 data-nosnippet>431</a>        })
+<a href=#432 id=432 data-nosnippet>432</a>    }
+<a href=#433 id=433 data-nosnippet>433</a>
+<a href=#434 id=434 data-nosnippet>434</a>    <span class="kw">fn </span>push_payload(<span class="kw-2">&amp;</span><span class="self">self</span>, buf: <span class="kw-2">&amp;mut </span>Vec&lt;u8&gt;, vector: <span class="kw-2">&amp;</span>[f32]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#435 id=435 data-nosnippet>435</a>        <span class="kw">if </span>vector.len() != <span class="self">self</span>.dims {
+<a href=#436 id=436 data-nosnippet>436</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::CorruptedData(<span class="macro">format!</span>(
+<a href=#437 id=437 data-nosnippet>437</a>                <span class="string">"spill vector has {} dimensions, expected {}"</span>,
+<a href=#438 id=438 data-nosnippet>438</a>                vector.len(),
+<a href=#439 id=439 data-nosnippet>439</a>                <span class="self">self</span>.dims
+<a href=#440 id=440 data-nosnippet>440</a>            ))
+<a href=#441 id=441 data-nosnippet>441</a>            .into());
+<a href=#442 id=442 data-nosnippet>442</a>        }
+<a href=#443 id=443 data-nosnippet>443</a>        <span class="attr">#[cfg(target_endian = <span class="string">"little"</span>)]
+<a href=#444 id=444 data-nosnippet>444</a>        </span>buf.extend_from_slice(bytemuck::cast_slice(vector));
+<a href=#445 id=445 data-nosnippet>445</a>        <span class="attr">#[cfg(not(target_endian = <span class="string">"little"</span>))]
+<a href=#446 id=446 data-nosnippet>446</a>        </span><span class="kw">for </span>x <span class="kw">in </span>vector {
+<a href=#447 id=447 data-nosnippet>447</a>            buf.extend_from_slice(<span class="kw-2">&amp;</span>x.to_le_bytes());
+<a href=#448 id=448 data-nosnippet>448</a>        }
+<a href=#449 id=449 data-nosnippet>449</a>        <span class="prelude-val">Ok</span>(())
+<a href=#450 id=450 data-nosnippet>450</a>    }
+<a href=#451 id=451 data-nosnippet>451</a>
+<a href=#452 id=452 data-nosnippet>452</a>    <span class="kw">fn </span>read_block(<span class="kw-2">&amp;</span><span class="self">self</span>, at: u64) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, u64)&gt;&gt; {
+<a href=#453 id=453 data-nosnippet>453</a>        read_block(<span class="kw-2">&amp;mut </span><span class="self">self</span>.file.lock(), <span class="self">self</span>.len, at)
+<a href=#454 id=454 data-nosnippet>454</a>    }
+<a href=#455 id=455 data-nosnippet>455</a>
+<a href=#456 id=456 data-nosnippet>456</a>    <span class="kw">fn </span>write_at(<span class="kw-2">&amp;</span><span class="self">self</span>, at: u64, buf: <span class="kw-2">&amp;</span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">let </span><span class="kw-2">mut </span>file = <span class="self">self</span>.file.lock();
+<a href=#458 id=458 data-nosnippet>458</a>        file.seek(SeekFrom::Start(at)).map_err(io_error)<span class="question-mark">?</span>;
+<a href=#459 id=459 data-nosnippet>459</a>        file.write_all(buf).map_err(io_error)
+<a href=#460 id=460 data-nosnippet>460</a>    }
+<a href=#461 id=461 data-nosnippet>461</a>
+<a href=#462 id=462 data-nosnippet>462</a>    <span class="doccomment">/// Write the live data to a new file and delete the old file.
+<a href=#463 id=463 data-nosnippet>463</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>compact(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#464 id=464 data-nosnippet>464</a>        <span class="kw">let </span>generation = <span class="self">self</span>.generation + <span class="number">1</span>;
+<a href=#465 id=465 data-nosnippet>465</a>        <span class="kw">let </span>path = file_path(<span class="kw-2">&amp;</span><span class="self">self</span>.dir, <span class="self">self</span>.file_id, generation);
+<a href=#466 id=466 data-nosnippet>466</a>        <span class="kw">let </span><span class="kw-2">mut </span>file = create_file(<span class="kw-2">&amp;</span>path, <span class="self">self</span>.dims)<span class="question-mark">?</span>;
+<a href=#467 id=467 data-nosnippet>467</a>        <span class="kw">let </span>(records, base, tail, len) = <span class="kw">match </span><span class="self">self</span>.copy_live(<span class="kw-2">&amp;mut </span>file) {
+<a href=#468 id=468 data-nosnippet>468</a>            <span class="prelude-val">Ok</span>(parts) =&gt; parts,
+<a href=#469 id=469 data-nosnippet>469</a>            <span class="prelude-val">Err</span>(e) =&gt; {
+<a href=#470 id=470 data-nosnippet>470</a>                drop(file);
+<a href=#471 id=471 data-nosnippet>471</a>                <span class="kw">let _ </span>= std::fs::remove_file(<span class="kw-2">&amp;</span>path);
+<a href=#472 id=472 data-nosnippet>472</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(e);
+<a href=#473 id=473 data-nosnippet>473</a>            }
+<a href=#474 id=474 data-nosnippet>474</a>        };
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">let </span>old = file_path(<span class="kw-2">&amp;</span><span class="self">self</span>.dir, <span class="self">self</span>.file_id, <span class="self">self</span>.generation);
+<a href=#476 id=476 data-nosnippet>476</a>        <span class="self">self</span>.file = Arc::new(Mutex::new(file));
+<a href=#477 id=477 data-nosnippet>477</a>        <span class="kw">let _ </span>= std::fs::remove_file(old);
+<a href=#478 id=478 data-nosnippet>478</a>        <span class="self">self</span>.generation = generation;
+<a href=#479 id=479 data-nosnippet>479</a>        <span class="self">self</span>.records = records;
+<a href=#480 id=480 data-nosnippet>480</a>        <span class="self">self</span>.base = base;
+<a href=#481 id=481 data-nosnippet>481</a>        <span class="self">self</span>.tail = tail;
+<a href=#482 id=482 data-nosnippet>482</a>        <span class="self">self</span>.len = len;
+<a href=#483 id=483 data-nosnippet>483</a>        <span class="self">self</span>.garbage = <span class="number">0</span>;
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="prelude-val">Ok</span>(())
+<a href=#485 id=485 data-nosnippet>485</a>    }
+<a href=#486 id=486 data-nosnippet>486</a>
+<a href=#487 id=487 data-nosnippet>487</a>    <span class="attr">#[allow(clippy::type_complexity)]
+<a href=#488 id=488 data-nosnippet>488</a>    </span><span class="kw">fn </span>copy_live(
+<a href=#489 id=489 data-nosnippet>489</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#490 id=490 data-nosnippet>490</a>        out: <span class="kw-2">&amp;mut </span>File,
+<a href=#491 id=491 data-nosnippet>491</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(
+<a href=#492 id=492 data-nosnippet>492</a>        VecDeque&lt;DiskRecord&gt;,
+<a href=#493 id=493 data-nosnippet>493</a>        <span class="prelude-ty">Option</span>&lt;Locations&gt;,
+<a href=#494 id=494 data-nosnippet>494</a>        <span class="prelude-ty">Option</span>&lt;Locations&gt;,
+<a href=#495 id=495 data-nosnippet>495</a>        u64,
+<a href=#496 id=496 data-nosnippet>496</a>    )&gt; {
+<a href=#497 id=497 data-nosnippet>497</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(old_base) = <span class="self">self</span>.base_locations() <span class="kw">else </span>{
+<a href=#498 id=498 data-nosnippet>498</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>((VecDeque::new(), <span class="prelude-val">None</span>, <span class="prelude-val">None</span>, HEADER_LEN));
+<a href=#499 id=499 data-nosnippet>499</a>        };
+<a href=#500 id=500 data-nosnippet>500</a>        <span class="kw">let </span><span class="kw-2">mut </span>source = <span class="self">self</span>.file.lock();
+<a href=#501 id=501 data-nosnippet>501</a>        <span class="kw">let </span><span class="kw-2">mut </span>writer = std::io::BufWriter::new(out);
+<a href=#502 id=502 data-nosnippet>502</a>        <span class="kw">let </span><span class="kw-2">mut </span>pos = HEADER_LEN;
+<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">let </span><span class="kw-2">mut </span>moved: HashMap&lt;u64, u64&gt; = HashMap::new();
+<a href=#504 id=504 data-nosnippet>504</a>        <span class="kw">let </span><span class="kw-2">mut </span>copy = |loc: u64,
+<a href=#505 id=505 data-nosnippet>505</a>                        source: <span class="kw-2">&amp;mut </span>File,
+<a href=#506 id=506 data-nosnippet>506</a>                        writer: <span class="kw-2">&amp;mut </span>std::io::BufWriter&lt;<span class="kw-2">&amp;mut </span>File&gt;,
+<a href=#507 id=507 data-nosnippet>507</a>                        pos: <span class="kw-2">&amp;mut </span>u64|
+<a href=#508 id=508 data-nosnippet>508</a>         -&gt; <span class="prelude-ty">Result</span>&lt;u64&gt; {
+<a href=#509 id=509 data-nosnippet>509</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(new) = moved.get(<span class="kw-2">&amp;</span>loc) {
+<a href=#510 id=510 data-nosnippet>510</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="kw-2">*</span>new);
+<a href=#511 id=511 data-nosnippet>511</a>            }
+<a href=#512 id=512 data-nosnippet>512</a>            <span class="kw">let </span><span class="kw-2">mut </span>bytes = <span class="macro">vec!</span>[<span class="number">0u8</span>; <span class="self">self</span>.dims * <span class="number">4</span>];
+<a href=#513 id=513 data-nosnippet>513</a>            read_exact_at(source, loc, <span class="kw-2">&amp;mut </span>bytes)<span class="question-mark">?</span>;
+<a href=#514 id=514 data-nosnippet>514</a>            writer.write_all(<span class="kw-2">&amp;</span>bytes).map_err(io_error)<span class="question-mark">?</span>;
+<a href=#515 id=515 data-nosnippet>515</a>            <span class="kw">let </span>new = <span class="kw-2">*</span>pos;
+<a href=#516 id=516 data-nosnippet>516</a>            <span class="kw-2">*</span>pos += bytes.len() <span class="kw">as </span>u64;
+<a href=#517 id=517 data-nosnippet>517</a>            moved.insert(loc, new);
+<a href=#518 id=518 data-nosnippet>518</a>            <span class="prelude-val">Ok</span>(new)
+<a href=#519 id=519 data-nosnippet>519</a>        };
 <a href=#520 id=520 data-nosnippet>520</a>
-<a href=#521 id=521 data-nosnippet>521</a><span class="kw">impl </span>Drop <span class="kw">for </span>SpillStore {
-<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#523 id=523 data-nosnippet>523</a>        <span class="kw">let _ </span>= std::fs::remove_file(file_path(<span class="kw-2">&amp;</span><span class="self">self</span>.dir, <span class="self">self</span>.file_id, <span class="self">self</span>.generation));
-<a href=#524 id=524 data-nosnippet>524</a>    }
-<a href=#525 id=525 data-nosnippet>525</a>}
-<a href=#526 id=526 data-nosnippet>526</a>
-<a href=#527 id=527 data-nosnippet>527</a><span class="kw">fn </span>file_path(dir: <span class="kw-2">&amp;</span>Path, file_id: u64, generation: u64) -&gt; PathBuf {
-<a href=#528 id=528 data-nosnippet>528</a>    dir.join(<span class="macro">format!</span>(
-<a href=#529 id=529 data-nosnippet>529</a>        <span class="string">"tvs-{}-{file_id}-{generation}.{SPILL_EXTENSION}"</span>,
-<a href=#530 id=530 data-nosnippet>530</a>        std::process::id()
-<a href=#531 id=531 data-nosnippet>531</a>    ))
-<a href=#532 id=532 data-nosnippet>532</a>}
-<a href=#533 id=533 data-nosnippet>533</a>
-<a href=#534 id=534 data-nosnippet>534</a><span class="kw">fn </span>create_file(path: <span class="kw-2">&amp;</span>Path, dims: usize) -&gt; <span class="prelude-ty">Result</span>&lt;File&gt; {
-<a href=#535 id=535 data-nosnippet>535</a>    <span class="kw">let </span><span class="kw-2">mut </span>file = OpenOptions::new()
-<a href=#536 id=536 data-nosnippet>536</a>        .read(<span class="bool-val">true</span>)
-<a href=#537 id=537 data-nosnippet>537</a>        .write(<span class="bool-val">true</span>)
-<a href=#538 id=538 data-nosnippet>538</a>        .create(<span class="bool-val">true</span>)
-<a href=#539 id=539 data-nosnippet>539</a>        .truncate(<span class="bool-val">true</span>)
-<a href=#540 id=540 data-nosnippet>540</a>        .open(path)
-<a href=#541 id=541 data-nosnippet>541</a>        .map_err(io_error)<span class="question-mark">?</span>;
-<a href=#542 id=542 data-nosnippet>542</a>    <span class="kw">let </span>dims = u32::try_from(dims)
-<a href=#543 id=543 data-nosnippet>543</a>        .map_err(|<span class="kw">_</span>| StorageError::CorruptedData(<span class="string">"too many dimensions"</span>.into()))<span class="question-mark">?</span>;
-<a href=#544 id=544 data-nosnippet>544</a>    <span class="kw">let </span><span class="kw-2">mut </span>header = Vec::with_capacity(HEADER_LEN <span class="kw">as </span>usize);
-<a href=#545 id=545 data-nosnippet>545</a>    header.extend_from_slice(MAGIC);
-<a href=#546 id=546 data-nosnippet>546</a>    header.extend_from_slice(<span class="kw-2">&amp;</span>VERSION.to_le_bytes());
-<a href=#547 id=547 data-nosnippet>547</a>    header.extend_from_slice(<span class="kw-2">&amp;</span>dims.to_le_bytes());
-<a href=#548 id=548 data-nosnippet>548</a>    file.write_all(<span class="kw-2">&amp;</span>header).map_err(io_error)<span class="question-mark">?</span>;
-<a href=#549 id=549 data-nosnippet>549</a>    <span class="prelude-val">Ok</span>(file)
-<a href=#550 id=550 data-nosnippet>550</a>}
-<a href=#551 id=551 data-nosnippet>551</a>
-<a href=#552 id=552 data-nosnippet>552</a><span class="kw">fn </span>push_block(buf: <span class="kw-2">&amp;mut </span>Vec&lt;u8&gt;, entries: <span class="kw-2">&amp;</span>[(NodeId, u64)]) {
-<a href=#553 id=553 data-nosnippet>553</a>    buf.extend_from_slice(<span class="kw-2">&amp;</span>(entries.len() <span class="kw">as </span>u64).to_le_bytes());
-<a href=#554 id=554 data-nosnippet>554</a>    <span class="kw">for </span>(node, loc) <span class="kw">in </span>entries {
-<a href=#555 id=555 data-nosnippet>555</a>        buf.extend_from_slice(<span class="kw-2">&amp;</span>node.as_u64().to_le_bytes());
-<a href=#556 id=556 data-nosnippet>556</a>        buf.extend_from_slice(<span class="kw-2">&amp;</span>loc.to_le_bytes());
-<a href=#557 id=557 data-nosnippet>557</a>    }
-<a href=#558 id=558 data-nosnippet>558</a>}
-<a href=#559 id=559 data-nosnippet>559</a>
-<a href=#560 id=560 data-nosnippet>560</a><span class="kw">fn </span>block_len(entries: usize) -&gt; u64 {
-<a href=#561 id=561 data-nosnippet>561</a>    <span class="number">8 </span>+ entries <span class="kw">as </span>u64 * ENTRY_LEN
-<a href=#562 id=562 data-nosnippet>562</a>}
-<a href=#563 id=563 data-nosnippet>563</a>
-<a href=#564 id=564 data-nosnippet>564</a><span class="doccomment">/// Read the block at `at`. `len` is the end of the valid data.
-<a href=#565 id=565 data-nosnippet>565</a></span><span class="kw">fn </span>read_block(file: <span class="kw-2">&amp;mut </span>File, len: u64, at: u64) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, u64)&gt;&gt; {
-<a href=#566 id=566 data-nosnippet>566</a>    <span class="kw">let </span>corrupt = || StorageError::CorruptedData(<span class="string">"bad spill block length"</span>.into());
-<a href=#567 id=567 data-nosnippet>567</a>    <span class="kw">let </span><span class="kw-2">mut </span>count = [<span class="number">0u8</span>; <span class="number">8</span>];
-<a href=#568 id=568 data-nosnippet>568</a>    read_exact_at(file, at, <span class="kw-2">&amp;mut </span>count)<span class="question-mark">?</span>;
-<a href=#569 id=569 data-nosnippet>569</a>    <span class="kw">let </span>bytes_len = u64::from_le_bytes(count)
-<a href=#570 id=570 data-nosnippet>570</a>        .checked_mul(ENTRY_LEN)
-<a href=#571 id=571 data-nosnippet>571</a>        .filter(|n| {
-<a href=#572 id=572 data-nosnippet>572</a>            at.checked_add(<span class="number">8</span>)
-<a href=#573 id=573 data-nosnippet>573</a>                .and_then(|s| s.checked_add(<span class="kw-2">*</span>n))
-<a href=#574 id=574 data-nosnippet>574</a>                .is_some_and(|end| end &lt;= len)
-<a href=#575 id=575 data-nosnippet>575</a>        })
-<a href=#576 id=576 data-nosnippet>576</a>        .ok_or_else(corrupt)<span class="question-mark">?</span>;
-<a href=#577 id=577 data-nosnippet>577</a>    <span class="kw">let </span><span class="kw-2">mut </span>bytes = <span class="macro">vec!</span>[<span class="number">0u8</span>; usize::try_from(bytes_len).map_err(|<span class="kw">_</span>| corrupt())<span class="question-mark">?</span>];
-<a href=#578 id=578 data-nosnippet>578</a>    read_exact_at(file, at + <span class="number">8</span>, <span class="kw-2">&amp;mut </span>bytes)<span class="question-mark">?</span>;
-<a href=#579 id=579 data-nosnippet>579</a>    <span class="kw">let </span>(entries, <span class="kw">_</span>) = bytes.as_chunks::&lt;{ ENTRY_LEN <span class="kw">as </span>usize }&gt;();
-<a href=#580 id=580 data-nosnippet>580</a>    entries
-<a href=#581 id=581 data-nosnippet>581</a>        .iter()
-<a href=#582 id=582 data-nosnippet>582</a>        .map(|c| {
-<a href=#583 id=583 data-nosnippet>583</a>            <span class="kw">let </span><span class="kw-2">mut </span>node = [<span class="number">0u8</span>; <span class="number">8</span>];
-<a href=#584 id=584 data-nosnippet>584</a>            <span class="kw">let </span><span class="kw-2">mut </span>loc = [<span class="number">0u8</span>; <span class="number">8</span>];
-<a href=#585 id=585 data-nosnippet>585</a>            node.copy_from_slice(<span class="kw-2">&amp;</span>c[..<span class="number">8</span>]);
-<a href=#586 id=586 data-nosnippet>586</a>            loc.copy_from_slice(<span class="kw-2">&amp;</span>c[<span class="number">8</span>..]);
-<a href=#587 id=587 data-nosnippet>587</a>            <span class="kw">let </span>node = NodeId::new(u64::from_le_bytes(node)).map_err(|<span class="kw">_</span>| {
-<a href=#588 id=588 data-nosnippet>588</a>                <span class="kw">crate</span>::core::error::Error::from(StorageError::CorruptedData(
-<a href=#589 id=589 data-nosnippet>589</a>                    <span class="string">"bad node id in spill block"</span>.into(),
-<a href=#590 id=590 data-nosnippet>590</a>                ))
-<a href=#591 id=591 data-nosnippet>591</a>            })<span class="question-mark">?</span>;
-<a href=#592 id=592 data-nosnippet>592</a>            <span class="prelude-val">Ok</span>((node, u64::from_le_bytes(loc)))
-<a href=#593 id=593 data-nosnippet>593</a>        })
-<a href=#594 id=594 data-nosnippet>594</a>        .collect()
-<a href=#595 id=595 data-nosnippet>595</a>}
-<a href=#596 id=596 data-nosnippet>596</a>
-<a href=#597 id=597 data-nosnippet>597</a><span class="kw">fn </span>read_payload(file: <span class="kw-2">&amp;mut </span>File, dims: usize, loc: u64) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;[f32]&gt;&gt; {
-<a href=#598 id=598 data-nosnippet>598</a>    <span class="kw">let </span><span class="kw-2">mut </span>vector = <span class="macro">vec!</span>[<span class="number">0f32</span>; dims];
-<a href=#599 id=599 data-nosnippet>599</a>    <span class="attr">#[cfg(target_endian = <span class="string">"little"</span>)]
-<a href=#600 id=600 data-nosnippet>600</a>    </span>read_exact_at(file, loc, bytemuck::cast_slice_mut(<span class="kw-2">&amp;mut </span>vector))<span class="question-mark">?</span>;
-<a href=#601 id=601 data-nosnippet>601</a>    <span class="attr">#[cfg(not(target_endian = <span class="string">"little"</span>))]
-<a href=#602 id=602 data-nosnippet>602</a>    </span>{
-<a href=#603 id=603 data-nosnippet>603</a>        <span class="kw">let </span><span class="kw-2">mut </span>bytes = <span class="macro">vec!</span>[<span class="number">0u8</span>; dims * <span class="number">4</span>];
-<a href=#604 id=604 data-nosnippet>604</a>        read_exact_at(file, loc, <span class="kw-2">&amp;mut </span>bytes)<span class="question-mark">?</span>;
-<a href=#605 id=605 data-nosnippet>605</a>        <span class="kw">for </span>(x, c) <span class="kw">in </span>vector.iter_mut().zip(bytes.as_chunks::&lt;<span class="number">4</span>&gt;().<span class="number">0</span>) {
-<a href=#606 id=606 data-nosnippet>606</a>            <span class="kw-2">*</span>x = f32::from_le_bytes([c[<span class="number">0</span>], c[<span class="number">1</span>], c[<span class="number">2</span>], c[<span class="number">3</span>]]);
-<a href=#607 id=607 data-nosnippet>607</a>        }
-<a href=#608 id=608 data-nosnippet>608</a>    }
-<a href=#609 id=609 data-nosnippet>609</a>    <span class="prelude-val">Ok</span>(Arc::from(vector))
+<a href=#521 id=521 data-nosnippet>521</a>        <span class="kw">let </span><span class="kw-2">mut </span>base = Locations::default();
+<a href=#522 id=522 data-nosnippet>522</a>        <span class="kw">for </span>(node, loc) <span class="kw">in </span>old_base {
+<a href=#523 id=523 data-nosnippet>523</a>            base.insert(<span class="kw-2">*</span>node, copy(<span class="kw-2">*</span>loc, <span class="kw-2">&amp;mut </span>source, <span class="kw-2">&amp;mut </span>writer, <span class="kw-2">&amp;mut </span>pos)<span class="question-mark">?</span>);
+<a href=#524 id=524 data-nosnippet>524</a>        }
+<a href=#525 id=525 data-nosnippet>525</a>        <span class="kw">let </span><span class="kw-2">mut </span>running = base.clone();
+<a href=#526 id=526 data-nosnippet>526</a>        <span class="kw">let </span><span class="kw-2">mut </span>records = VecDeque::with_capacity(<span class="self">self</span>.records.len());
+<a href=#527 id=527 data-nosnippet>527</a>        <span class="kw">for </span>(i, record) <span class="kw">in </span><span class="self">self</span>.records.iter().enumerate() {
+<a href=#528 id=528 data-nosnippet>528</a>            <span class="kw">let </span><span class="kw-2">mut </span>entries = read_block(<span class="kw-2">&amp;mut </span>source, <span class="self">self</span>.len, record.changes_at)<span class="question-mark">?</span>;
+<a href=#529 id=529 data-nosnippet>529</a>            <span class="kw">for </span>entry <span class="kw">in </span><span class="kw-2">&amp;mut </span>entries {
+<a href=#530 id=530 data-nosnippet>530</a>                <span class="kw">if </span>entry.<span class="number">1 </span>!= ABSENT {
+<a href=#531 id=531 data-nosnippet>531</a>                    entry.<span class="number">1 </span>= <span class="kw">if </span>i == <span class="number">0 </span>{
+<a href=#532 id=532 data-nosnippet>532</a>                        base.get(<span class="kw-2">&amp;</span>entry.<span class="number">0</span>).copied().unwrap_or(ABSENT)
+<a href=#533 id=533 data-nosnippet>533</a>                    } <span class="kw">else </span>{
+<a href=#534 id=534 data-nosnippet>534</a>                        copy(entry.<span class="number">1</span>, <span class="kw-2">&amp;mut </span>source, <span class="kw-2">&amp;mut </span>writer, <span class="kw-2">&amp;mut </span>pos)<span class="question-mark">?
+<a href=#535 id=535 data-nosnippet>535</a>                    </span>};
+<a href=#536 id=536 data-nosnippet>536</a>                }
+<a href=#537 id=537 data-nosnippet>537</a>                <span class="kw">if </span>i &gt; <span class="number">0 </span>{
+<a href=#538 id=538 data-nosnippet>538</a>                    <span class="kw">if </span>entry.<span class="number">1 </span>== ABSENT {
+<a href=#539 id=539 data-nosnippet>539</a>                        running.remove(<span class="kw-2">&amp;</span>entry.<span class="number">0</span>);
+<a href=#540 id=540 data-nosnippet>540</a>                    } <span class="kw">else </span>{
+<a href=#541 id=541 data-nosnippet>541</a>                        running.insert(entry.<span class="number">0</span>, entry.<span class="number">1</span>);
+<a href=#542 id=542 data-nosnippet>542</a>                    }
+<a href=#543 id=543 data-nosnippet>543</a>                }
+<a href=#544 id=544 data-nosnippet>544</a>            }
+<a href=#545 id=545 data-nosnippet>545</a>            <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
+<a href=#546 id=546 data-nosnippet>546</a>            <span class="kw">let </span>changes_at = pos;
+<a href=#547 id=547 data-nosnippet>547</a>            push_block(<span class="kw-2">&amp;mut </span>buf, <span class="kw-2">&amp;</span>entries);
+<a href=#548 id=548 data-nosnippet>548</a>            <span class="kw">let </span><span class="kw-2">mut </span>block_bytes = block_len(entries.len());
+<a href=#549 id=549 data-nosnippet>549</a>            <span class="kw">let </span>checkpoint_at = <span class="kw">if </span>record.checkpoint_at.is_some() &amp;&amp; i &gt; <span class="number">0 </span>{
+<a href=#550 id=550 data-nosnippet>550</a>                <span class="kw">let </span>at = pos + buf.len() <span class="kw">as </span>u64;
+<a href=#551 id=551 data-nosnippet>551</a>                <span class="kw">let </span>entries: Vec&lt;(NodeId, u64)&gt; = running.iter().map(|(n, l)| (<span class="kw-2">*</span>n, <span class="kw-2">*</span>l)).collect();
+<a href=#552 id=552 data-nosnippet>552</a>                push_block(<span class="kw-2">&amp;mut </span>buf, <span class="kw-2">&amp;</span>entries);
+<a href=#553 id=553 data-nosnippet>553</a>                block_bytes += block_len(entries.len());
+<a href=#554 id=554 data-nosnippet>554</a>                <span class="prelude-val">Some</span>(at)
+<a href=#555 id=555 data-nosnippet>555</a>            } <span class="kw">else </span>{
+<a href=#556 id=556 data-nosnippet>556</a>                <span class="prelude-val">None
+<a href=#557 id=557 data-nosnippet>557</a>            </span>};
+<a href=#558 id=558 data-nosnippet>558</a>            writer.write_all(<span class="kw-2">&amp;</span>buf).map_err(io_error)<span class="question-mark">?</span>;
+<a href=#559 id=559 data-nosnippet>559</a>            pos += buf.len() <span class="kw">as </span>u64;
+<a href=#560 id=560 data-nosnippet>560</a>            records.push_back(DiskRecord {
+<a href=#561 id=561 data-nosnippet>561</a>                meta: record.meta,
+<a href=#562 id=562 data-nosnippet>562</a>                changes_at,
+<a href=#563 id=563 data-nosnippet>563</a>                checkpoint_at,
+<a href=#564 id=564 data-nosnippet>564</a>                block_bytes,
+<a href=#565 id=565 data-nosnippet>565</a>            });
+<a href=#566 id=566 data-nosnippet>566</a>        }
+<a href=#567 id=567 data-nosnippet>567</a>        writer.flush().map_err(io_error)<span class="question-mark">?</span>;
+<a href=#568 id=568 data-nosnippet>568</a>        <span class="kw">let </span>base = (records.len() &gt; <span class="number">1</span>).then_some(base);
+<a href=#569 id=569 data-nosnippet>569</a>        <span class="prelude-val">Ok</span>((records, base, <span class="prelude-val">Some</span>(running), pos))
+<a href=#570 id=570 data-nosnippet>570</a>    }
+<a href=#571 id=571 data-nosnippet>571</a>}
+<a href=#572 id=572 data-nosnippet>572</a>
+<a href=#573 id=573 data-nosnippet>573</a><span class="kw">impl </span>Drop <span class="kw">for </span>SpillStore {
+<a href=#574 id=574 data-nosnippet>574</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#575 id=575 data-nosnippet>575</a>        <span class="kw">let _ </span>= std::fs::remove_file(file_path(<span class="kw-2">&amp;</span><span class="self">self</span>.dir, <span class="self">self</span>.file_id, <span class="self">self</span>.generation));
+<a href=#576 id=576 data-nosnippet>576</a>    }
+<a href=#577 id=577 data-nosnippet>577</a>}
+<a href=#578 id=578 data-nosnippet>578</a>
+<a href=#579 id=579 data-nosnippet>579</a><span class="kw">fn </span>file_path(dir: <span class="kw-2">&amp;</span>Path, file_id: u64, generation: u64) -&gt; PathBuf {
+<a href=#580 id=580 data-nosnippet>580</a>    dir.join(<span class="macro">format!</span>(
+<a href=#581 id=581 data-nosnippet>581</a>        <span class="string">"tvs-{}-{file_id}-{generation}.{SPILL_EXTENSION}"</span>,
+<a href=#582 id=582 data-nosnippet>582</a>        std::process::id()
+<a href=#583 id=583 data-nosnippet>583</a>    ))
+<a href=#584 id=584 data-nosnippet>584</a>}
+<a href=#585 id=585 data-nosnippet>585</a>
+<a href=#586 id=586 data-nosnippet>586</a><span class="kw">fn </span>create_file(path: <span class="kw-2">&amp;</span>Path, dims: usize) -&gt; <span class="prelude-ty">Result</span>&lt;File&gt; {
+<a href=#587 id=587 data-nosnippet>587</a>    <span class="kw">let </span><span class="kw-2">mut </span>file = OpenOptions::new()
+<a href=#588 id=588 data-nosnippet>588</a>        .read(<span class="bool-val">true</span>)
+<a href=#589 id=589 data-nosnippet>589</a>        .write(<span class="bool-val">true</span>)
+<a href=#590 id=590 data-nosnippet>590</a>        .create(<span class="bool-val">true</span>)
+<a href=#591 id=591 data-nosnippet>591</a>        .truncate(<span class="bool-val">true</span>)
+<a href=#592 id=592 data-nosnippet>592</a>        .open(path)
+<a href=#593 id=593 data-nosnippet>593</a>        .map_err(io_error)<span class="question-mark">?</span>;
+<a href=#594 id=594 data-nosnippet>594</a>    <span class="kw">let </span>dims = u32::try_from(dims)
+<a href=#595 id=595 data-nosnippet>595</a>        .map_err(|<span class="kw">_</span>| StorageError::CorruptedData(<span class="string">"too many dimensions"</span>.into()))<span class="question-mark">?</span>;
+<a href=#596 id=596 data-nosnippet>596</a>    <span class="kw">let </span><span class="kw-2">mut </span>header = Vec::with_capacity(HEADER_LEN <span class="kw">as </span>usize);
+<a href=#597 id=597 data-nosnippet>597</a>    header.extend_from_slice(MAGIC);
+<a href=#598 id=598 data-nosnippet>598</a>    header.extend_from_slice(<span class="kw-2">&amp;</span>VERSION.to_le_bytes());
+<a href=#599 id=599 data-nosnippet>599</a>    header.extend_from_slice(<span class="kw-2">&amp;</span>dims.to_le_bytes());
+<a href=#600 id=600 data-nosnippet>600</a>    file.write_all(<span class="kw-2">&amp;</span>header).map_err(io_error)<span class="question-mark">?</span>;
+<a href=#601 id=601 data-nosnippet>601</a>    <span class="prelude-val">Ok</span>(file)
+<a href=#602 id=602 data-nosnippet>602</a>}
+<a href=#603 id=603 data-nosnippet>603</a>
+<a href=#604 id=604 data-nosnippet>604</a><span class="kw">fn </span>push_block(buf: <span class="kw-2">&amp;mut </span>Vec&lt;u8&gt;, entries: <span class="kw-2">&amp;</span>[(NodeId, u64)]) {
+<a href=#605 id=605 data-nosnippet>605</a>    buf.extend_from_slice(<span class="kw-2">&amp;</span>(entries.len() <span class="kw">as </span>u64).to_le_bytes());
+<a href=#606 id=606 data-nosnippet>606</a>    <span class="kw">for </span>(node, loc) <span class="kw">in </span>entries {
+<a href=#607 id=607 data-nosnippet>607</a>        buf.extend_from_slice(<span class="kw-2">&amp;</span>node.as_u64().to_le_bytes());
+<a href=#608 id=608 data-nosnippet>608</a>        buf.extend_from_slice(<span class="kw-2">&amp;</span>loc.to_le_bytes());
+<a href=#609 id=609 data-nosnippet>609</a>    }
 <a href=#610 id=610 data-nosnippet>610</a>}
 <a href=#611 id=611 data-nosnippet>611</a>
-<a href=#612 id=612 data-nosnippet>612</a><span class="kw">fn </span>read_exact_at(file: <span class="kw-2">&amp;mut </span>File, at: u64, buf: <span class="kw-2">&amp;mut </span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#613 id=613 data-nosnippet>613</a>    file.seek(SeekFrom::Start(at)).map_err(io_error)<span class="question-mark">?</span>;
-<a href=#614 id=614 data-nosnippet>614</a>    file.read_exact(buf).map_err(io_error)
-<a href=#615 id=615 data-nosnippet>615</a>}
-<a href=#616 id=616 data-nosnippet>616</a>
-<a href=#617 id=617 data-nosnippet>617</a><span class="kw">fn </span>io_error(e: std::io::Error) -&gt; <span class="kw">crate</span>::core::error::Error {
-<a href=#618 id=618 data-nosnippet>618</a>    <span class="kw">crate</span>::core::error::Error::Io(e)
-<a href=#619 id=619 data-nosnippet>619</a>}
-<a href=#620 id=620 data-nosnippet>620</a>
-<a href=#621 id=621 data-nosnippet>621</a><span class="attr">#[cfg(test)]
-<a href=#622 id=622 data-nosnippet>622</a></span><span class="kw">mod </span>tests;
+<a href=#612 id=612 data-nosnippet>612</a><span class="kw">fn </span>block_len(entries: usize) -&gt; u64 {
+<a href=#613 id=613 data-nosnippet>613</a>    <span class="number">8 </span>+ entries <span class="kw">as </span>u64 * ENTRY_LEN
+<a href=#614 id=614 data-nosnippet>614</a>}
+<a href=#615 id=615 data-nosnippet>615</a>
+<a href=#616 id=616 data-nosnippet>616</a><span class="doccomment">/// Read the block at `at`. `len` is the end of the valid data.
+<a href=#617 id=617 data-nosnippet>617</a></span><span class="kw">fn </span>read_block(file: <span class="kw-2">&amp;mut </span>File, len: u64, at: u64) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, u64)&gt;&gt; {
+<a href=#618 id=618 data-nosnippet>618</a>    <span class="kw">let </span>corrupt = || StorageError::CorruptedData(<span class="string">"bad spill block length"</span>.into());
+<a href=#619 id=619 data-nosnippet>619</a>    <span class="kw">let </span><span class="kw-2">mut </span>count = [<span class="number">0u8</span>; <span class="number">8</span>];
+<a href=#620 id=620 data-nosnippet>620</a>    read_exact_at(file, at, <span class="kw-2">&amp;mut </span>count)<span class="question-mark">?</span>;
+<a href=#621 id=621 data-nosnippet>621</a>    <span class="kw">let </span>bytes_len = u64::from_le_bytes(count)
+<a href=#622 id=622 data-nosnippet>622</a>        .checked_mul(ENTRY_LEN)
+<a href=#623 id=623 data-nosnippet>623</a>        .filter(|n| {
+<a href=#624 id=624 data-nosnippet>624</a>            at.checked_add(<span class="number">8</span>)
+<a href=#625 id=625 data-nosnippet>625</a>                .and_then(|s| s.checked_add(<span class="kw-2">*</span>n))
+<a href=#626 id=626 data-nosnippet>626</a>                .is_some_and(|end| end &lt;= len)
+<a href=#627 id=627 data-nosnippet>627</a>        })
+<a href=#628 id=628 data-nosnippet>628</a>        .ok_or_else(corrupt)<span class="question-mark">?</span>;
+<a href=#629 id=629 data-nosnippet>629</a>    <span class="kw">let </span><span class="kw-2">mut </span>bytes = <span class="macro">vec!</span>[<span class="number">0u8</span>; usize::try_from(bytes_len).map_err(|<span class="kw">_</span>| corrupt())<span class="question-mark">?</span>];
+<a href=#630 id=630 data-nosnippet>630</a>    read_exact_at(file, at + <span class="number">8</span>, <span class="kw-2">&amp;mut </span>bytes)<span class="question-mark">?</span>;
+<a href=#631 id=631 data-nosnippet>631</a>    <span class="kw">let </span>(entries, <span class="kw">_</span>) = bytes.as_chunks::&lt;{ ENTRY_LEN <span class="kw">as </span>usize }&gt;();
+<a href=#632 id=632 data-nosnippet>632</a>    entries
+<a href=#633 id=633 data-nosnippet>633</a>        .iter()
+<a href=#634 id=634 data-nosnippet>634</a>        .map(|c| {
+<a href=#635 id=635 data-nosnippet>635</a>            <span class="kw">let </span><span class="kw-2">mut </span>node = [<span class="number">0u8</span>; <span class="number">8</span>];
+<a href=#636 id=636 data-nosnippet>636</a>            <span class="kw">let </span><span class="kw-2">mut </span>loc = [<span class="number">0u8</span>; <span class="number">8</span>];
+<a href=#637 id=637 data-nosnippet>637</a>            node.copy_from_slice(<span class="kw-2">&amp;</span>c[..<span class="number">8</span>]);
+<a href=#638 id=638 data-nosnippet>638</a>            loc.copy_from_slice(<span class="kw-2">&amp;</span>c[<span class="number">8</span>..]);
+<a href=#639 id=639 data-nosnippet>639</a>            <span class="kw">let </span>node = NodeId::new(u64::from_le_bytes(node)).map_err(|<span class="kw">_</span>| {
+<a href=#640 id=640 data-nosnippet>640</a>                <span class="kw">crate</span>::core::error::Error::from(StorageError::CorruptedData(
+<a href=#641 id=641 data-nosnippet>641</a>                    <span class="string">"bad node id in spill block"</span>.into(),
+<a href=#642 id=642 data-nosnippet>642</a>                ))
+<a href=#643 id=643 data-nosnippet>643</a>            })<span class="question-mark">?</span>;
+<a href=#644 id=644 data-nosnippet>644</a>            <span class="prelude-val">Ok</span>((node, u64::from_le_bytes(loc)))
+<a href=#645 id=645 data-nosnippet>645</a>        })
+<a href=#646 id=646 data-nosnippet>646</a>        .collect()
+<a href=#647 id=647 data-nosnippet>647</a>}
+<a href=#648 id=648 data-nosnippet>648</a>
+<a href=#649 id=649 data-nosnippet>649</a><span class="kw">fn </span>read_payload(file: <span class="kw-2">&amp;mut </span>File, dims: usize, loc: u64) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;[f32]&gt;&gt; {
+<a href=#650 id=650 data-nosnippet>650</a>    <span class="kw">let </span><span class="kw-2">mut </span>vector = <span class="macro">vec!</span>[<span class="number">0f32</span>; dims];
+<a href=#651 id=651 data-nosnippet>651</a>    <span class="attr">#[cfg(target_endian = <span class="string">"little"</span>)]
+<a href=#652 id=652 data-nosnippet>652</a>    </span>read_exact_at(file, loc, bytemuck::cast_slice_mut(<span class="kw-2">&amp;mut </span>vector))<span class="question-mark">?</span>;
+<a href=#653 id=653 data-nosnippet>653</a>    <span class="attr">#[cfg(not(target_endian = <span class="string">"little"</span>))]
+<a href=#654 id=654 data-nosnippet>654</a>    </span>{
+<a href=#655 id=655 data-nosnippet>655</a>        <span class="kw">let </span><span class="kw-2">mut </span>bytes = <span class="macro">vec!</span>[<span class="number">0u8</span>; dims * <span class="number">4</span>];
+<a href=#656 id=656 data-nosnippet>656</a>        read_exact_at(file, loc, <span class="kw-2">&amp;mut </span>bytes)<span class="question-mark">?</span>;
+<a href=#657 id=657 data-nosnippet>657</a>        <span class="kw">for </span>(x, c) <span class="kw">in </span>vector.iter_mut().zip(bytes.as_chunks::&lt;<span class="number">4</span>&gt;().<span class="number">0</span>) {
+<a href=#658 id=658 data-nosnippet>658</a>            <span class="kw-2">*</span>x = f32::from_le_bytes([c[<span class="number">0</span>], c[<span class="number">1</span>], c[<span class="number">2</span>], c[<span class="number">3</span>]]);
+<a href=#659 id=659 data-nosnippet>659</a>        }
+<a href=#660 id=660 data-nosnippet>660</a>    }
+<a href=#661 id=661 data-nosnippet>661</a>    <span class="prelude-val">Ok</span>(Arc::from(vector))
+<a href=#662 id=662 data-nosnippet>662</a>}
+<a href=#663 id=663 data-nosnippet>663</a>
+<a href=#664 id=664 data-nosnippet>664</a><span class="kw">fn </span>read_exact_at(file: <span class="kw-2">&amp;mut </span>File, at: u64, buf: <span class="kw-2">&amp;mut </span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#665 id=665 data-nosnippet>665</a>    file.seek(SeekFrom::Start(at)).map_err(io_error)<span class="question-mark">?</span>;
+<a href=#666 id=666 data-nosnippet>666</a>    file.read_exact(buf).map_err(io_error)
+<a href=#667 id=667 data-nosnippet>667</a>}
+<a href=#668 id=668 data-nosnippet>668</a>
+<a href=#669 id=669 data-nosnippet>669</a><span class="kw">fn </span>io_error(e: std::io::Error) -&gt; <span class="kw">crate</span>::core::error::Error {
+<a href=#670 id=670 data-nosnippet>670</a>    <span class="kw">crate</span>::core::error::Error::Io(e)
+<a href=#671 id=671 data-nosnippet>671</a>}
+<a href=#672 id=672 data-nosnippet>672</a>
+<a href=#673 id=673 data-nosnippet>673</a><span class="attr">#[cfg(test)]
+<a href=#674 id=674 data-nosnippet>674</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
