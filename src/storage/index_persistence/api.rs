@@ -57,23 +57,21 @@ pub struct PersistenceConfig {
     pub persist_on_shutdown: bool,
     /// Maximum number of unique strings the process-global interner may hold.
     ///
-    /// This bounds memory against a DoS via unbounded unique labels / property
-    /// keys / property values (each interned string costs ~100 bytes of
-    /// map/pointer overhead plus the string bytes). It is read at database
-    /// `open()` and drives **both** the runtime intern cap and the persisted
-    /// interner's load-validation cap, so raising it lets a grown database
-    /// reopen cleanly and intern past the old limit.
+    /// There is no limit by default
+    /// ([`PersistenceConfig::DEFAULT_MAX_INTERNED_STRINGS`]). A lower value
+    /// bounds the memory of the interner, but a store that reaches it refuses
+    /// new labels and property keys, and its index saves stop until a restart
+    /// with a higher value. A store always opens, whatever this value is.
     ///
-    /// Defaults to [`PersistenceConfig::DEFAULT_MAX_INTERNED_STRINGS`] (10M,
-    /// ~1 GB). Because it is read at `open()`, **changing it requires a
-    /// restart**. The process-global interner means the last database opened in
-    /// a process wins this setting.
+    /// It is read at `open()`, so **changing it requires a restart**. The
+    /// interner is shared by the process: the highest value of all databases
+    /// opened in it applies.
     #[cfg_attr(feature = "serde", serde(default = "default_max_interned_strings"))]
     pub max_interned_strings: usize,
 }
 
 /// Serde field default for [`PersistenceConfig::max_interned_strings`], so a
-/// partial `[persistence]` TOML table that omits the field still gets the 10M
+/// partial `[persistence]` TOML table that omits the field still gets the
 /// default rather than `0`.
 #[cfg(feature = "serde")]
 fn default_max_interned_strings() -> usize {
@@ -81,11 +79,11 @@ fn default_max_interned_strings() -> usize {
 }
 
 impl PersistenceConfig {
-    /// Default maximum number of unique interned strings (10,000,000, ~1 GB).
+    /// Default of [`Self::max_interned_strings`]: no limit but the ID space.
     ///
-    /// Kept in lockstep with
-    /// [`crate::core::interning::DEFAULT_MAX_INTERNED_STRINGS`].
-    pub const DEFAULT_MAX_INTERNED_STRINGS: usize = 10_000_000;
+    /// The same value as [`crate::core::interning::DEFAULT_MAX_INTERNED_STRINGS`].
+    pub const DEFAULT_MAX_INTERNED_STRINGS: usize =
+        crate::core::interning::DEFAULT_MAX_INTERNED_STRINGS;
 }
 
 /// The default is **disabled** persistence (Issue #3388).

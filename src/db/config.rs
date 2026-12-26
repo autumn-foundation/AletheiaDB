@@ -145,8 +145,7 @@ fn refuse_pre_v13_constraint_declarations(entries: &[crate::storage::wal::WalEnt
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InternerCapDecision {
     /// The first open in the process establishes the baseline cap (honoring an
-    /// intentionally low DoS bound for the common single-DB deployment, even below
-    /// the default seed).
+    /// intentionally low bound for the common single-DB deployment).
     Established(usize),
     /// A later open requested MORE headroom than the current effective cap; the
     /// shared cap is raised to it. Legitimate and silent.
@@ -168,7 +167,7 @@ enum InternerCapDecision {
 /// touching the process-global interner:
 ///
 /// - The **first** open (`established == false`) establishes the baseline = its
-///   requested cap, so a single DB can still set a deliberately low DoS bound.
+///   requested cap, so a single DB can still set a deliberately low bound.
 /// - Every **subsequent** open may only ever ADD headroom: the effective cap
 ///   becomes `max(current, requested)` and is never lowered. A subsequently-opened
 ///   lower cap therefore can no longer refuse writes on an already-open database.

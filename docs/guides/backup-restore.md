@@ -476,11 +476,10 @@ into the artifact. For databases with millions of cold-tier versions, peak backu
 memory equals the total in-memory size of those version objects. A streaming cold
 scan API that avoids this peak is planned as follow-up work.
 
-### Decompression size limit
+### No size limit
 
-Restore enforces a 5 GiB cap on decompressed payload size to guard against
-decompression-bomb denial-of-service attacks. Artifacts larger than 5 GiB
-uncompressed are rejected with `BackupError::Corrupt`.
+Restore has no limit on the size of a backup (ADR-0085). A crafted artifact can
+make it use a lot of memory, so restore only backups that you trust.
 
 ### Point-in-time restore (v1)
 
