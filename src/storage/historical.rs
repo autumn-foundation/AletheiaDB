@@ -39,8 +39,8 @@ use tracing;
 
 mod chain;
 mod hooks;
-mod range;
 mod node_candidates;
+mod range;
 mod reconstruct;
 mod slices;
 mod snapshot_policy;
