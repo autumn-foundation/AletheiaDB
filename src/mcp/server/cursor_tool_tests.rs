@@ -513,6 +513,10 @@ fn a_budget_cut_cursor_page_resumes_at_the_first_dropped_row() {
                     assert_eq!(page["has_more"], false, "{tool}: {page}");
                     break;
                 };
+                assert!(
+                    server.cursors.live_count() <= 1,
+                    "{tool}: one scan, one slot"
+                );
                 args = json!({"cursor": token});
             }
             assert_eq!(seen, all, "{tool} at limit {limit}");
@@ -520,8 +524,7 @@ fn a_budget_cut_cursor_page_resumes_at_the_first_dropped_row() {
             assert!(cut_last_page || limit == 5, "{tool}: no last page was cut");
         }
     }
-    // Two scans per tool with a token, however many pages each one took.
-    assert_eq!(server.cursors.live_count(), 10);
+    assert_eq!(server.cursors.live_count(), 0, "every scan ended");
 }
 
 /// A cut that has to open a scan counts against the live-cursor cap, like a

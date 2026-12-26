@@ -161,6 +161,7 @@ use crate::query::ir::{QueryOp, TraversalDepth};
 use crate::query::limits::QueryResourceLimits;
 use crate::query::metric::exact_metric;
 use crate::query::plan::{QueryHints, TemporalContext};
+use crate::storage::historical::NO_END;
 
 use super::as_of_guard;
 use super::at_time_hint::{self, EntityKind, RequestedTime};
@@ -181,6 +182,7 @@ use crate::auth::{AccessClass, AuthMode, Principal};
 use query_cursor::QueryScan;
 use worker_pool::{Job, WorkerPool};
 
+mod parallel_cursor;
 mod query_cursor;
 mod worker_pool;
 
@@ -471,6 +473,8 @@ struct CursorPage<'a> {
     /// the last id they emitted, or the last candidate they read when a page
     /// stopped at the candidate cap.
     after: Option<u64>,
+    /// The id the scan ends before, for a parallel cursor.
+    until: Option<u64>,
     /// `total_matching` and `sampled` of the first page, which counted the
     /// whole scan. The snapshot is fixed, so they hold for every page.
     total: Option<(usize, bool)>,
@@ -488,6 +492,7 @@ impl<'a> CursorPage<'a> {
             tool,
             snapshot,
             after: None,
+            until: None,
             total: None,
             limit: AletheiaMcpServer::arg_limit(args),
             include_vectors: AletheiaMcpServer::arg_include_vectors(args),
@@ -498,6 +503,11 @@ impl<'a> CursorPage<'a> {
     /// The lowest id this page can return.
     fn first_id(&self) -> u64 {
         self.after.map_or(0, |after| after.saturating_add(1))
+    }
+
+    /// The ids this page can return.
+    fn ids(&self) -> std::ops::Range<u64> {
+        self.first_id()..self.until.unwrap_or(NO_END)
     }
 
     /// How many matches this page looks for. The first page counts them all.
@@ -2591,13 +2601,14 @@ impl AletheiaMcpServer {
     // ========================================================================
 
     /// Whether the raw arguments opt into cursor paging -- either a `cursor`
-    /// continuation token or `use_cursor: true` on the first page. The cursor
-    /// parameters are additive and read directly off the arguments so the
+    /// continuation token, or `use_cursor: true` or `parallel` on the first call.
+    /// The cursor parameters are additive and read directly off the arguments so the
     /// per-tool request structs (and their many struct-literal call sites)
     /// stay unchanged.
     fn cursor_requested(args: &serde_json::Value) -> bool {
         args.get("cursor").and_then(|v| v.as_str()).is_some()
             || args.get("use_cursor").and_then(|v| v.as_bool()) == Some(true)
+            || args.get("parallel").is_some_and(|v| !v.is_null())
     }
 
     /// Whether the raw arguments carry any (non-null) Issue #3348 provenance
@@ -2714,6 +2725,8 @@ impl AletheiaMcpServer {
             page.parent_cid = self.attach_cursor(&mut obj, &page, &filters, |payload| {
                 payload.after = Some(done_with);
             })?;
+        } else {
+            self.cursors.finish(&page.parent_cid);
         }
 
         let ids = nodes.iter().map(|n| n.id.as_u64()).collect();
@@ -2772,6 +2785,7 @@ impl AletheiaMcpServer {
         let mut payload = CursorPayload::seed(page.tool, page.snapshot, page.limit, filters);
         payload.cid = page.parent_cid.clone();
         payload.total = page.total;
+        payload.until = page.until;
         payload
     }
 
@@ -2838,6 +2852,7 @@ impl AletheiaMcpServer {
             tool,
             snapshot: payload.snapshot().map_err(|e| self.error_result(e))?,
             after: payload.after,
+            until: payload.until,
             total: payload.total,
             limit: payload.limit,
             include_vectors: payload.filters["include_vectors"]
@@ -2885,7 +2900,7 @@ impl AletheiaMcpServer {
         let filter = property_key.as_deref().zip(value.as_ref());
         let (vt, tt) = page.snapshot;
         self.db
-            .find_nodes_page_at(label, filter, vt, tt, page.first_id(), page.wanted())
+            .find_nodes_page_at(label, filter, vt, tt, page.ids(), page.wanted())
             .map_err(|e| self.db_error(e))
     }
 
@@ -2967,6 +2982,8 @@ impl AletheiaMcpServer {
             page.parent_cid = self.attach_cursor(&mut obj, &page, &filters, |payload| {
                 payload.after = Some(last_id);
             })?;
+        } else {
+            self.cursors.finish(&page.parent_cid);
         }
 
         let ids = edges.iter().map(|e| e.id.as_u64()).collect();
@@ -3580,6 +3597,7 @@ impl AletheiaMcpServer {
         };
         self.first_node_cursor_page(
             CursorPage::first("list_nodes", args, self.cursor_snapshot()?),
+            self.arg_parallel(args)?,
             &label,
             &property_key,
             &property_value,
@@ -3588,18 +3606,29 @@ impl AletheiaMcpServer {
     }
 
     /// The first page of a `list_nodes` / `find_nodes_at_time` keyset scan,
-    /// pinned at `page.snapshot`.
+    /// pinned at `page.snapshot`, or its cursors when it is `parallel`.
     fn first_node_cursor_page(
         &self,
         page: CursorPage<'_>,
+        parallel: Option<usize>,
         label: &str,
         property_key: &Option<String>,
         property_value: &Option<serde_json::Value>,
         now: Timestamp,
     ) -> ToolResult<CallToolResult> {
-        let found = self.fetch_node_page(label, property_key, property_value, &page)?;
         let filters =
             Self::node_scan_filters(label, property_key, property_value, page.include_vectors);
+        if let Some(parts) = parallel {
+            // A bad value must fail here, not on every cursor.
+            if let Some(value) = property_value {
+                self.property_value_arg(value)?;
+            }
+            let ranges = self.db.split_node_ids(parts);
+            let mut obj = self.open_parallel_cursors(page, &filters, ranges)?;
+            obj.insert("count".to_string(), json!(0));
+            return self.success_page(serde_json::Value::Object(obj), "nodes", &json!([]));
+        }
+        let found = self.fetch_node_page(label, property_key, property_value, &page)?;
         self.emit_node_cursor_page(page, filters, found, now)
     }
 
@@ -4275,7 +4304,8 @@ impl AletheiaMcpServer {
                 return self.provenance_filter_cursor_unsupported().into();
             }
             return self
-                .run_adjacency_cursor("get_outgoing_edges", false, &args)
+                .reject_parallel("get_outgoing_edges", &args)
+                .and_then(|()| self.run_adjacency_cursor("get_outgoing_edges", false, &args))
                 .into_call_result();
         }
         let run = || {
@@ -4312,7 +4342,8 @@ impl AletheiaMcpServer {
                 return self.provenance_filter_cursor_unsupported().into();
             }
             return self
-                .run_adjacency_cursor("get_incoming_edges", true, &args)
+                .reject_parallel("get_incoming_edges", &args)
+                .and_then(|()| self.run_adjacency_cursor("get_incoming_edges", true, &args))
                 .into_call_result();
         }
         let run = || {
@@ -4487,6 +4518,9 @@ impl AletheiaMcpServer {
         if Self::cursor_requested(&args) {
             if Self::has_provenance_filter_args(&args) {
                 return self.provenance_filter_cursor_unsupported().into();
+            }
+            if let Err(result) = self.reject_parallel("traverse", &args) {
+                return result.into();
             }
             // Issue #3349: a narrowing namespace scope does not compose with the
             // #3360 cursor path in v1 — fail closed.
@@ -4876,6 +4910,8 @@ impl AletheiaMcpServer {
                 self.attach_cursor(&mut obj, &page.cursor, &filters, |payload| {
                     payload.off = off;
                 })?;
+        } else {
+            self.cursors.finish(&page.cursor.parent_cid);
         }
 
         let mut start = Self::cursor_payload(&page.cursor, filters);
@@ -6346,11 +6382,17 @@ impl AletheiaMcpServer {
         let valid_time = self
             .parse_timestamp(&valid_time_str)
             .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
-        let tx_time = self
-            .parse_optional_tx_time(Self::arg_str(args, "transaction_time").as_deref())
-            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
+        let tx_time = match Self::arg_str(args, "transaction_time") {
+            Some(tx_time) => self
+                .parse_optional_tx_time(Some(&tx_time))
+                .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?,
+            // Not the wall clock: a commit in flight must be in every page or
+            // in none.
+            None => self.cursor_snapshot()?.1,
+        };
         self.first_node_cursor_page(
             CursorPage::first("find_nodes_at_time", args, (valid_time, tx_time)),
+            self.arg_parallel(args)?,
             &label,
             &property_key,
             &property_value,
@@ -9632,7 +9674,10 @@ impl AletheiaMcpServer {
         if let Some(token) = args.get("cursor").and_then(|v| v.as_str()) {
             return self.resume_query(token);
         }
-        let scan = Self::cursor_requested(&args).then(QueryScan::default);
+        let scan = match self.query_scan_arg(&args) {
+            Ok(scan) => scan,
+            Err(result) => return result,
+        };
 
         // Issue #3349: real declarative (AQL/Cypher) namespace scoping. Parse the
         // optional `namespace` read scope as the *programmatic* scope `P`. It is
@@ -10935,6 +10980,28 @@ fn make_cursor_input_schema<T: rmcp::schemars::JsonSchema>()
     inject_cursor_schema_params(make_input_schema::<T>())
 }
 
+/// [`make_cursor_input_schema`] for a tool whose scan can be split, with the
+/// `parallel` parameter.
+fn make_scan_input_schema<T: rmcp::schemars::JsonSchema>()
+-> Arc<serde_json::Map<String, serde_json::Value>> {
+    let mut map = (*make_cursor_input_schema::<T>()).clone();
+    if let Some(props) = map.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        props.insert(
+            "parallel".to_string(),
+            json!({
+                "type": "integer",
+                "minimum": 1,
+                "maximum": parallel_cursor::MAX_PARALLEL_CURSORS,
+                "description": "Optional. Split one large scan. Set it on the FIRST call to \
+                    get up to this many cursors in `cursors` (and no rows). All of them read \
+                    one snapshot, and together they return every row exactly once. Follow \
+                    each one to its end like any `cursor`; they can be read at the same time."
+            }),
+        );
+    }
+    Arc::new(map)
+}
+
 // The read-only statement guard (`detect_mutating_clause`) moved to
 // `crate::query::read_only` so the HTTP surface can reuse it for RBAC
 // classification (Issue #3350). Re-imported here to keep call sites stable.
@@ -11089,8 +11156,10 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
                      `include_vectors: true` to receive the full float arrays. \
                      Pass `use_cursor: true` for snapshot-anchored cursor paging; echo the \
                      returned `cursor` back verbatim (no other args) for the next page; when \
-                     the response omits `cursor` / `has_more` is false, the scan is complete.",
-            make_cursor_input_schema::<ListNodesRequest>(),
+                     the response omits `cursor` / `has_more` is false, the scan is complete. For a \
+                     very large scan, pass `parallel: N` instead to get up to N `cursors` that \
+                     can be read at the same time and together return every row once.",
+            make_scan_input_schema::<ListNodesRequest>(),
         ),
         Tool::new(
             "count_nodes",
@@ -11335,8 +11404,10 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
                      elided by default; pass `include_vectors: true` for full arrays. \
                      Pass `use_cursor: true` for snapshot-anchored cursor paging; echo the \
                      returned `cursor` back verbatim (no other args) for the next page; when the \
-                     response omits `cursor` / `has_more` is false, the scan is complete.",
-            make_cursor_input_schema::<FindNodesAtTimeRequest>(),
+                     response omits `cursor` / `has_more` is false, the scan is complete. For a \
+                     very large scan, pass `parallel: N` instead to get up to N `cursors` that \
+                     can be read at the same time and together return every row once.",
+            make_scan_input_schema::<FindNodesAtTimeRequest>(),
         ),
         Tool::new(
             "list_changes",
@@ -11520,8 +11591,10 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
              To read a result larger than the row cap, set use_cursor: true and pass the \
              returned `cursor` back alone for each next page; `limit` is the page size. All \
              pages read one snapshot. ORDER BY, DISTINCT, aggregates, vector ranking and \
-             BETWEEN cannot be paged and return unsupported_construct.",
-            make_cursor_input_schema::<QueryRequest>(),
+             BETWEEN cannot be paged and return unsupported_construct. For a very large result, \
+             pass parallel: N to get up to N `cursors` that can be read at the same time and \
+             together return every row once (not with SKIP or LIMIT).",
+            make_scan_input_schema::<QueryRequest>(),
         ),
         Tool::new(
             "get_schema",

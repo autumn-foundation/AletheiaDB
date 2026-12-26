@@ -741,7 +741,9 @@ remains unchanged for backward compatibility. `query` pages unsorted results
 only: `ORDER BY`, `DISTINCT`, aggregates and vector ranking return a structured
 `unsupported_construct` error (no silent fallback);
 `list_edges` is not cursorable (it does not enumerate edges — use the
-adjacency tools). See
+adjacency tools). `parallel: N` on the first call of `list_nodes`,
+`find_nodes_at_time` or `query` opens up to `N` cursors on one snapshot that
+clients read at the same time; together they return every row once (ADR-0086). See
 [docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#paging-large-results-cursor-continuation).
 
 **Authentication & RBAC (Issue #3350)**: both server surfaces (MCP and

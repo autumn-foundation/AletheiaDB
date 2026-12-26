@@ -96,7 +96,7 @@ pub(super) enum PageRows<'a> {
     /// Row `n` of the page is at the `n`-th of these offsets.
     Offsets(Vec<u64>),
     /// The scan resumes from a token.
-    Cursor(CutCursor<'a>),
+    Cursor(Box<CutCursor<'a>>),
 }
 
 impl<'a> PageRows<'a> {
@@ -105,7 +105,7 @@ impl<'a> PageRows<'a> {
             None => Self::Contiguous,
             Some(PagePositions::Offsets(offsets)) => Self::Offsets(offsets),
             Some(PagePositions::Cursor { start, rows }) => {
-                Self::Cursor(CutCursor::new(cursors, start, rows))
+                Self::Cursor(Box::new(CutCursor::new(cursors, start, rows)))
             }
         }
     }
@@ -164,7 +164,7 @@ impl<'a> CutCursor<'a> {
     pub(super) fn register(&self) -> Result<(), McpError> {
         CursorManager::check_length(&self.token_after(0))?;
         self.cursors
-            .register(&self.start.cid, self.opens_scan, self.start.iat)
+            .register(&[&self.start.cid], self.opens_scan, self.start.iat)
     }
 }
 

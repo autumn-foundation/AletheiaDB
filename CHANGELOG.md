@@ -83,6 +83,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   costs about as much as an early one. `list_nodes` and `find_nodes_at_time`
   cursors also continue past the 50,000-candidate cap; a page that reaches it
   can be short and still carry a `cursor` (Issue #3360).
+- `parallel: N` on the MCP and HTTP tools `query`, `list_nodes` and
+  `find_nodes_at_time` splits one large scan into up to 64 cursors that clients
+  read at the same time. They share one snapshot and together return every row
+  exactly once. The TypeScript client has the option too (ADR-0086).
+- A cursor scan frees its slot under the live-cursor cap when its last page is
+  answered. It kept the slot until the cursor expired, five minutes later.
 ### Fixed
 
 - A variable-length hop with a minimum of 0 includes the start node, in Cypher

@@ -38,7 +38,7 @@ pub use iterators::{
     LimitIterator, ProjectIterator, ProvenanceFilterIterator, SortIterator, TemporalNodeIterator,
     TemporalNodeRangeScanIterator, VectorRerankIterator, VectorResultIterator,
 };
-pub(crate) use page::{PagePosition, QueryPage};
+pub(crate) use page::{PagePosition, QueryPage, is_splittable};
 pub use profiling::{OpProfile, ProfileRegistry, ProfilingIterator};
 pub use results::{EntityId, EntityResult, QueryResults, QueryRow};
 

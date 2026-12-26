@@ -410,6 +410,9 @@ pub struct QueryBody {
     /// #3360: `true` on the first call opens a cursor scan; `limit` is then the
     /// page size. A query that cannot be paged returns `unsupported_construct`.
     pub use_cursor: Option<bool>,
+    /// Split the scan: the first call returns up to this many `cursors` that
+    /// can be read at the same time, and no rows.
+    pub parallel: Option<u64>,
     /// #3360: the token of a previous page, sent alone to get the next one.
     pub cursor: Option<String>,
     /// #3349: namespace read scope — a JSON string (single name or `all`) or an
@@ -455,6 +458,7 @@ pub async fn query(
         opts.priority_properties,
     );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
+    insert_opt(&mut args, "parallel", opts.parallel.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
     insert_opt(&mut args, "namespace", opts.namespace);
     dispatch_slow_read(&security, &state, "query", Value::Object(args)).await
