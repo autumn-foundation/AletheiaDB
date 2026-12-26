@@ -59,8 +59,9 @@ and reports them in `stats`:
   for a label or edge-type cohort. Here that would be self-defeating: the more
   often facts are checked, the shorter they would seem to live, and the more often
   they would come due (Issue #4204).
-- A backdated correction is read there as a retraction (Issue #4195). Here it
-  rewrites the past.
+- A backdated correction before a later value is left out there: it neither starts
+  nor ends a lifespan (Issue #4195). Here it rewrites the past, so it can split a
+  past lifespan in two.
 
 `knowledge_half_life` keeps its behavior; this change does not touch its rules.
 

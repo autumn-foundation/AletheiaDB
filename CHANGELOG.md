@@ -344,6 +344,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   embeddings, or a dimension mismatch. (#4117)
 - `similar_to` on a named property works when another vector index sorts before
   it. It was refused. (#4117)
+- `belief_revisions` and the `get_belief_revisions` MCP tool report a backdated
+  update as a `correction` when a later value already exists (#4195). They
+  reported a `retraction` that removed every property. A revision after such an
+  update is now compared with the entity's current state, not with the backdated
+  value. `contradiction_genealogy` gives the same claim origin.
+  `knowledge_half_life`, `fact_freshness` and `staleness_inventory` no longer
+  end a lifespan at a backdated update, or date the current fact from it.
 
 ## [0.5.0] - 2026-12-23
 

@@ -52,6 +52,8 @@ oracle is reused verbatim from the [belief-revision audit](belief-revision.md):
 a `WorldChange` or `Retraction` **terminates** a lifespan (a completed event);
 a `Correction` or `Reaffirmation` does **not** (record churn, not
 change-in-world); an open valid interval is a **right-censored** observation.
+A backdated update that a later value follows changes only the past: it neither
+ends the current fact's lifespan nor dates it.
 
 ## Rust API
 
