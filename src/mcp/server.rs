@@ -12135,6 +12135,9 @@ mod hybrid_query_tests;
 mod query_tool_tests;
 
 #[cfg(test)]
+mod query_rows_tests;
+
+#[cfg(test)]
 mod provenance_reasoning_tool_tests;
 
 #[cfg(all(test, feature = "semantic-search"))]
