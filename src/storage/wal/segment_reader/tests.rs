@@ -2947,40 +2947,33 @@ fn test_read_nonexistent_file_returns_empty() {
     assert!(result.unwrap().is_empty());
 }
 
-/// Test that file size validation prevents reading excessively large files.
-///
-/// This protects against DoS attacks where an attacker places a huge file
-/// in the WAL directory.
+/// A segment larger than 1 GiB is read. The writer has no upper limit on
+/// `segment_size`, and the seeding scan skipped such a segment, so its LSNs
+/// were used a second time.
 #[test]
-fn test_read_segment_rejects_oversized_file() {
-    use std::io::Write;
-
+fn segment_over_1_gib_is_read() {
     let dir = TempDir::new().unwrap();
-    let segment_path = dir.path().join("oversized_segment.log");
-
-    let mut file = File::create(&segment_path).unwrap();
-
-    // Write WAL header
-    file.write_all(&WAL_MAGIC).unwrap();
-    file.write_all(&[WAL_VERSION]).unwrap();
-
-    // Seek to a position beyond MAX_SEGMENT_SIZE (1GB)
-    // Note: We don't actually write 1GB of data, just seek past it
-    // This creates a sparse file that reports a large size
-    const OVERSIZED: u64 = 1024 * 1024 * 1024 + 1; // 1GB + 1 byte
-    file.set_len(OVERSIZED).unwrap();
-
-    file.sync_all().unwrap();
+    let path = dir.path().join("000000.log");
+    let mut bytes = WAL_MAGIC.to_vec();
+    bytes.push(WAL_VERSION_CREATE_VERSION_ID);
+    let operation = WalOperation::Checkpoint {
+        lsn: LSN(40),
+        timestamp: crate::core::temporal::time::now(),
+    };
+    let entry = WalEntry::new(LSN(41), operation);
+    let mut encoded = Vec::new();
+    crate::storage::wal::serialization::serialize_entry_into(&entry, &mut encoded).unwrap();
+    bytes.extend_from_slice(&encoded);
+    std::fs::write(&path, &bytes).unwrap();
+    // The rest is a hole, so the file uses no disk space.
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(1024 * 1024 * 1024 + 1).unwrap();
     drop(file);
 
-    // Should return an error about file being too large
-    let result = read_segment(&segment_path, LSN(1));
-    assert!(result.is_err());
-    let error_msg = format!("{}", result.unwrap_err());
-    assert!(
-        error_msg.contains("too large"),
-        "Expected 'too large' error, got: {error_msg}"
-    );
+    assert_eq!(max_lsn_in_segment(&path, None).unwrap(), Some(LSN(41)));
+    if let Err(e) = read_segment(&path, LSN(1)) {
+        assert!(!e.to_string().contains("too large"), "{e}");
+    }
 }
 
 #[test]

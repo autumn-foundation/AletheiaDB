@@ -377,3 +377,24 @@ fn index_files_without_manifest_or_interner_still_report_missing_manifest() {
         "unexpected error: {err}"
     );
 }
+
+/// A table that did not reach the disk is saved again before any index file
+/// gets a remap that depends on it.
+#[test]
+fn remap_retries_an_interner_save_that_failed() {
+    let dir = tempdir().unwrap();
+    let mgr = IndexPersistenceManager::new(dir.path());
+    let label = GLOBAL_INTERNER.intern("remap_retry_label").unwrap();
+
+    // A directory in the place of the file makes the rename fail.
+    fs::create_dir_all(mgr.interner_path()).unwrap();
+    mgr.live_to_file_remap().unwrap_err();
+    mgr.live_to_file_remap()
+        .expect_err("the strings are still not on disk");
+
+    fs::remove_dir(mgr.interner_path()).unwrap();
+    let remap = mgr.live_to_file_remap().unwrap();
+    let saved = load_string_interner_with_keyring(&mgr.interner_path(), None).unwrap();
+    let position = remap.resolve(label.as_u32()).unwrap().as_u32() as usize;
+    assert_eq!(saved.strings[position], "remap_retry_label");
+}

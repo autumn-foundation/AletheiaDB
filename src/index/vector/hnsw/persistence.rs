@@ -19,8 +19,8 @@
 //! - **Streaming Reads:** Files are loaded via buffered streaming rather than `mmap` or
 //!   loading into memory all at once, preventing OOM crashes on massively oversized files.
 //! - **Checksums:** Every mapping file ends with a CRC32 checksum to verify structural integrity.
-//! - **Pre-allocation limits:** The `MAX_MAPPINGS_COUNT` constant explicitly caps the maximum
-//!   number of entries to prevent Memory Exhaustion DoS attacks.
+//! - **Size check:** The entry count in the header must match the size of the file, and
+//!   nothing is allocated from that count alone.
 
 use super::config::HnswConfig;
 use crate::core::error::{Error, Result, VectorError};
@@ -39,18 +39,6 @@ pub(crate) const MAPPING_MAGIC: &[u8; 4] = b"AMAP";
 pub(crate) const MAPPING_VERSION: u8 = 2;
 /// Minimum valid mapping file size: Magic(4) + Version(1) + Count(8) + CRC(4).
 const MIN_MAPPING_FILE_SIZE: usize = 17;
-
-/// Maximum number of entries allowed in a mappings file.
-///
-/// This limit prevents Memory Exhaustion DoS attacks where a malicious actor
-/// provides a sparse mappings file with a header claiming billions of entries.
-/// Loading such a file would cause `load_mappings_with_integrity` to attempt
-/// allocating massive amounts of memory for the ID mapping `DashMap`.
-///
-/// Set to 100 Million (100_000_000), which is well above reasonable single-index limits
-/// but low enough to prevent catastrophic OOM on typical servers.
-/// 100M entries * (16 bytes data + ~32 bytes DashMap overhead) ≈ 4.8GB RAM.
-pub(crate) const MAX_MAPPINGS_COUNT: usize = 100_000_000;
 
 /// Metadata stored in the mappings file (Version 2+).
 ///
@@ -140,7 +128,7 @@ where
 /// - **Magic Bytes**: Verifies file type (`AMAP`).
 /// - **File Size**: Checked against expected size based on header count (prevents partial reads).
 /// - **CRC32**: Verifies full file integrity.
-/// - **Limits**: Enforces `MAX_MAPPINGS_COUNT` to prevent OOM DoS.
+/// - **Size**: Refuses a count that does not match the size of the file.
 #[allow(clippy::type_complexity)]
 pub(crate) fn load_mappings_with_integrity(
     mappings_path: &Path,
@@ -246,13 +234,6 @@ pub(crate) fn load_mappings_with_integrity(
             ))));
         }
     };
-
-    // Security Check: Enforce maximum mappings count to prevent OOM DoS
-    if count > MAX_MAPPINGS_COUNT {
-        return Err(Error::Vector(VectorError::IndexError(format!(
-            "Mappings count {count} exceeds maximum allowed {MAX_MAPPINGS_COUNT}"
-        ))));
-    }
 
     // Verify data size with checked arithmetic
     // Cast to u64 for file size comparison

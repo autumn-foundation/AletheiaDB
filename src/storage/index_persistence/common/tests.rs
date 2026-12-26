@@ -13,7 +13,7 @@ fn test_save_load_round_trip() {
     save_encoded_with_crc(&data, path).unwrap();
 
     // Load
-    let loaded: u64 = load_encoded_with_crc(path, 1024, "Test").unwrap();
+    let loaded: u64 = load_encoded_with_crc(path).unwrap();
     assert_eq!(loaded, data);
 }
 
@@ -33,29 +33,11 @@ fn test_checksum_mismatch() {
     file_rw.write_all(&bytes).unwrap();
 
     // Load should fail
-    let result: Result<u64> = load_encoded_with_crc(path, 1024, "Test");
+    let result: Result<u64> = load_encoded_with_crc(path);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
         IndexPersistenceError::Corrupted { .. }
-    ));
-}
-
-#[test]
-fn test_size_limit_exceeded() {
-    let file = NamedTempFile::new().unwrap();
-    let path = file.path();
-    let data = vec![0u8; 100]; // 100 bytes + overhead
-
-    // Save
-    save_encoded_with_crc(&data, path).unwrap();
-
-    // Load with tiny limit
-    let result: Result<Vec<u8>> = load_encoded_with_crc(path, 10, "Test");
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        IndexPersistenceError::SizeLimitExceeded { .. }
     ));
 }
 
@@ -69,7 +51,7 @@ fn test_file_too_small() {
     file_rw.write_all(&[1, 2, 3]).unwrap();
 
     // Load should fail
-    let result: Result<u64> = load_encoded_with_crc(path, 1024, "Test");
+    let result: Result<u64> = load_encoded_with_crc(path);
     assert!(result.is_err());
     match result.unwrap_err() {
         IndexPersistenceError::Corrupted { source, .. } => {
@@ -112,7 +94,7 @@ fn test_encrypted_save_load_round_trip() {
     save_encoded_encrypted(&data, path, &cipher).unwrap();
 
     // Load encrypted
-    let loaded: u64 = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher)).unwrap();
+    let loaded: u64 = load_encoded_maybe_encrypted(path, Some(&cipher)).unwrap();
     assert_eq!(loaded, data);
 }
 
@@ -125,7 +107,7 @@ fn test_encrypted_complex_data_round_trip() {
 
     save_encoded_encrypted(&data, path, &cipher).unwrap();
 
-    let loaded: Vec<u8> = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher)).unwrap();
+    let loaded: Vec<u8> = load_encoded_maybe_encrypted(path, Some(&cipher)).unwrap();
     assert_eq!(loaded, data);
 }
 
@@ -147,7 +129,7 @@ fn test_encrypted_tampered_file_fails() {
     file_rw.write_all(&bytes).unwrap();
 
     // Decryption should fail
-    let result: Result<u64> = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher));
+    let result: Result<u64> = load_encoded_maybe_encrypted(path, Some(&cipher));
     assert!(result.is_err());
     assert!(
         matches!(result.unwrap_err(), IndexPersistenceError::Corrupted { .. }),
@@ -167,30 +149,12 @@ fn test_encrypted_wrong_key_fails() {
     save_encoded_encrypted(&data, path, &cipher1).unwrap();
 
     // Attempt to decrypt with cipher2
-    let result: Result<u64> = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher2));
+    let result: Result<u64> = load_encoded_maybe_encrypted(path, Some(&cipher2));
     assert!(result.is_err());
     assert!(
         matches!(result.unwrap_err(), IndexPersistenceError::Corrupted { .. }),
         "Expected Corrupted error when using wrong key"
     );
-}
-
-#[test]
-fn test_encrypted_size_limit_exceeded() {
-    let file = NamedTempFile::new().unwrap();
-    let path = file.path();
-    let cipher = test_cipher();
-    let data = vec![0u8; 100];
-
-    save_encoded_encrypted(&data, path, &cipher).unwrap();
-
-    // Load with tiny limit
-    let result: Result<Vec<u8>> = load_encoded_maybe_encrypted(path, 10, "Test", Some(&cipher));
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        IndexPersistenceError::SizeLimitExceeded { .. }
-    ));
 }
 
 #[test]
@@ -204,7 +168,7 @@ fn test_encrypted_file_not_readable_as_unencrypted() {
     save_encoded_encrypted(&data, path, &cipher).unwrap();
 
     // Attempting to load as unencrypted should fail (CRC or decode mismatch)
-    let result: Result<u64> = load_encoded_with_crc(path, 4096, "Test");
+    let result: Result<u64> = load_encoded_with_crc(path);
     assert!(result.is_err());
 }
 
@@ -243,8 +207,8 @@ fn test_maybe_encrypted_none_writes_plaintext_no_header() {
     );
 
     // Round-trips through both the plaintext and sniffing loaders.
-    let a: u64 = load_encoded_with_crc(path, 4096, "Test").unwrap();
-    let b: u64 = load_encoded_maybe_encrypted(path, 4096, "Test", None).unwrap();
+    let a: u64 = load_encoded_with_crc(path).unwrap();
+    let b: u64 = load_encoded_maybe_encrypted(path, None).unwrap();
     assert_eq!(a, 123);
     assert_eq!(b, 123);
 }
@@ -259,7 +223,7 @@ fn test_maybe_encrypted_roundtrip_with_cipher() {
     save_encoded_maybe_encrypted(&data, path, Some(&cipher)).unwrap();
     assert!(is_encrypted_index(&fs::read(path).unwrap()));
 
-    let loaded: Vec<u8> = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher)).unwrap();
+    let loaded: Vec<u8> = load_encoded_maybe_encrypted(path, Some(&cipher)).unwrap();
     assert_eq!(loaded, data);
 }
 
@@ -272,7 +236,7 @@ fn test_legacy_plaintext_loads_with_cipher_present() {
     let cipher = test_cipher();
 
     save_encoded_with_crc(&555u64, path).unwrap();
-    let loaded: u64 = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher)).unwrap();
+    let loaded: u64 = load_encoded_maybe_encrypted(path, Some(&cipher)).unwrap();
     assert_eq!(loaded, 555);
 }
 
@@ -286,7 +250,7 @@ fn test_encrypted_file_fails_closed_without_cipher() {
 
     save_encoded_encrypted(&1u64, path, &cipher).unwrap();
 
-    let result: Result<u64> = load_encoded_maybe_encrypted(path, 4096, "Test", None);
+    let result: Result<u64> = load_encoded_maybe_encrypted(path, None);
     assert!(matches!(
         result.unwrap_err(),
         IndexPersistenceError::Corrupted { .. }
@@ -307,7 +271,7 @@ fn test_tampered_header_algorithm_id_fails() {
     raw[5] ^= 0xFF; // algorithm_id byte
     fs::write(path, &raw).unwrap();
 
-    let result: Result<u64> = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher));
+    let result: Result<u64> = load_encoded_maybe_encrypted(path, Some(&cipher));
     assert!(matches!(
         result.unwrap_err(),
         IndexPersistenceError::Corrupted { .. }
@@ -332,7 +296,7 @@ fn test_algorithm_mismatch_clear_error() {
     raw[5] = configured.wrapping_add(1); // pretend a different algorithm
     fs::write(path, &raw).unwrap();
 
-    let err = load_encoded_maybe_encrypted::<u64>(path, 4096, "Test", Some(&cipher)).unwrap_err();
+    let err = load_encoded_maybe_encrypted::<u64>(path, Some(&cipher)).unwrap_err();
     match err {
         IndexPersistenceError::Corrupted { source, .. } => {
             let msg = source.to_string();
@@ -359,7 +323,7 @@ fn test_truncated_encrypted_file_errors() {
     raw.truncate(raw.len() / 2);
     fs::write(path, &raw).unwrap();
 
-    let result: Result<Vec<u8>> = load_encoded_maybe_encrypted(path, 4096, "Test", Some(&cipher));
+    let result: Result<Vec<u8>> = load_encoded_maybe_encrypted(path, Some(&cipher));
     assert!(result.is_err());
 }
 
@@ -378,7 +342,7 @@ fn test_unsupported_format_version_fails() {
     raw[4] = 99; // bogus format_version (header byte 4)
     fs::write(path, &raw).unwrap();
 
-    let err = load_encoded_maybe_encrypted::<u64>(path, 4096, "Test", Some(&cipher)).unwrap_err();
+    let err = load_encoded_maybe_encrypted::<u64>(path, Some(&cipher)).unwrap_err();
     match err {
         IndexPersistenceError::Corrupted { source, .. } => {
             let msg = source.to_string();
