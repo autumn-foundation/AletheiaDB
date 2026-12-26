@@ -136,6 +136,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cohort, so facts that are checked often no longer look volatile.
   `fact_freshness` and `staleness_inventory` measure age from when the fact
   began, not from the last time it was written (Issue #4204).
+- A temporal vector snapshot shows whole commits. A commit that made a history
+  anchor (every create, and every few versions of a node) took its
+  snapshot before its own vectors were in the index. `find_similar_as_of_in`,
+  `track_drift_in`, `semantic_evolution_in` and `find_drift_in` then gave old
+  vectors for that time, or only a part of a transaction with several writes.
+  Replicas are fixed too (Issue #4227).
 - Cypher `[:A|B]` follows edges of every listed type in single-variable
   queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
   variable-length). It followed only the first type, so rows were missing and

@@ -67,6 +67,13 @@ set only how far back an as-of search goes.
    an as-of search between their commit times thus shows the state before
    the earlier commit. The old design had the opposite error: it put the
    later data at the earlier time.
+
+   A commit that makes a history anchor always gets a snapshot. The anchor is
+   stored in the middle of the commit, so its hook only asks for the snapshot
+   (Issue #4227). The commit makes it after its last write, while it holds the
+   `historical` lock, so the snapshot holds the whole commit and nothing
+   later. A replica does the same after the last operation of each replicated
+   commit.
 9. **Config.** `SnapshotTierConfig` (`recent_window` 64, `cache_capacity` 4,
    `exact_search_limit` 4096, `spill_dir`). A database reads it from
    `VectorIndexConfig::temporal_tiers`. It is not a field of

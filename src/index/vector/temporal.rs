@@ -129,6 +129,10 @@ pub struct TemporalVectorIndex {
     /// `false` when a vector index owns `current` and writes to it.
     owns_current: bool,
 
+    /// Commit time of the newest anchor that asked for a snapshot. The
+    /// snapshot is made when all vectors of that commit are in. A leaf lock.
+    anchor_request: Mutex<Option<Timestamp>>,
+
     /// Lets one snapshot creation run at a time, without a hold on
     /// `current_state` while it waits for `timeline`.
     snapshot_seq: Mutex<()>,
@@ -236,6 +240,7 @@ impl TemporalVectorIndex {
         Ok(TemporalVectorIndex {
             current,
             owns_current,
+            anchor_request: Mutex::new(None),
             snapshot_seq: Mutex::new(()),
             current_state: RwLock::new(VectorState::new(initial_time)),
             timeline: RwLock::new(timeline),
@@ -574,8 +579,11 @@ impl TemporalVectorIndex {
 
     /// Creates a snapshot aligned with a graph anchor.
     ///
-    /// HistoricalStorage calls this (via observers) when it creates an anchor,
-    /// so that vector snapshots stay in step with graph versions.
+    /// The snapshot holds the vectors that are in the index now. Call this
+    /// after the index has every vector of the commit: a vector of the same
+    /// commit that comes later goes into the next snapshot. A database does
+    /// not call this. Its anchors are made in the middle of a commit, so they
+    /// only ask for a snapshot, and the commit makes it at its end.
     ///
     /// # Arguments
     ///
@@ -611,6 +619,43 @@ impl TemporalVectorIndex {
         let snapshot_id = self.current_state.read().metadata.total_snapshots;
         self.create_snapshot_internal(timestamp)?;
         Ok(Some(snapshot_id))
+    }
+
+    /// Ask for a snapshot of the commit at `timestamp`, which makes a graph
+    /// anchor (Issue #4227).
+    ///
+    /// The anchor is stored before all vectors of its commit are in the index.
+    /// Thus this makes no snapshot. The commit calls
+    /// [`create_requested_snapshot`](Self::create_requested_snapshot) when it
+    /// has applied all its writes.
+    ///
+    /// Returns the id that the snapshot will have, or `None` with no request
+    /// if the index is empty. All anchors of one commit get the same id.
+    pub(crate) fn request_snapshot_for_anchor(&self, timestamp: Timestamp) -> Option<usize> {
+        let snapshot_id = {
+            let state = self.current_state.read();
+            if state.vectors.is_empty() {
+                return None;
+            }
+            state.metadata.total_snapshots
+        };
+        let mut request = self.anchor_request.lock();
+        // A hook that timed out can run after its commit. It must not replace
+        // the request of a newer commit.
+        *request = (*request).max(Some(timestamp));
+        Some(snapshot_id)
+    }
+
+    /// Make the snapshot that an anchor of the commit at `commit_time` asked
+    /// for, if any. Call it when all writes of the commit are applied, before
+    /// the next commit writes to the index.
+    pub(crate) fn create_requested_snapshot(&self, commit_time: Timestamp) -> Result<()> {
+        // A request from another commit is left over: that commit failed, or
+        // its hook ran too late.
+        if self.anchor_request.lock().take() == Some(commit_time) {
+            self.create_snapshot_internal(commit_time)?;
+        }
+        Ok(())
     }
 
     /// Prunes snapshots according to the configured retention policy.
