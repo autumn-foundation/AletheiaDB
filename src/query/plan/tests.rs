@@ -203,3 +203,32 @@ fn test_temporal_context_default_is_empty() {
     assert_eq!(ctx.transaction_time_between, None);
     assert!(!ctx.include_history);
 }
+
+/// A cursor scan is pinned at the times the query names, but never at a
+/// transaction time later than `now` (Issue #4225).
+#[test]
+fn snapshot_point_lowers_a_transaction_time_ahead_of_now() {
+    let (past, now_vt, now_tt, ahead) = (100.into(), 201.into(), 200.into(), 300.into());
+    let now = (now_vt, now_tt);
+    let point = |ctx: TemporalContext| ctx.snapshot_point(now);
+
+    assert_eq!(point(TemporalContext::default()), Some(now));
+    assert_eq!(
+        point(TemporalContext::as_of(past, past)),
+        Some((past, past))
+    );
+    assert_eq!(
+        point(TemporalContext::as_of(ahead, ahead)),
+        Some((ahead, now_tt))
+    );
+    assert_eq!(
+        point(TemporalContext::as_of_valid_time(ahead)),
+        Some((ahead, now_tt))
+    );
+    assert_eq!(
+        point(TemporalContext::as_of_transaction_time(ahead)),
+        Some((now_vt, now_tt))
+    );
+    let range = TimeRange::new(past, ahead).expect("range");
+    assert_eq!(point(TemporalContext::valid_time_between(range)), None);
+}

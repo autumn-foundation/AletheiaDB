@@ -711,7 +711,9 @@ bi-temporal coordinate captured on the first page (disclosed as
 `snapshot_valid_time`/`snapshot_transaction_time`), leveraging the existing
 point-in-time read semantics: a row **created** after the first page is never
 seen, a row **deleted** after it is still seen, and the union of all pages
-equals exactly the unbounded result at that one moment. A node-scan page reads
+equals exactly the unbounded result at that one moment. A requested transaction
+time that is still ahead is lowered to the moment of the first page (Issue
+#4225). A node-scan page reads
 at most `max_schema_as_of_entities` candidates (default 50,000); a page that
 reaches the cap ends early and still carries a cursor, and `sampled: true`
 means `total_matching` stopped counting there. The node and adjacency tools and

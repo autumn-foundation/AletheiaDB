@@ -45,10 +45,15 @@
 //! event oracle is reused verbatim from the belief-revision audit (Issue #3362,
 //! [`RevisionClass`](super::belief_revision::RevisionClass)):
 //!
-//! - A [`WorldChange`](super::belief_revision::RevisionClass::WorldChange) or
+//! - A [`WorldChange`](super::belief_revision::RevisionClass::WorldChange) that
+//!   changes a value or a
 //!   [`Retraction`](super::belief_revision::RevisionClass::Retraction) **terminates**
 //!   a lifespan — the fact genuinely changed in the world, or was retracted /
 //!   deleted (Issue #3230). The lifespan is a completed **event** observation.
+//! - A `WorldChange` that states the same values again from a later valid time
+//!   does **not** terminate a lifespan: someone checked the fact and it had not
+//!   changed (Issue #4204). The oracle calls it a world change because it looks
+//!   only at the valid interval.
 //! - A [`Correction`](super::belief_revision::RevisionClass::Correction) or
 //!   [`Reaffirmation`](super::belief_revision::RevisionClass::Reaffirmation)
 //!   does **not** terminate a lifespan — it rewrites the record of the same
@@ -142,6 +147,9 @@ use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::history::{EntityHistory, VersionInfo};
 use crate::core::id::EntityId;
+use crate::core::interning::GLOBAL_INTERNER;
+use crate::core::namespace::is_reserved_property_key;
+use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{Timestamp, time};
 
 pub mod recheck;
@@ -352,7 +360,8 @@ pub struct FreshnessScore {
     pub entity: EntityId,
     /// The cohort whose statistics were used.
     pub cohort: Cohort,
-    /// The fact's current age: `now - version.valid_from`.
+    /// How long the fact has held: from the valid time it began to now. Stating
+    /// the same values again does not reset it.
     pub age: Duration,
     /// The age expressed in cohort half-lives (`age / half_life`). `None` when
     /// the cohort has no half-life (insufficient data / heavy censoring).
@@ -947,11 +956,11 @@ impl AletheiaDB {
             EntityId::Edge(_) => Cohort::EdgeType(current.label.clone()),
         };
 
-        // Current valid age of the entity's current version (saturating so an
-        // extreme backdated valid_from cannot overflow, Fix-A L1).
-        let age_us = now_us
-            .saturating_sub(current.temporal.valid_time().start().wallclock())
-            .max(0);
+        let age_us = current_age(
+            lifespans_from_versions(&visible, None).running,
+            current,
+            now_us,
+        );
         let age = micros_to_duration(age_us);
 
         // Cohort statistics + KM curve via the shared warm cache (Issue #3377
@@ -1350,35 +1359,51 @@ fn process_entity_history(
     if current.label != label {
         return None;
     }
-    let observations = observations_from_versions(&visible, key, now_us);
-    let current_age = now_us
-        .saturating_sub(current.temporal.valid_time().start().wallclock())
-        .max(0);
-    Some((observations, current_age))
+    let Lifespans {
+        completed: mut observations,
+        running,
+    } = lifespans_from_versions(&visible, key);
+    // A still-open final lifespan is a right-censored observation.
+    if let Some(start) = running {
+        observations.push(Observation::censored(now_us.saturating_sub(start).max(0)));
+    }
+    Some((observations, current_age(running, current, now_us)))
 }
 
-/// Derive the survival observations for one entity's visible version history.
+/// How long the current fact has held, in micros: since its running lifespan
+/// began. With none running (a retracted entity, or one without the measured
+/// property), since the current version's `valid_from`.
+fn current_age(running: Option<i64>, current: &VersionInfo, now_us: i64) -> i64 {
+    let since = running.unwrap_or_else(|| current.temporal.valid_time().start().wallclock());
+    // Saturating so an extreme backdated valid_from cannot overflow.
+    now_us.saturating_sub(since).max(0)
+}
+
+/// One entity's lifespans.
+struct Lifespans {
+    /// Completed-event observations, oldest first.
+    completed: Vec<Observation>,
+    /// Wallclock micros at which the still-running lifespan began, if any.
+    running: Option<i64>,
+}
+
+/// Derive the lifespans in one entity's visible version history.
 ///
 /// A fact's valid-time lifespan runs from the `valid_from` that established it
-/// (the initial assertion, or a later WorldChange) until the next terminating
-/// transition — a WorldChange (the fact changed: ends at the successor's
+/// (the initial assertion, or a later change) until the next terminating
+/// transition — a WorldChange that changed the fact (ends at the successor's
 /// `valid_from`) or a Retraction (ends at the closed valid interval's end). A
 /// Correction/Reaffirmation rewrites the record of the same validity period and
-/// does NOT terminate the lifespan (Issue #3362 event oracle). A still-open
-/// final lifespan yields a right-censored observation.
+/// does NOT terminate the lifespan (Issue #3362 event oracle).
 ///
-/// For a property cohort (`key` = `Some`), a terminating transition only ends
-/// *that property's* lifespan when the property's value actually changes across
-/// it (a per-property refinement: a WorldChange to a different property, or a
-/// correction, leaves this property's lifespan running). A WorldChange that
+/// The fact is the whole record for an entity cohort, and the property's value
+/// for a property cohort (`key` = `Some`). A WorldChange that leaves the fact
+/// as it was — the same record stated again (Issue #4204), or a change to a
+/// different property — leaves its lifespan running. A WorldChange that
 /// *removes* the measured key ends the lifespan (one completed event) and does
 /// **not** begin a new one — the property no longer exists, so no phantom
 /// censored/event observation is emitted (Fix-A MAJOR-1).
-fn observations_from_versions(
-    visible: &[&VersionInfo],
-    key: Option<&str>,
-    now_us: i64,
-) -> Vec<Observation> {
+fn lifespans_from_versions(visible: &[&VersionInfo], key: Option<&str>) -> Lifespans {
     let mut observations = Vec::new();
     // Wallclock micros at which the currently-live fact's valid interval began,
     // or `None` when no fact is currently live (before the property appears, or
@@ -1398,11 +1423,11 @@ fn observations_from_versions(
         } else {
             match write.class {
                 RevisionClass::WorldChange => {
-                    let terminates = match key {
-                        None => true,
-                        Some(k) => value_changed(predecessor, version, k),
-                    };
-                    if terminates {
+                    // With no lifespan running, the write begins one whatever
+                    // the version before it held.
+                    if life_start.is_none()
+                        || predecessor.is_some_and(|p| fact_changed(p, version, key))
+                    {
                         if let Some(start) = life_start {
                             observations.push(Observation::event(
                                 valid_from_us.saturating_sub(start).max(0),
@@ -1443,12 +1468,10 @@ fn observations_from_versions(
         }
     }
 
-    // A still-open final lifespan is a right-censored observation.
-    if let Some(start) = life_start {
-        observations.push(Observation::censored(now_us.saturating_sub(start).max(0)));
+    Lifespans {
+        completed: observations,
+        running: life_start,
     }
-
-    observations
 }
 
 /// Whether `version` carries the cohort's property key (always `true` for an
@@ -1460,16 +1483,30 @@ fn key_present(version: &VersionInfo, key: Option<&str>) -> bool {
     }
 }
 
-/// Whether the value of property `key` differs between `predecessor` and
-/// `version` (an added or removed key counts as a change; NaN-aware via
-/// `semantically_equal`).
-fn value_changed(predecessor: Option<&VersionInfo>, version: &VersionInfo, key: &str) -> bool {
-    let before = predecessor.and_then(|p| p.properties.get(key));
-    let after = version.properties.get(key);
-    match (before, after) {
-        (Some(a), Some(b)) => !a.semantically_equal(b),
-        (None, None) => false,
-        _ => true,
+/// Whether the fact differs between `predecessor` and `version`: the value of
+/// property `key`, or with no key the record's properties other than the
+/// engine's own bookkeeping.
+fn fact_changed(predecessor: &VersionInfo, version: &VersionInfo, key: Option<&str>) -> bool {
+    let (before, after) = (&predecessor.properties, &version.properties);
+    if let Some(key) = key {
+        return !same_value(before.get(key), after.get(key));
+    }
+    let differs = |a: &PropertyMap, b: &PropertyMap| {
+        a.iter().any(|(name, value)| {
+            !same_value(Some(value), b.get_by_interned_key(name))
+                && GLOBAL_INTERNER.resolve_with(*name, is_reserved_property_key) != Some(true)
+        })
+    };
+    differs(before, after) || differs(after, before)
+}
+
+/// Whether two property values are the same (an added or removed value is not;
+/// NaN equals NaN).
+fn same_value(a: Option<&PropertyValue>, b: Option<&PropertyValue>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.semantically_equal(b),
+        (None, None) => true,
+        _ => false,
     }
 }
 

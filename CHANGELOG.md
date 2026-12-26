@@ -23,6 +23,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`mistaken`) or delete (`withdrawn`). Per source: the counts, the mistakes
   with the write that corrected each, stated confidence against outcome, and
   the confidence its record supports. Read-only.
+### Fixed
+
+- **A large store opens again.** The load of a data directory had size limits
+  that the save did not know, so a store past one closed without an error and
+  did not open again. The first one reached was the string table, at 256 MiB
+  (about 2 million records). The loads now have no size limit: string table,
+  graph, version history, vector files, manifest, WAL segments, sidecars, the
+  subject keyring and backups. A store that was locked out opens with this
+  version, without a repair (ADR-0085).
+- A string table save that fails is tried again before another index file is
+  written.
+
+### Changed
+
+- **The string interner has no cap by default.** `max_interned_strings` was
+  10,000,000. A store that reached it stopped saving its indexes. The setting
+  stays for a deployment that wants a bound.
+- Removed the public constants `MAX_STRING_COUNT`, `MAX_STRING_LENGTH`,
+  `MAX_GRAPH_INDEX_FILE_SIZE`, `MAX_GRAPH_DECOMPRESSED_SIZE`,
+  `MAX_VECTOR_INDEX_FILE_SIZE`, `MAX_TEMPORAL_INDEX_FILE_SIZE`,
+  `MAX_STRING_INTERNER_FILE_SIZE`, `MAX_MANIFEST_FILE_SIZE` and
+  `MAX_MMAP_FILE_SIZE` from `storage::index_persistence`.
+
 ### Changed
 
 - **The MCP `query` tool answers with less than half the work.** Each row of a
@@ -31,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   query result, and printing stops at the result-byte cap. An agent session of
   six statements runs 56% fewer instructions and makes 76% fewer allocations.
   The responses are unchanged.
+- **The embedding history of one node reads only that node's vectors.**
+  `track_drift_in` and `semantic_evolution_in` loaded the vectors of every node
+  in the temporal vector index, and every vector that changed after that, to
+  answer for one node. They now follow the one node. On an index of 2,000
+  documents with 873 snapshots, a drift query runs 81% fewer instructions and
+  makes 84% fewer file reads. Results are unchanged.
 - **The MCP history tools answer with half the work.** `list_changes`,
   `await_changes`, `get_node_history`, `get_edge_history` and the
   `get_*_at_time` family built each response as a JSON tree, copied it into a
@@ -119,6 +148,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   budget error reports now succeeds. Only the `min_viable_tokens` form was
   checked, so a `query` could be refused a second time with a minimum 4 bytes
   higher. (#4093)
+- MCP token budgets: the fetch handle of a row that was read at a past time
+  returns the version that the row showed. It was a plain `get_node` or
+  `get_edge`, so after a later write it returned the current version, or
+  `NOT_FOUND` after a delete. This affected `find_nodes_at_time`, `traverse`,
+  `hybrid_query` and `query` at a past time, and cursor pages. (#4224)
 ### Changed
 
 - **Breaking (Rust API):** `query::ir::Predicate` has two new variants,
@@ -137,6 +171,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label filter that runs after the scan matches. AQL
   `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
   `KNN('table', ...)` returned no rows (#4121).
+- Knowledge half-life (experimental, `semantic-temporal`): writing a record's
+  current values again no longer ends its lifespan in a label or edge-type
+  cohort, so facts that are checked often no longer look volatile.
+  `fact_freshness` and `staleness_inventory` measure age from when the fact
+  began, not from the last time it was written (Issue #4204).
+- A temporal vector snapshot shows whole commits. A commit that made a history
+  anchor (every create, and every few versions of a node) took its
+  snapshot before its own vectors were in the index. `find_similar_as_of_in`,
+  `track_drift_in`, `semantic_evolution_in` and `find_drift_in` then gave old
+  vectors for that time, or only a part of a transaction with several writes.
+  Replicas are fixed too (Issue #4227).
+- Counterfactual replay (experimental, `semantic-temporal`): a view that
+  excludes nothing now equals the real database. An entity with a backdated
+  update was missing from the view, and reads before a later update's valid time
+  found nothing. Without the excluded writes, a backdated update or a retraction
+  now covers the time it would have covered. A replay no longer fails when part
+  of an entity's history is in cold storage (Issue #4215).
 - Cypher `[:A|B]` follows edges of every listed type in single-variable
   queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
   variable-length). It followed only the first type, so rows were missing and
@@ -274,6 +325,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned rows again that the page had kept. On a cursor page, the resume call
   started the page over, and the page's `cursor` skipped the dropped rows. Both
   now carry on from the cut, and a cut last page gets a `cursor` too.
+- MCP cursors: a scan with a transaction time ahead of now no longer sees writes
+  made after its first page (Issue #4225). `find_nodes_at_time`, `traverse` and
+  `query` lower such a time to the moment of the first page and show it in
+  `snapshot_transaction_time`.
 - **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
   Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
   insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
@@ -396,6 +451,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value. `contradiction_genealogy` gives the same claim origin.
   `knowledge_half_life`, `fact_freshness` and `staleness_inventory` no longer
   end a lifespan at a backdated update, or date the current fact from it.
+
+### Fixed
+
+- A relationship pattern under `BETWEEN` now follows the edges that were valid
+  in the range, in Cypher, AQL and SQL (#4149). It followed the current edges,
+  so it missed edges that had ended and returned edges that began later. A
+  path matches if all its nodes and edges are valid together at one instant of
+  the range or more. The same holds for `OPTIONAL MATCH` hops and
+  variable-length patterns. A single hop gives one row for each state of each
+  edge and target node in the range.
+- A lookup by node id under `BETWEEN` now reads the range (#4149). It returned
+  the current node, whatever the range.
+- `BETWEEN` with an explicit transaction time (`QueryBuilder`) kept only the
+  transaction time and read the range as "now".
+
+### Changed
+
+- A transaction-time range (`FOR SYSTEM_TIME BETWEEN` in SQL,
+  `transaction_time_between` in `QueryBuilder`) on a lookup by id or a
+  traversal is now refused with `UnsupportedFeature`, as on a label scan. It
+  was answered from the current state.
+- `PhysicalOp::IndexedTraversal` and `OptionalPhysicalStep::Traverse` hold
+  their `temporal_context` as `Option<ReadTime>`, not a pair of timestamps, and
+  `PhysicalOp` has a new variant, `TemporalNodeRangeLookup`. This matters only
+  to code that builds or matches physical plans by hand.
 
 ## [0.5.0] - 2026-12-23
 

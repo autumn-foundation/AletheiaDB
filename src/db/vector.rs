@@ -299,11 +299,13 @@ impl AletheiaDB {
         spill_backlog_in_background(&temporal_index);
 
         // Pre-anchor hooks keep vector snapshots in step with graph anchors.
+        // They only ask for a snapshot: the vectors of the commit are not all
+        // in the index yet. The commit makes it (Issue #4227).
         // Append them: each temporal index needs its own hook.
         let hook: crate::storage::historical::PreAnchorHook = {
             let index = Arc::clone(&temporal_index);
             Arc::new(move |_entity_type, _entity_id, timestamp, _properties| {
-                index.create_snapshot_for_anchor(timestamp)
+                Ok(index.request_snapshot_for_anchor(timestamp))
             })
         };
         historical.add_pre_node_anchor_hook(Arc::clone(&hook));

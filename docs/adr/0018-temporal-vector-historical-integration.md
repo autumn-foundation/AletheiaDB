@@ -4,6 +4,13 @@
 **Date**: 2026-01-08
 **Context**: Issue #67 - Integrate Temporal Vectors with HistoricalStorage
 
+> **Update (Issue #4227):** the hook and the observer no longer create the
+> snapshot. An anchor is stored before all vectors of its commit are in the
+> index, so a snapshot made there showed the state from before the commit.
+> They now call `request_snapshot_for_anchor`, which returns the id that the
+> snapshot will have. The commit makes the snapshot after its last write. See
+> [ADR-0072](0072-temporal-vector-snapshot-tiers.md), decision 8.
+
 ## Problem Statement
 
 AletheiaDB's temporal vector index and historical storage (anchor+delta versioning) operate as completely independent systems. Vector snapshots have no connection to graph data anchors, preventing:

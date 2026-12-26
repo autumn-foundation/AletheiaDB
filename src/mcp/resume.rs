@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use super::cursor::{CursorManager, CursorPayload};
 use super::error::McpError;
-use crate::core::temporal::time;
+use super::read_point::ReadPoints;
+use crate::core::temporal::{Timestamp, time};
 
 /// The `_meta` key that carries a [`PagePositions`] inside the server.
 const META_KEY: &str = "aletheiadb/page_positions";
@@ -65,11 +66,14 @@ impl QueryRowStart {
 impl PagePositions {
     /// Attach the positions to a handler's result.
     pub(super) fn attach_to(&self, result: &mut CallToolResult) {
-        if let Ok(value) = serde_json::to_value(self) {
-            result
-                .meta
-                .get_or_insert_default()
-                .insert(META_KEY.to_string(), value);
+        attach_meta(result, META_KEY, self);
+    }
+
+    /// The bi-temporal point a cursor page is read at.
+    pub(super) fn snapshot(&self) -> Option<(Timestamp, Timestamp)> {
+        match self {
+            Self::Offsets(_) => None,
+            Self::Cursor { start, .. } => start.snapshot().ok(),
         }
     }
 
@@ -80,13 +84,29 @@ impl PagePositions {
 
     /// [`Self::take_from`] without reading the positions.
     pub(super) fn strip(result: &mut CallToolResult) -> Option<Value> {
-        let meta = result.meta.as_mut()?;
-        let value = meta.remove(META_KEY);
-        if meta.is_empty() {
-            result.meta = None;
-        }
-        value
+        take_meta(result, META_KEY)
     }
+}
+
+/// Attach `value` to a handler's result, for the dispatcher to take off with
+/// [`take_meta`] before the client gets it.
+pub(super) fn attach_meta<T: Serialize>(result: &mut CallToolResult, key: &str, value: &T) {
+    if let Ok(value) = serde_json::to_value(value) {
+        result
+            .meta
+            .get_or_insert_default()
+            .insert(key.to_string(), value);
+    }
+}
+
+/// Take what [`attach_meta`] put under `key` off a result.
+pub(super) fn take_meta(result: &mut CallToolResult, key: &str) -> Option<Value> {
+    let meta = result.meta.as_mut()?;
+    let value = meta.remove(key);
+    if meta.is_empty() {
+        result.meta = None;
+    }
+    value
 }
 
 /// How the shaper finds the scan position of a cut.
@@ -179,12 +199,13 @@ pub(super) enum ResumeAt {
     Unsupported,
 }
 
-/// The page the budget shaper works on: the call that produced it and the
-/// scan position of its rows.
+/// The page the budget shaper works on: the call that produced it, the scan
+/// position of its rows, and the time they were read at.
 pub(super) struct PageSource<'a> {
     pub(super) tool: &'a str,
     pub(super) args: &'a Value,
     pub(super) rows: PageRows<'a>,
+    pub(super) read: ReadPoints,
 }
 
 #[cfg(test)]
