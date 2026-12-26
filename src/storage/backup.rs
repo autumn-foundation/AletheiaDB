@@ -116,19 +116,6 @@ const NEWEST_READABLE_VERSION: u16 = ENCRYPTED_BACKUP_FORMAT_VERSION;
 /// Length of the fixed artifact header: magic plus format version.
 const ARTIFACT_HEADER_LEN: usize = 6;
 
-/// Largest encrypted artifact a restore reads into memory to authenticate.
-///
-/// An AEAD body has to be read whole before it can be checked. zstd keeps the
-/// compressed body well below the decompressed cap, so the same bound applies.
-const MAX_ENCRYPTED_ARTIFACT_BYTES: u64 = MAX_DECOMPRESSED_PAYLOAD_BYTES;
-
-/// Maximum allowed decompressed payload size (5 GiB).
-///
-/// Enforced during restore to mitigate decompression-bomb denial-of-service:
-/// a maliciously crafted small `.albk` file could otherwise decompress into
-/// gigabytes of data and exhaust process memory.
-const MAX_DECOMPRESSED_PAYLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
-
 // ============================================================================
 // Public error type
 // ============================================================================
@@ -1005,13 +992,13 @@ pub(crate) fn read_artifact_with_key(
     if found_version == ENCRYPTED_BACKUP_FORMAT_VERSION {
         let resolve = resolve.ok_or(BackupError::EncryptedArtifact)?;
         let (compressed, key) = open_encrypted_body(file, path, resolve)?;
-        let decoded_bytes = decompress_bounded(compressed.as_slice())?;
+        let decoded_bytes = decompress_payload(compressed.as_slice())?;
         let payload = decode_payload(BACKUP_FORMAT_VERSION, &decoded_bytes)?;
         return Ok((payload, Some(key)));
     }
 
     // Stream-decompress the payload — peak memory = decompressed size only.
-    let decoded_bytes = decompress_bounded(file)?;
+    let decoded_bytes = decompress_payload(file)?;
     let payload = decode_payload(found_version, &decoded_bytes)?;
     Ok((payload, None))
 }
@@ -1024,15 +1011,8 @@ fn open_encrypted_body(
     resolve: ArtifactKeyResolver<'_>,
 ) -> Result<(Vec<u8>, ArtifactKey), BackupError> {
     let mut body = Vec::new();
-    file.by_ref()
-        .take(MAX_ENCRYPTED_ARTIFACT_BYTES.saturating_add(1))
-        .read_to_end(&mut body)
+    file.read_to_end(&mut body)
         .map_err(|e| BackupError::Io(e.to_string()))?;
-    if body.len() as u64 > MAX_ENCRYPTED_ARTIFACT_BYTES {
-        return Err(BackupError::Corrupt(
-            "Encrypted artifact exceeds size limit".to_string(),
-        ));
-    }
 
     let (&tag, sealed) = body.split_first().ok_or_else(|| {
         BackupError::Corrupt("Encrypted artifact has no key-derivation byte".to_string())
@@ -1070,26 +1050,13 @@ fn open_encrypted_body(
     ))
 }
 
-/// zstd-decompress `reader` up to [`MAX_DECOMPRESSED_PAYLOAD_BYTES`]
-/// (decompression-bomb guard).
-fn decompress_bounded<R: Read>(reader: R) -> Result<Vec<u8>, BackupError> {
-    let mut decoder = zstd::stream::Decoder::new(reader)
-        .map_err(|e| BackupError::Corrupt(format!("zstd stream init failed: {e}")))?;
-    let mut decoded_bytes = Vec::new();
-    decoder
-        .by_ref()
-        .take(MAX_DECOMPRESSED_PAYLOAD_BYTES)
-        .read_to_end(&mut decoded_bytes)
-        .map_err(|e| BackupError::Corrupt(format!("zstd decompression failed: {e}")))?;
-
-    // If we read exactly the take limit the payload was truncated — the real
-    // decompressed size may be larger (decompression-bomb guard).
-    if decoded_bytes.len() as u64 >= MAX_DECOMPRESSED_PAYLOAD_BYTES {
-        return Err(BackupError::Corrupt(
-            "Decompressed payload exceeds size limit (possible decompression bomb)".to_string(),
-        ));
-    }
-    Ok(decoded_bytes)
+/// zstd-decompress the payload that `reader` holds.
+///
+/// It has no size limit: a backup writes what the store holds, and a limit
+/// here refused the backup of a store larger than it (ADR-0085).
+fn decompress_payload<R: Read>(reader: R) -> Result<Vec<u8>, BackupError> {
+    zstd::stream::decode_all(reader)
+        .map_err(|e| BackupError::Corrupt(format!("zstd decompression failed: {e}")))
 }
 
 /// Decode the bitcode payload of a format-`version` artifact.

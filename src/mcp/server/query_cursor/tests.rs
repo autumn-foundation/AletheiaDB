@@ -226,6 +226,37 @@ fn an_as_of_query_pages_at_its_own_time() {
     assert_eq!(now["row_count"], 0, "{now}");
 }
 
+/// A transaction time ahead of now is not a closed moment, so the scan pins
+/// the last closed one and later commits stay out of it (Issue #4225).
+#[test]
+fn an_as_of_time_ahead_of_now_does_not_let_later_writes_in() {
+    let ahead = crate::core::temporal::time::now().wallclock() + 3_600_000_000;
+    for query in [
+        format!("AS OF {ahead}, {ahead} MATCH (n:P) RETURN n"),
+        format!("AS OF {ahead}, {ahead} MATCH (n:P)-[:NEXT]->(m) RETURN m"),
+    ] {
+        let Graph {
+            db,
+            server,
+            ids,
+            _dir,
+        } = graph(1_000);
+        let expected = unpaged(&server, &query);
+        let first = aql(&server, &query, json!({"use_cursor": true, "limit": 2}));
+        let mut victims = ids[1..].iter().rev();
+        let rows = drain(&server, first, || {
+            let new = db.create_node("P", Default::default()).expect("node");
+            db.create_edge(new, ids[0], "NEXT", Default::default())
+                .expect("edge");
+            if let Some(&victim) = victims.next() {
+                db.write(|tx| tx.delete_node_cascade(victim))
+                    .expect("delete");
+            }
+        });
+        assert_eq!(identities(&rows), expected, "{query}");
+    }
+}
+
 #[test]
 fn a_query_that_cannot_resume_is_refused() {
     let Graph { server, _dir, .. } = graph(1_000);

@@ -113,13 +113,6 @@ pub(crate) fn save_temporal_adjacency_index_with_keyring(
     Ok(())
 }
 
-/// Maximum file size for the temporal adjacency index (DoS protection).
-///
-/// The file has one entry per edge version, so it has the limit of the version
-/// history file. A smaller limit refuses the file of a store that loads
-/// otherwise, and the edges that are only in the cold tier then have no entry.
-const MAX_ADJACENCY_FILE_SIZE: u64 = super::MAX_TEMPORAL_INDEX_FILE_SIZE;
-
 /// Load temporal adjacency index from disk.
 ///
 /// Reads `temporal_adjacency/adjacency.idx` and reconstructs the index.
@@ -130,7 +123,6 @@ const MAX_ADJACENCY_FILE_SIZE: u64 = super::MAX_TEMPORAL_INDEX_FILE_SIZE;
 ///
 /// Returns an error if:
 /// - The file cannot be read or is missing.
-/// - The file exceeds `MAX_ADJACENCY_FILE_SIZE` (DoS protection).
 /// - The data cannot be deserialized.
 /// - The manifest version or magic bytes do not match.
 pub fn load_temporal_adjacency_index(data_dir: &Path) -> Result<Arc<TemporalAdjacencyIndex>> {
@@ -219,16 +211,6 @@ fn load_temporal_adjacency_data_with_keyring(
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<TemporalAdjacencyData> {
     let adjacency_file = data_dir.join("temporal_adjacency").join("adjacency.idx");
-
-    // Check file size to prevent DoS
-    let metadata = std::fs::metadata(&adjacency_file)?;
-    if metadata.len() > MAX_ADJACENCY_FILE_SIZE {
-        return Err(IndexPersistenceError::Serialization(format!(
-            "Temporal adjacency file too large: {} bytes (max: {})",
-            metadata.len(),
-            MAX_ADJACENCY_FILE_SIZE
-        )));
-    }
 
     // Read file, decrypting transparently if it carries the encrypted header.
     let raw = std::fs::read(&adjacency_file)?;
