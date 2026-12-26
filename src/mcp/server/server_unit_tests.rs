@@ -421,28 +421,29 @@ fn wall_clock_timeout_error_shape_and_counter() {
 }
 
 /// A configured wall-clock timeout wraps real execution: `execute_query_core`
-/// runs on a raced thread and a tight deadline over a non-trivial dataset
-/// terminates with the structured timeout error. Uses a 1 ms timeout with a
-/// seeded dataset so the parse+execute+serialize pipeline reliably overruns.
+/// runs on a raced thread, and a query that is not done at the deadline
+/// terminates with the structured timeout error.
 #[test]
 fn query_wall_clock_timeout_terminates_with_resource_exhausted() {
     use crate::core::property::PropertyMap;
     let db = Arc::new(AletheiaDB::new().expect("db init"));
-    for _ in 0..4_000 {
-        db.create_node("Widget", PropertyMap::new()).unwrap();
-    }
-    let server = AletheiaMcpServer::new(db).with_query_limits(super::QueryLimitsConfig {
-        default_timeout_ms: 1,
-        max_timeout_ms: 0,
-        ..super::QueryLimitsConfig::default()
-    });
+    db.create_node("Widget", PropertyMap::new()).unwrap();
+    let server =
+        AletheiaMcpServer::new(Arc::clone(&db)).with_query_limits(super::QueryLimitsConfig {
+            default_timeout_ms: 1,
+            max_timeout_ms: 0,
+            ..super::QueryLimitsConfig::default()
+        });
+    let now = crate::core::temporal::time::now().wallclock();
+    // Hold the historical write lock, so the worker of this point-in-time
+    // query blocks and the deadline always fires first, however fast the
+    // query is.
+    let historical = db.historical.write();
     let result = server.handle_query(serde_json::json!({
         "language": "aql",
-        "query": "MATCH (n:Widget) RETURN n",
-        "limit": 4_000,
+        "query": format!("AS OF {now} MATCH (n:Widget) RETURN n"),
     }));
-    // With a 1 ms budget over 4k rows the query is terminated; assert the
-    // structured timeout error (the discarded worker thread never wrote).
+    drop(historical);
     assert_eq!(result.is_error, Some(true));
     let val: serde_json::Value =
         serde_json::from_str(&AletheiaMcpServer::extract_text(result)).unwrap();

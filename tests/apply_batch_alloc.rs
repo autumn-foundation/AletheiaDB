@@ -248,3 +248,35 @@ fn history_tools_print_rows_without_a_value_tree() {
         "{per_change} allocations per change, {per_version} per version"
     );
 }
+
+/// The `query` tool prints its rows from the query result.
+///
+/// Each row used to go through three `serde_json::Value` trees. The two calls
+/// match the same nodes and differ only in the rows they print.
+#[test]
+fn query_prints_rows_without_a_value_tree() {
+    let db = Arc::new(AletheiaDB::new().expect("db"));
+    for i in 0..60 {
+        let props = PropertyMapBuilder::new()
+            .insert("name", format!("Person {i}"))
+            .insert("city", format!("City {i}"))
+            .insert("age", i)
+            .build();
+        db.create_node("Person", props).expect("node");
+    }
+    // No timeout, so the call runs on this thread and its allocations count.
+    let server = AletheiaMcpServer::new(db).with_query_limits(QueryLimitsConfig::disabled());
+    let page = |limit: usize| {
+        let args = json!({
+            "language": "aql",
+            "query": format!("MATCH (p:Person) RETURN p LIMIT {limit}"),
+        });
+        let (text, allocs) = allocs_during(|| server.dispatch_tool_json("query", args));
+        let body: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(body["row_count"], json!(limit), "{text}");
+        allocs
+    };
+    page(50); // Warm up thread-locals and caches.
+    let per_row = (page(50) - page(10)) / 40;
+    assert!(per_row < 8, "{per_row} allocations per query row");
+}

@@ -156,7 +156,7 @@ use crate::core::{
 use crate::db::AletheiaDB;
 use crate::index::vector::{DistanceMetric, HnswConfig};
 use crate::query::builder::Query;
-use crate::query::executor::{EntityId as ResultEntityId, EntityResult};
+use crate::query::executor::EntityResult;
 use crate::query::ir::{QueryOp, TraversalDepth};
 use crate::query::limits::QueryResourceLimits;
 use crate::query::metric::exact_metric;
@@ -179,9 +179,11 @@ use super::tools::*;
 use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
 use query_cursor::QueryScan;
+use query_rows::{QueryRows, print_within};
 use worker_pool::{Job, WorkerPool};
 
 mod query_cursor;
+mod query_rows;
 mod worker_pool;
 
 /// The entity a point-in-time read asked for (see `at_time_error`).
@@ -9454,104 +9456,6 @@ impl AletheiaMcpServer {
         }
     }
 
-    /// Serialize a single query row (entity + score/path/timestamp) to JSON.
-    ///
-    /// Query rows carry only id/label/properties -- no provenance or
-    /// temporal block -- so entities are serialized directly instead of
-    /// through `node_to_response`/`edge_to_response`, which would pay a
-    /// per-entity version-metadata lookup just to discard the result
-    /// (Issue #3391).
-    /// Serialize a single query-result entity (node/edge/id/null) to JSON.
-    ///
-    /// Shared by the single-entity row path and the multi-variable binding path
-    /// (#549) so both render nodes/edges identically. `include_vectors: true` --
-    /// query rows carry stored properties; vector elision is not applied here.
-    fn query_entity_to_json(&self, entity: &EntityResult) -> serde_json::Value {
-        match entity {
-            EntityResult::Node(node) => json!({
-                "type": "node",
-                "id": node.id.as_u64(),
-                "label": self.interned_to_string(node.label),
-                "properties": self.property_map_to_json(&node.properties, true),
-            }),
-            EntityResult::Edge(edge) => json!({
-                "type": "edge",
-                "id": edge.id.as_u64(),
-                "source_id": edge.source.as_u64(),
-                "target_id": edge.target.as_u64(),
-                "label": self.interned_to_string(edge.label),
-                "properties": self.property_map_to_json(&edge.properties, true),
-            }),
-            EntityResult::NodeId(id) => json!({"type": "node", "id": id.as_u64()}),
-            EntityResult::EdgeId(id) => json!({"type": "edge", "id": id.as_u64()}),
-            // Null binding from an unmatched OPTIONAL MATCH pattern: surface
-            // as JSON null so an LLM/caller sees the preserved row explicitly.
-            EntityResult::Null => serde_json::Value::Null,
-        }
-    }
-
-    fn query_row_to_json(&self, row: crate::query::executor::QueryRow) -> serde_json::Value {
-        // Multi-variable binding row (#549): `MATCH (a),(b) RETURN a,b` binds
-        // several variables, which the single `entity` field cannot represent
-        // (its `entity` is `EntityResult::Null`). Serialize each bound variable
-        // under its name, MERGED with any scalar `columns` (property/alias
-        // projections). Checked BEFORE the columns-only branch because a binding
-        // row can also carry columns. Without this, the row would render as a
-        // lossy `{"entity": null}` and drop every bound entity.
-        if let Some(bindings) = row.bindings {
-            let mut obj = serde_json::Map::with_capacity(
-                bindings.len() + row.columns.as_ref().map_or(0, Vec::len),
-            );
-            for (name, entity) in bindings {
-                obj.insert(name, self.query_entity_to_json(&entity));
-            }
-            if let Some(columns) = row.columns {
-                for (name, value) in columns {
-                    obj.insert(name, self.property_value_to_json(&value, true));
-                }
-            }
-            // `RANK BY ... RETURN a, b` (Issue #4001): keep the score that a
-            // one-entity row reports.
-            if let Some(score) = row.score {
-                obj.entry("score").or_insert_with(|| json!(score));
-            }
-            return serde_json::Value::Object(obj);
-        }
-        // Computed/aggregate row (e.g. `RETURN count(*)`, `RETURN n.dept,
-        // count(*)`): the meaningful payload lives in `row.columns`, not
-        // `row.entity` (which is `EntityResult::Null`). A row with a vector
-        // score alias has both, and `entity_names` says what `RETURN` calls the
-        // entity (Issue #4147). Render each named column
-        // via `property_value_to_json` so an LLM sees the aggregate/group value
-        // instead of a lossy `entity: null`. Closes the #558 MCP-surface
-        // follow-up. `include_vectors: true` -- computed aggregate values are
-        // not stored embeddings, so nothing should be elided.
-        if let Some(columns) = row.columns {
-            let mut obj = serde_json::Map::with_capacity(row.entity_names.len() + columns.len());
-            for name in row.entity_names {
-                obj.insert(name, self.query_entity_to_json(&row.entity));
-            }
-            for (name, value) in columns {
-                obj.insert(name, self.property_value_to_json(&value, true));
-            }
-            return serde_json::Value::Object(obj);
-        }
-        let entity = self.query_entity_to_json(&row.entity);
-        json!({
-            "entity": entity,
-            "score": row.score,
-            "path": row.path.map(|p| {
-                p.iter()
-                    .map(|e| match e {
-                        ResultEntityId::Node(id) => json!({"type": "node", "id": id.as_u64()}),
-                        ResultEntityId::Edge(id) => json!({"type": "edge", "id": id.as_u64()}),
-                    })
-                    .collect::<Vec<_>>()
-            }),
-            "timestamp": row.timestamp.map(|t| t.wallclock().to_string()),
-        })
-    }
-
     /// Convert JSON parameter bindings into Cypher parameter values.
     #[cfg(feature = "cypher")]
     fn json_to_cypher_params(
@@ -10128,96 +10032,38 @@ impl AletheiaMcpServer {
         truncated: bool,
         paging: serde_json::Map<String, serde_json::Value>,
     ) -> CallToolResult {
-        // Detect computed/aggregate rows (#558): a row carrying named `columns`
-        // (e.g. `RETURN count(*)`, `RETURN n.dept, count(*)`) reports its own
-        // column schema in projection order. Ordinary entity rows leave this
-        // `None`, so the static entity/score/path/timestamp schema is retained
-        // byte-for-byte.
-        // A multi-variable binding row (#549) advertises its columns
-        // dynamically too: the bound variable names (in binding order) followed
-        // by any scalar projection columns -- mirroring how aggregate rows
-        // derive their dynamic schema -- so a caller can map row keys to
-        // columns instead of seeing the static entity/score/path schema.
-        // Build rows one at a time, measuring serialized size incrementally so
-        // peak working memory stays ≈ the byte cap (Issue #3368). Each row's
-        // compact serialized length is a strict lower bound on that row's
-        // contribution to the final pretty-printed response (pretty-printing
-        // only adds whitespace/indentation, and the response envelope adds
-        // more), so once the running row bytes alone exceed the cap the full
-        // response is guaranteed over cap: we stop building further rows and
-        // fail closed immediately instead of materializing the whole (up to
-        // 100k-row) result and then rejecting it.
-        let cap = effective.max_response_bytes;
-        let mut computed_columns: Option<Vec<String>> = None;
-        let mut rows: Vec<serde_json::Value> = Vec::new();
-        let mut running_bytes: usize = 0;
-        for row in collected {
-            if computed_columns.is_none() {
-                if let Some(bindings) = &row.bindings {
-                    let mut names: Vec<String> =
-                        bindings.iter().map(|(name, _)| name.clone()).collect();
-                    if let Some(cols) = &row.columns {
-                        names.extend(cols.iter().map(|(name, _)| name.clone()));
-                    }
-                    if row.score.is_some() && !names.iter().any(|name| name == "score") {
-                        names.push("score".to_string());
-                    }
-                    computed_columns = Some(names);
-                } else if let Some(cols) = &row.columns {
-                    computed_columns = Some(
-                        row.entity_names
-                            .iter()
-                            .chain(cols.iter().map(|(name, _)| name))
-                            .cloned()
-                            .collect(),
-                    );
-                }
-            }
-            let row_json = self.query_row_to_json(row);
-            if cap > 0 {
-                // Compact length is the cheapest strict lower bound on the row's
-                // pretty-printed footprint.
-                running_bytes = running_bytes
-                    .saturating_add(serde_json::to_string(&row_json).map_or(0, |s| s.len()));
-                if running_bytes > cap {
-                    // Provably over cap already — reject without building the
-                    // rest of the result (peak allocation ≈ cap).
-                    return self.result_bytes_error(language, running_bytes, cap);
-                }
-            }
-            rows.push(row_json);
-        }
-        let row_count = rows.len();
-
-        let columns = match &computed_columns {
-            Some(names) => computed_query_columns(names),
+        let rows = QueryRows {
+            server: self,
+            rows: &collected,
+        };
+        let columns = match rows.computed_columns() {
+            Some(names) => computed_query_columns(&names),
             None => query_columns(),
         };
+        let mut fields = paging;
+        fields.insert("language".to_string(), json!(language));
+        fields.insert("columns".to_string(), columns);
+        fields.insert("row_count".to_string(), json!(collected.len()));
+        fields.insert("truncated".to_string(), json!(truncated));
+        let body = PageBody::new(serde_json::Value::Object(fields), "rows", &rows);
 
-        let mut value = json!({
-            "language": language,
-            "columns": columns,
-            "rows": rows,
-            "row_count": row_count,
-            "truncated": truncated,
-        });
-        if let Some(obj) = value.as_object_mut() {
-            obj.extend(paging);
+        // Protective result-byte cap (Issue #3368): printing stops at the cap,
+        // so the text never holds more than the cap. Non-retriable -- the same
+        // query would produce the same oversized result; the caller must
+        // narrow it or raise `limits.max_response_bytes`.
+        let cap = effective.max_response_bytes;
+        match print_within(cap, &body) {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(e) if e.is_io() => {
+                self.result_bytes_error(language, rows.bytes_over(cap, &body), cap)
+            }
+            Err(e) => self.query_error(
+                "runtime_error",
+                &format!("Failed to serialize response: {e}"),
+                None,
+                Some(language),
+            ),
         }
-
-        // Protective result-byte cap (Issue #3368): the incremental guard above
-        // bounds peak allocation; here we take the exact serialized bytes the
-        // response will carry (the pretty-printed form `success_json` emits) and
-        // fail closed if the envelope + whitespace pushes a within-row-budget
-        // response over the cap. Non-retriable — the same query would produce
-        // the same oversized result; the caller must narrow it or raise
-        // `limits.max_response_bytes`.
-        let serialized = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
-        if cap > 0 && serialized.len() > cap {
-            return self.result_bytes_error(language, serialized.len(), cap);
-        }
-
-        CallToolResult::success(vec![ContentBlock::text(serialized)])
     }
 
     /// Build the structured result-byte-cap error and record the termination
@@ -12133,6 +11979,9 @@ mod hybrid_query_tests;
 
 #[cfg(test)]
 mod query_tool_tests;
+
+#[cfg(test)]
+mod query_rows_tests;
 
 #[cfg(test)]
 mod provenance_reasoning_tool_tests;

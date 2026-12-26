@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **The MCP `query` tool answers with less than half the work.** Each row of a
+  Cypher or AQL result was copied through up to three JSON trees and printed
+  twice, once only to measure it. The rows now print once, straight from the
+  query result, and printing stops at the result-byte cap. An agent session of
+  six statements runs 56% fewer instructions and makes 76% fewer allocations.
+  The responses are unchanged.
 - **The MCP history tools answer with half the work.** `list_changes`,
   `await_changes`, `get_node_history`, `get_edge_history` and the
   `get_*_at_time` family built each response as a JSON tree, copied it into a
