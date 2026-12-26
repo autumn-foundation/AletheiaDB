@@ -802,7 +802,6 @@ pub(crate) fn save_temporal_index_with_keyring(
 /// # Validation
 ///
 /// This function performs strict validation:
-/// - File size check (against `MAX_TEMPORAL_INDEX_FILE_SIZE`)
 /// - CRC32 checksum verification
 /// - Magic bytes check (`TEMPORAL_MAGIC`)
 /// - Version check (`MANIFEST_VERSION`)
@@ -873,12 +872,7 @@ fn decode_temporal_blob(
     use crate::storage::index_persistence::formats::legacy_v2::TemporalIndexDataV2;
     use crate::storage::index_persistence::formats::legacy_v3::TemporalIndexDataV3;
 
-    let bytes = super::common::read_and_verify_crc_maybe_encrypted_with_keyring(
-        path,
-        super::MAX_TEMPORAL_INDEX_FILE_SIZE,
-        "Temporal index",
-        keyring,
-    )?;
+    let bytes = super::common::read_and_verify_crc_maybe_encrypted_with_keyring(path, keyring)?;
 
     if let Ok(data) = bitcode::decode::<TemporalIndexData>(&bytes)
         && data.magic == TEMPORAL_MAGIC

@@ -529,10 +529,6 @@ pub(crate) fn newest_plaintext_wal_version() -> u8 {
 /// Size of the WAL segment header (magic + version).
 pub(crate) const WAL_HEADER_SIZE: usize = 5;
 
-/// Maximum reasonable segment size (configurable, but 1GB is a safe upper bound)
-/// Default segments are 64MB, so 1GB allows for 16x growth
-pub(crate) const MAX_SEGMENT_SIZE: u64 = 1024 * 1024 * 1024; // 1GB
-
 /// Read all WAL entries from a directory, starting from the specified LSN.
 ///
 /// This function scans the directory for segment files (*.log), reads them in order,
@@ -919,18 +915,7 @@ fn max_lsn_in_segment(
         return Ok(None);
     }
 
-    if metadata.len() > MAX_SEGMENT_SIZE {
-        log_scan_warning(&format!(
-            "Skipping oversized WAL segment {:?} ({} bytes, max {}) during LSN seeding scan",
-            path,
-            metadata.len(),
-            MAX_SEGMENT_SIZE
-        ));
-        return Ok(None);
-    }
-
-    // Read the segment bytes (mmap on native, in-memory read on wasm). We have
-    // verified the file size above to prevent excessive allocation / OOB reads.
+    // Read the segment bytes (mmap on native, in-memory read on wasm).
     let mmap = read_segment_bytes(&file)?;
     let buffer = &mmap[..];
 
@@ -1216,19 +1201,9 @@ fn read_segment_with_cipher_tolerant_flagged(
         }
     };
 
-    // Validate file size before mapping to prevent DoS attacks with huge files
     let metadata = file
         .metadata()
         .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {e}")))?;
-
-    if metadata.len() > MAX_SEGMENT_SIZE {
-        return Err(StorageError::CorruptedData(format!(
-            "WAL segment too large: {} bytes (max: {} bytes)",
-            metadata.len(),
-            MAX_SEGMENT_SIZE
-        ))
-        .into());
-    }
 
     // Handle empty files explicitly to avoid mmap failure on some platforms (e.g. macOS/Windows)
     // A zero-byte file can occur if a crash happens immediately after segment creation.
@@ -1236,8 +1211,7 @@ fn read_segment_with_cipher_tolerant_flagged(
         return Ok((Vec::new(), false));
     }
 
-    // Read the segment bytes (mmap on native, in-memory read on wasm). We have
-    // verified the file size above to prevent excessive allocation / OOB reads.
+    // Read the segment bytes (mmap on native, in-memory read on wasm).
     let mmap = read_segment_bytes(&file)?;
 
     // Use the resulting bytes as a slice

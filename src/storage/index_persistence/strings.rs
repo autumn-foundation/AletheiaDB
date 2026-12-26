@@ -292,6 +292,8 @@ pub(crate) struct FileSpace {
     seeded: bool,
     /// The strings, at their file positions.
     strings: Vec<Arc<str>>,
+    /// Whether the table holds strings that no save has written yet.
+    unsaved: bool,
     /// The first file position of each string.
     ids: HashMap<Arc<str>, u32>,
 }
@@ -318,6 +320,7 @@ impl FileSpace {
             );
         }
         self.seeded = true;
+        self.unsaved = false;
     }
 
     /// Appends `string` at the next position. A string that the table holds
@@ -329,15 +332,24 @@ impl FileSpace {
     }
 
     /// Appends each live string that the table lacks, in live order.
-    /// Returns whether the table grew.
-    pub(crate) fn extend_from_live(&mut self) -> bool {
-        let before = self.strings.len();
+    pub(crate) fn extend_from_live(&mut self) {
         for string in GLOBAL_INTERNER.get_all_shared() {
             if !self.ids.contains_key(&string) {
                 self.push(string);
+                self.unsaved = true;
             }
         }
-        self.strings.len() != before
+    }
+
+    /// Whether the file on disk lacks a string of this table. A failed save
+    /// leaves this set, so the next caller tries the save again.
+    pub(crate) const fn has_unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    /// Records that the file on disk holds the whole table.
+    pub(crate) const fn mark_saved(&mut self) {
+        self.unsaved = false;
     }
 
     /// The table as an interner file. It borrows the text, so a save of a
@@ -445,10 +457,8 @@ pub(crate) fn save_string_table_with_keyring(
 ///
 /// Returns an error if:
 /// - The file does not exist or cannot be read.
-/// - The file size exceeds [`MAX_STRING_INTERNER_FILE_SIZE`](super::MAX_STRING_INTERNER_FILE_SIZE).
 /// - The CRC32 checksum does not match the data.
 /// - The magic bytes or version are invalid.
-/// - The string count exceeds [`MAX_STRING_COUNT`](super::MAX_STRING_COUNT) or length exceeds [`MAX_STRING_LENGTH`](super::MAX_STRING_LENGTH) (DoS protection).
 pub fn load_string_interner(path: &Path) -> Result<StringInternerData> {
     load_string_interner_with_cipher(path, None)
 }
@@ -465,12 +475,7 @@ pub fn load_string_interner_with_cipher(
     path: &Path,
     cipher: Option<&Arc<dyn Cipher>>,
 ) -> Result<StringInternerData> {
-    let data: StringInternerData = super::common::load_encoded_maybe_encrypted(
-        path,
-        super::MAX_STRING_INTERNER_FILE_SIZE,
-        "String interner",
-        cipher,
-    )?;
+    let data: StringInternerData = super::common::load_encoded_maybe_encrypted(path, cipher)?;
     validate_string_interner(data, path)
 }
 
@@ -481,16 +486,12 @@ pub(crate) fn load_string_interner_with_keyring(
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<StringInternerData> {
-    let data: StringInternerData = super::common::load_encoded_maybe_encrypted_with_keyring(
-        path,
-        super::MAX_STRING_INTERNER_FILE_SIZE,
-        "String interner",
-        keyring,
-    )?;
+    let data: StringInternerData =
+        super::common::load_encoded_maybe_encrypted_with_keyring(path, keyring)?;
     validate_string_interner(data, path)
 }
 
-/// Validate a decoded string-interner payload (magic, version, DoS limits).
+/// Validate a decoded string-interner payload (magic, version).
 fn validate_string_interner(data: StringInternerData, path: &Path) -> Result<StringInternerData> {
     // Validate magic bytes
     if data.magic != INTERNER_MAGIC {
@@ -507,36 +508,6 @@ fn validate_string_interner(data: StringInternerData, path: &Path) -> Result<Str
             found: data.version,
             supported: MANIFEST_VERSION,
         });
-    }
-
-    // Validate string count to prevent DoS via memory exhaustion.
-    //
-    // The effective limit honors the runtime cap configured at `open()` from
-    // `persistence.max_interned_strings` (set on GLOBAL_INTERNER before indexes
-    // load), floored by the generous `MAX_STRING_COUNT` backstop. This keeps the
-    // two caps in lockstep: a database that raised the runtime cap and interned
-    // past the old default reopens cleanly instead of being rejected here.
-    let effective_max = super::MAX_STRING_COUNT.max(GLOBAL_INTERNER.max_capacity() as u64);
-    if data.string_count > effective_max {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "String count {} exceeds maximum allowed count {}",
-                data.string_count, effective_max
-            ),
-        });
-    }
-
-    // Validate individual string lengths to prevent DoS
-    for s in &data.strings {
-        if s.len() > super::MAX_STRING_LENGTH {
-            return Err(IndexPersistenceError::SizeLimitExceeded {
-                message: format!(
-                    "String length {} exceeds maximum allowed length {}",
-                    s.len(),
-                    super::MAX_STRING_LENGTH
-                ),
-            });
-        }
     }
 
     Ok(data)
@@ -603,10 +574,7 @@ pub fn restore_string_interner(data: &StringInternerData) -> Result<InternerRema
         // were already admitted once when they were written, so restoring
         // known-good on-disk data must NEVER be blocked by a runtime cap that is
         // lower than the persisted count — that would wedge the whole reopen with
-        // a confusing "Failed to intern string" mid-load. The load-validation cap
-        // (`validate_string_interner`) still bounds the persisted COUNT up front,
-        // so a genuinely oversized file is rejected before we reach here; NEW
-        // interns on the live write path remain capped as normal.
+        // a confusing "Failed to intern string" mid-load.
         let interned_id = GLOBAL_INTERNER.intern_unchecked(s);
         // Record file_position (== `positions.len()`) -> live interner id. We do
         // NOT require live id == file position: the live interner may already

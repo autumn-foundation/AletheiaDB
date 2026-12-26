@@ -93,7 +93,7 @@ pub struct StringInternerData {
 
 **Why Second:** All other indexes reference string IDs, so must load before them
 
-**DoS Protection:**
+**DoS Protection** (removed by [ADR-0085](0085-a-load-takes-what-a-save-wrote.md)):
 - `MAX_STRING_COUNT`: 100,000 strings
 - `MAX_STRING_LENGTH`: 1MB per string
 

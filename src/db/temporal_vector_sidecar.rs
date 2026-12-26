@@ -32,9 +32,6 @@ use crate::storage::index_persistence::common::{load_encoded_with_crc, save_enco
 /// File name of the sidecar in the persistence directory.
 pub(crate) const SIDECAR_FILE: &str = "temporal_vector_indexes.dat";
 
-/// Maximum sidecar size accepted on load (DoS guard).
-const MAX_SIDECAR_BYTES: u64 = 1024 * 1024;
-
 /// Current sidecar format version.
 const SIDECAR_VERSION: u16 = 1;
 
@@ -330,8 +327,8 @@ fn read_entries(path: &Path) -> Result<Vec<PersistedEntry>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let sidecar: Sidecar = load_encoded_with_crc(path, MAX_SIDECAR_BYTES, "temporal vector")
-        .map_err(|e| StorageError::CorruptedData(e.to_string()))?;
+    let sidecar: Sidecar =
+        load_encoded_with_crc(path).map_err(|e| StorageError::CorruptedData(e.to_string()))?;
     if sidecar.version != SIDECAR_VERSION {
         return Err(StorageError::CorruptedData(format!(
             "sidecar version {} is not supported (supported: {SIDECAR_VERSION})",

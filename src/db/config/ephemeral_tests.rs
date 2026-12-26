@@ -624,7 +624,7 @@ fn interner_cap_reopen_with_higher_cap_helper() {
 #[test]
 fn decide_interner_cap_covers_all_arms() {
     // First open in the process establishes the baseline, even LOWER than the
-    // (default 10M) seed — preserves the single-DB "low DoS bound" case.
+    // (default: no limit) seed — preserves the single-DB "low bound" case.
     assert_eq!(
         decide_interner_cap(false, 10_000_000, 3_000),
         InternerCapDecision::Established(3_000),
@@ -729,7 +729,7 @@ fn interner_cap_multidb_high_water_mark_helper() {
     let interner = &*crate::core::GLOBAL_INTERNER;
 
     // DB-A: the FIRST open establishes the baseline at exactly its cap (5000),
-    // regardless of the 10M LazyLock seed.
+    // regardless of the LazyLock seed.
     let (cfg_a, _g_a) = make_config(5_000);
     let _db_a = AletheiaDB::with_unified_config(cfg_a).expect("open A");
     assert_eq!(

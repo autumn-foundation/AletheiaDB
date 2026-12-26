@@ -99,7 +99,6 @@ data_dir = "data/production"
 load_on_startup = true
 use_mmap = true
 persist_on_shutdown = true
-max_interned_strings = 10000000
 ```
 
 ```rust
@@ -244,45 +243,30 @@ file holds plain vectors. See
 | `load_on_startup` | bool | true | Load indexes on startup (only applies when enabled) |
 | `use_mmap` | bool | true | Use memory-mapped loading |
 | `persist_on_shutdown` | bool | true | Persist every index one last time when the database closes. Turn it off for a handle that only reads, such as one over a throwaway copy: the next open replays from the WAL whatever the index files lack |
-| `max_interned_strings` | usize | 10000000 | Max unique interned strings (DoS bound); read at `open()`, so changing it requires a restart |
+| `max_interned_strings` | usize | 4294967295 | Max unique interned strings. The default is the size of the ID space, so it is no limit; read at `open()`, so changing it requires a restart |
 | `policies` | PersistencePolicies | Default | Automatic persistence policies |
 
 > **String interner cap (`max_interned_strings`).** AletheiaDB interns every
 > distinct node/edge **label**, property **key**, and string property **value**
 > into a process-global table mapping each unique string to a compact `u32` id.
-> `max_interned_strings` bounds how many unique strings that table may hold —
-> a DoS guard against unbounded memory growth from adversarial or runaway
-> high-cardinality data.
+> There is no limit by default (ADR-0085). Set `max_interned_strings` to bound
+> how many unique strings the table may hold.
 >
-> **It is a COUNT cap, not a memory cap.** It bounds the number of *entries*, not
-> bytes. Each entry costs roughly **~100 bytes** of map/pointer overhead **plus
-> the string's own bytes**, so for short identifiers the default of
-> **10,000,000** sits around **~1–1.6 GB** — but that is a *typical-case*
-> estimate, not a ceiling. Worst-case interner memory is
-> `count × (per-entry overhead + string bytes)`, and the string bytes are bounded
-> only by the per-string cap (`MAX_STRING_LENGTH`, 10 MB) and the persisted-file
-> size cap — so an adversarial worst case is `count × 10 MB`, far above ~1 GB.
-> The count cap is paired with those per-string and file-size caps; a precise
-> total-**byte** budget is a deliberate future alternative (deferred: it would add
-> a running-total atomic to the lock-free intern fast path).
+> **It is a COUNT cap, not a memory cap.** Each entry costs roughly **~100
+> bytes** of map/pointer overhead **plus the string's own bytes**.
 >
-> This one knob drives **both** the runtime intern cap and the persisted
-> interner's load-validation cap. Note the load-validation bound is a **floor**:
-> the effective load cap is `max(10M, max_interned_strings)`, so a configured cap
-> only ever **raises** the load bound above the 10M floor — a configured value
-> *below* 10M does not lower it (a grown database still reopens). It is read once
-> at **`open()`**, so **changing it requires a restart** (there is no hot-reload).
-> Valid range: at least **1** (a cap of `0` is rejected at `open()` — it would
-> refuse all interning and brick the database); values at or above `u32::MAX` are
-> clamped to `u32::MAX`, since interner ids are 32-bit and a higher cap is
-> unreachable.
+> The cap never stops a database from opening: a load takes every string that
+> is on disk. It is read once at **`open()`**, so **changing it requires a
+> restart** (there is no hot-reload). Valid range: at least **1** (a cap of `0`
+> is rejected at `open()`: it would refuse all interning); values above
+> `u32::MAX` are clamped to it, since interner ids are 32-bit.
 >
 > **Precedence.** The `ALETHEIADB_MAX_INTERNED_STRINGS` environment variable only
 > takes effect on the **embedded/ephemeral** path (`AletheiaDB::new()` or direct
 > `GLOBAL_INTERNER` use *without* opening a database): it seeds the process-global
 > interner at first access. On the `open()` / `with_unified_config` path the
 > **config field is authoritative** and effectively overrides the env var,
-> because the config field always carries a value (defaulting to 10M) and is
+> because the config field always carries a value (defaulting to no limit) and is
 > applied at `open()`. So the practical precedence is: on `open()`, config wins;
 > without `open()`, the env seed applies.
 >
@@ -292,8 +276,7 @@ file holds plain vectors. See
 > than last-open-wins (which would let a database opened *later* with a **lower**
 > cap refuse new interns on an **earlier**-opened database), the effective cap is a
 > **max-of-all-opens high-water mark**: the **first** `open()` establishes the
-> baseline (so a single database can still set a deliberately low DoS bound, even
-> below the 10M default), and each **subsequent** `open()` may only ever **raise**
+> baseline (so a single database can still set a low bound), and each **subsequent** `open()` may only ever **raise**
 > the shared cap toward `max(current, requested)` — **never lower it**. A later,
 > lower requested cap is therefore **not applied** (a loud warning naming
 > `persistence.max_interned_strings` is emitted) so it can never shrink an
@@ -322,7 +305,7 @@ file holds plain vectors. See
 > [persistence]
 > enabled = true
 > data_dir = "data/production"
-> # Raise the interner cap for a very large, high-cardinality dataset.
+> # Bound the interner. Without this line it has no limit.
 > max_interned_strings = 50000000
 > ```
 

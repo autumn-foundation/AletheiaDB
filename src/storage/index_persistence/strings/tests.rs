@@ -119,174 +119,40 @@ fn test_truncated_file_detected() {
     assert!(err.to_string().contains("Index file corrupted"));
 }
 
+/// The load takes what a save wrote, whatever its size. It refused a file over
+/// 256 MiB (20 MiB in a unit test) and a string over 10 MiB before, so a store
+/// closed without an error and did not open again.
 #[test]
-fn test_string_count_limit_dos_protection() {
+fn large_string_table_loads() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("interner.idx");
-
-    // Create data with excessive string count
-    let bad_data = StringInternerData {
+    let strings = vec!["a".repeat(11 * 1024 * 1024), "b".repeat(11 * 1024 * 1024)];
+    let table = StringTable {
         magic: INTERNER_MAGIC,
         version: MANIFEST_VERSION,
-        string_count: super::super::MAX_STRING_COUNT + 1,
-        strings: vec!["test".to_string()],
+        string_count: 2,
+        strings: strings.iter().map(String::as_str).collect(),
     };
+    save_string_table_with_keyring(&table, &path, None).unwrap();
 
-    let encoded = bitcode::encode(&bad_data);
-
-    // Calculate valid CRC32 for the bad data
-    let mut hasher = Hasher::new();
-    hasher.update(&encoded);
-    let checksum = hasher.finalize();
-    let mut data_with_checksum = encoded;
-    data_with_checksum.extend_from_slice(&checksum.to_le_bytes());
-
-    fs::write(&path, data_with_checksum).unwrap();
-
-    // Loading should fail with size limit error
-    let result = load_string_interner(&path);
-    assert!(result.is_err());
-    let err = result.unwrap_err();
-    assert!(err.to_string().contains("Size limit exceeded"));
-    assert!(err.to_string().contains("String count"));
+    assert_eq!(load_string_interner(&path).unwrap().strings, strings);
 }
 
-/// Regression (configurable interner cap, finding 5): the load validator's
-/// effective cap is `max(MAX_STRING_COUNT, GLOBAL_INTERNER.max_capacity())`,
-/// so a persisted interner whose COUNT exceeds the 10M `MAX_STRING_COUNT`
-/// floor must be REJECTED at the default cap and LOAD only after the runtime
-/// cap is raised above it. This DISCRIMINATES the `max(...)` change (the old
-/// test used a 200K count, which is below the 10M floor and would pass on
-/// trunk, proving nothing).
-///
-/// It mutates the process-global interner cap, so it runs in a SUBPROCESS to
-/// isolate the mutation from concurrent tests (mirrors the reopen test).
+/// A runtime cap below the count of a stored table does not refuse the table.
 #[test]
-fn string_count_above_floor_rejected_then_loads_under_raised_cap_via_subprocess() {
-    use std::process::Command;
-    use std::time::{Duration, Instant};
-
-    let exe = std::env::current_exe().expect("failed to locate current test binary");
-    let mut child = Command::new(exe)
-        .args([
-            "--ignored",
-            "--exact",
-            "storage::index_persistence::strings::tests::\
-                 string_count_above_floor_rejected_then_loads_under_raised_cap_helper",
-        ])
-        .spawn()
-        .expect("failed to spawn subprocess for load-cap discrimination test");
-
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                assert!(status.success(), "load-cap discrimination helper failed");
-                break;
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("load-cap discrimination helper did not complete");
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => panic!("failed while polling subprocess: {e}"),
-        }
-    }
-}
-
-#[test]
-#[ignore]
-fn string_count_above_floor_rejected_then_loads_under_raised_cap_helper() {
+fn string_count_has_no_limit() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("interner.idx");
-
-    // Header claims 15_000_000 strings — ABOVE the 10M MAX_STRING_COUNT floor.
-    // The body carries a single string; validation rejects on the COUNT header
-    // vs the effective cap, so the body size is irrelevant.
-    let over_floor = super::super::MAX_STRING_COUNT + 5_000_000; // 15M
-    assert!(over_floor > super::super::MAX_STRING_COUNT);
-    let data = StringInternerData {
+    // The header alone made the old load refuse the file.
+    let table = StringTable {
         magic: INTERNER_MAGIC,
         version: MANIFEST_VERSION,
-        string_count: over_floor,
-        strings: vec!["loads_ok".to_string()],
+        string_count: 50_000_000,
+        strings: vec!["kept"],
     };
-    let encoded = bitcode::encode(&data);
-    let mut hasher = Hasher::new();
-    hasher.update(&encoded);
-    let checksum = hasher.finalize();
-    let mut bytes = encoded;
-    bytes.extend_from_slice(&checksum.to_le_bytes());
-    fs::write(&path, bytes).unwrap();
+    save_string_table_with_keyring(&table, &path, None).unwrap();
 
-    // At the default 10M floor: the 15M count is REJECTED (proves the load cap
-    // is honored, not silently ignored).
-    GLOBAL_INTERNER.set_max_capacity(super::super::MAX_STRING_COUNT as usize);
-    let rejected = load_string_interner(&path);
-    assert!(
-        matches!(
-            rejected,
-            Err(IndexPersistenceError::SizeLimitExceeded { .. })
-        ),
-        "a count above the 10M floor must be rejected at the default cap, got: {rejected:?}"
-    );
-
-    // Raise the runtime cap ABOVE the persisted count: now it LOADS — proving
-    // `validate_string_interner` uses `max(floor, configured cap)`, not just
-    // the constant.
-    GLOBAL_INTERNER.set_max_capacity(over_floor as usize + 1);
-    let loaded =
-        load_string_interner(&path).expect("count within the raised cap must load cleanly");
-    assert_eq!(loaded.string_count, over_floor);
-}
-
-#[test]
-fn test_string_length_limit_dos_protection() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("interner.idx");
-
-    // Create data with excessively long string
-    // Use MAX_STRING_LENGTH + 1 to exceed the limit
-    // Test file size limit is 20MB to allow this test to work
-    let oversized_string = "x".repeat(super::super::MAX_STRING_LENGTH + 1);
-
-    // Verify this exceeds the limit but is within file size bounds for test
-    assert!(
-        oversized_string.len() > super::super::MAX_STRING_LENGTH,
-        "String should exceed MAX_STRING_LENGTH"
-    );
-    assert!(
-        oversized_string.len() < super::super::MAX_STRING_INTERNER_FILE_SIZE as usize,
-        "String should be within file size limit to test string length check"
-    );
-
-    let bad_data = StringInternerData {
-        magic: INTERNER_MAGIC,
-        version: MANIFEST_VERSION,
-        string_count: 1,
-        strings: vec![oversized_string],
-    };
-
-    let encoded = bitcode::encode(&bad_data);
-
-    // Calculate valid CRC32 for the bad data
-    let mut hasher = Hasher::new();
-    hasher.update(&encoded);
-    let checksum = hasher.finalize();
-    let mut data_with_checksum = encoded;
-    data_with_checksum.extend_from_slice(&checksum.to_le_bytes());
-
-    fs::write(&path, data_with_checksum).unwrap();
-
-    // Loading should fail with size limit error
-    let result = load_string_interner(&path);
-    assert!(result.is_err());
-    let err = result.unwrap_err();
-    assert!(err.to_string().contains("Size limit exceeded"));
-    assert!(err.to_string().contains("String length"));
+    assert_eq!(load_string_interner(&path).unwrap().strings, ["kept"]);
 }
 
 #[test]
@@ -479,7 +345,8 @@ fn file_space_keeps_positions_and_appends_live_strings() {
 
     GLOBAL_INTERNER.intern(later).expect("intern");
     GLOBAL_INTERNER.intern(second).expect("intern");
-    assert!(space.extend_from_live());
+    space.extend_from_live();
+    assert!(space.has_unsaved());
     let data = space.data();
     assert_eq!(data.strings[0], first);
     assert_eq!(data.strings[1], second);
@@ -515,7 +382,8 @@ fn file_space_shares_the_text_of_the_live_interner() {
 
     let later = "file-space-test shared later";
     GLOBAL_INTERNER.intern(later).expect("intern");
-    assert!(space.extend_from_live());
+    space.extend_from_live();
+    assert!(space.has_unsaved());
     let live = GLOBAL_INTERNER.shared(later).expect("interned");
     assert!(space.strings.iter().any(|s| Arc::ptr_eq(s, &live)));
 }

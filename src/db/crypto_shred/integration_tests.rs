@@ -1651,47 +1651,6 @@ fn keyless_restore_removes_stale_keyring() {
     );
 }
 
-/// Issue #3665 hardening: a malicious v7 archive with an over-cap keyring
-/// sidecar is rejected on the restore WRITE path (symmetry with the 64 MiB
-/// load cap) BEFORE any oversized `subject_keyring.dat` is written.
-#[test]
-fn oversized_keyring_sidecar_rejected_on_restore() {
-    use crate::db::crypto_shred::keyring::MAX_KEYRING_BYTES;
-
-    let src = tempfile::tempdir().unwrap();
-    let dst = tempfile::tempdir().unwrap();
-    let plain_albk = src.path().join("plain.albk");
-    let evil_albk = src.path().join("evil.albk");
-
-    // Start from a valid plain v7 archive, then bloat its keyring sidecar with
-    // over-cap zero bytes (no key material — just zeros).
-    {
-        let db = AletheiaDB::new().unwrap();
-        db.create_node("Doc", PropertyMapBuilder::new().insert("k", "v").build())
-            .unwrap();
-        db.backup(&plain_albk).unwrap();
-    }
-    let mut payload =
-        crate::storage::backup::read_artifact(&plain_albk).expect("read plain archive");
-    payload.keyring_sidecar = vec![0u8; (MAX_KEYRING_BYTES + 1) as usize];
-    crate::storage::backup::write_artifact(&payload, &evil_albk, None).expect("write evil archive");
-
-    let result = AletheiaDB::restore_to_data_dir(&evil_albk, dst.path());
-    assert!(
-        result.is_err(),
-        "an over-cap keyring sidecar must be rejected on restore"
-    );
-    // The over-cap sidecar is rejected BEFORE any write, so no
-    // `subject_keyring.dat` may exist in the target data dir at all.
-    let written = dst
-        .path()
-        .join(crate::db::crypto_shred::keyring::KEYRING_FILENAME);
-    assert!(
-        !written.exists(),
-        "no subject_keyring.dat may be written when an over-cap sidecar is rejected"
-    );
-}
-
 /// R2 cold clause (Issue #3665 hardening, best-effort): a sealed designated
 /// property that MIGRATES to the cold redb tier leaves zero designated
 /// plaintext in `cold.redb` (seal-at-write means only the opaque SUBJ envelope
