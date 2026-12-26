@@ -58,24 +58,31 @@
 <a href=#58 id=58 data-nosnippet>58</a>//!
 <a href=#59 id=59 data-nosnippet>59</a>//! ## Phase 4: Vector Extensions
 <a href=#60 id=60 data-nosnippet>60</a>//! - `ORDER BY embedding &lt;=&gt; '[0.1, 0.2, ...]'::vector LIMIT 10` - k-NN search
-<a href=#61 id=61 data-nosnippet>61</a>
-<a href=#62 id=62 data-nosnippet>62</a></span><span class="kw">mod </span>converter;
-<a href=#63 id=63 data-nosnippet>63</a><span class="kw">mod </span>error;
-<a href=#64 id=64 data-nosnippet>64</a><span class="kw">mod </span>match_parser;
-<a href=#65 id=65 data-nosnippet>65</a><span class="kw">mod </span>match_query;
-<a href=#66 id=66 data-nosnippet>66</a><span class="kw">mod </span>parser;
-<a href=#67 id=67 data-nosnippet>67</a><span class="kw">mod </span>temporal;
-<a href=#68 id=68 data-nosnippet>68</a><span class="kw">mod </span>temporal_parser;
-<a href=#69 id=69 data-nosnippet>69</a><span class="kw">mod </span>vector_parser;
-<a href=#70 id=70 data-nosnippet>70</a>
-<a href=#71 id=71 data-nosnippet>71</a><span class="kw">pub use </span>converter::{SqlConverter, SqlParameterValue, parse_sql, parse_sql_with_params};
-<a href=#72 id=72 data-nosnippet>72</a><span class="kw">pub use </span>error::SqlError;
-<a href=#73 id=73 data-nosnippet>73</a><span class="kw">pub use </span>parser::SqlParser;
-<a href=#74 id=74 data-nosnippet>74</a><span class="kw">pub use </span>temporal::TemporalClause;
-<a href=#75 id=75 data-nosnippet>75</a>
-<a href=#76 id=76 data-nosnippet>76</a><span class="attr">#[cfg(test)]
-<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">mod </span>tests;
-<a href=#78 id=78 data-nosnippet>78</a>
-<a href=#79 id=79 data-nosnippet>79</a><span class="attr">#[cfg(test)]
-<a href=#80 id=80 data-nosnippet>80</a></span><span class="kw">mod </span>rejection_tests;
+<a href=#61 id=61 data-nosnippet>61</a>//! - `FROM KNN('table', 'embedding', $query, 10)` - the 10 nearest rows of a table
+<a href=#62 id=62 data-nosnippet>62</a>//! - `WHERE SIMILAR_TO(embedding, $query, 0.8)` - similarity filter
+<a href=#63 id=63 data-nosnippet>63</a>//!
+<a href=#64 id=64 data-nosnippet>64</a>//! `ORDER BY` a distance ranks the rows of the table that pass `WHERE`, and then
+<a href=#65 id=65 data-nosnippet>65</a>//! `LIMIT` applies (10 rows without a `LIMIT`). Without a `WHERE` the vector
+<a href=#66 id=66 data-nosnippet>66</a>//! index answers it. With one, every row that passes is read and scored.
+<a href=#67 id=67 data-nosnippet>67</a>//! `WHERE` after `KNN(...)` filters the rows that `KNN` found.
+<a href=#68 id=68 data-nosnippet>68</a>
+<a href=#69 id=69 data-nosnippet>69</a></span><span class="kw">mod </span>converter;
+<a href=#70 id=70 data-nosnippet>70</a><span class="kw">mod </span>error;
+<a href=#71 id=71 data-nosnippet>71</a><span class="kw">mod </span>match_parser;
+<a href=#72 id=72 data-nosnippet>72</a><span class="kw">mod </span>match_query;
+<a href=#73 id=73 data-nosnippet>73</a><span class="kw">mod </span>parser;
+<a href=#74 id=74 data-nosnippet>74</a><span class="kw">mod </span>temporal;
+<a href=#75 id=75 data-nosnippet>75</a><span class="kw">mod </span>temporal_parser;
+<a href=#76 id=76 data-nosnippet>76</a><span class="kw">mod </span>vector_parser;
+<a href=#77 id=77 data-nosnippet>77</a>
+<a href=#78 id=78 data-nosnippet>78</a><span class="kw">pub use </span>converter::{SqlConverter, SqlParameterValue, parse_sql, parse_sql_with_params};
+<a href=#79 id=79 data-nosnippet>79</a><span class="kw">pub use </span>error::SqlError;
+<a href=#80 id=80 data-nosnippet>80</a><span class="kw">pub use </span>parser::SqlParser;
+<a href=#81 id=81 data-nosnippet>81</a><span class="kw">pub use </span>temporal::TemporalClause;
+<a href=#82 id=82 data-nosnippet>82</a>
+<a href=#83 id=83 data-nosnippet>83</a><span class="attr">#[cfg(test)]
+<a href=#84 id=84 data-nosnippet>84</a></span><span class="kw">mod </span>tests;
+<a href=#85 id=85 data-nosnippet>85</a>
+<a href=#86 id=86 data-nosnippet>86</a><span class="attr">#[cfg(test)]
+<a href=#87 id=87 data-nosnippet>87</a></span><span class="kw">mod </span>rejection_tests;
 </code></pre></div></section></main></body></html>

@@ -667,7 +667,7 @@
 <a href=#667 id=667 data-nosnippet>667</a>                * <span class="self">self</span>.operation_costs.hnsw_log_factor
 <a href=#668 id=668 data-nosnippet>668</a>                * filter_overhead,
 <a href=#669 id=669 data-nosnippet>669</a>            io: <span class="number">0.0</span>,
-<a href=#670 id=670 data-nosnippet>670</a>            memory: k * std::mem::size_of::&lt;(u64, f32)&gt;(),
+<a href=#670 id=670 data-nosnippet>670</a>            memory: k.saturating_mul(std::mem::size_of::&lt;(u64, f32)&gt;()),
 <a href=#671 id=671 data-nosnippet>671</a>            network: <span class="number">0.0</span>,
 <a href=#672 id=672 data-nosnippet>672</a>        }
 <a href=#673 id=673 data-nosnippet>673</a>    }

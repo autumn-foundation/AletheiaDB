@@ -390,8 +390,8 @@
 <a href=#390 id=390 data-nosnippet>390</a>    ///
 <a href=#391 id=391 data-nosnippet>391</a>    /// Fan-out hub for [`AletheiaDB::subscribe_changes`]. Each committed write transaction
 <a href=#392 id=392 data-nosnippet>392</a>    /// broadcasts its change set (byte-identical to what `list_changes` would return for
-<a href=#393 id=393 data-nosnippet>393</a>    /// that window) to matching subscribers, after the write is durable + applied + visible
-<a href=#394 id=394 data-nosnippet>394</a>    /// and outside every write-path lock. Best-effort at-least-once: the durable ground
+<a href=#393 id=393 data-nosnippet>393</a>    /// that window) to matching subscribers, after the write is applied, visible and its
+<a href=#394 id=394 data-nosnippet>394</a>    /// flush wait is over (Issue #4183), and outside every write-path lock. Best-effort at-least-once: the durable ground
 <a href=#395 id=395 data-nosnippet>395</a>    /// truth is `list_changes`, and a lagged/reconnecting/crash-surviving consumer resumes
 <a href=#396 id=396 data-nosnippet>396</a>    /// losslessly from its last cursor. Its internal locks are leaves (never held while
 <a href=#397 id=397 data-nosnippet>397</a>    /// acquiring a write-path primitive).
