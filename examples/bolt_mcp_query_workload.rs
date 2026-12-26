@@ -38,6 +38,15 @@
 //! `BOLT_DIGEST=1` also prints a digest of every response. Compare it between
 //! two builds to prove that responses did not change. Leave it off when you
 //! count allocations.
+//!
+//! Recorded on trunk `2690852`, and after the change that prints the rows from
+//! the query result (`src/mcp/server/query_rows.rs`). The digests are the same
+//! for both.
+//!
+//! | Counter | Before | After |
+//! |---------|-------:|------:|
+//! | callgrind `Ir`, read phase | 167,122,332 | 73,974,684 |
+//! | DHAT blocks, read phase | 188,685 | 45,454 |
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::mcp::{AletheiaMcpServer, QueryLimitsConfig};
