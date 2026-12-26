@@ -13,13 +13,12 @@
 //!   committed after the anchor are invisible to the scan (no duplicates, no
 //!   gaps, no post-cursor leakage);
 //! - **keyset continuation** -- continuation carries the last-returned id, so a
-//!   page never re-emits rows from the preceding pages (no duplicates, no gaps),
-//!   unlike offset pagination which re-materializes and discards them. Note this
-//!   is *result-page* deduplication, not a depth-independent seek: in v1 the
-//!   candidate enumeration is still O(total) per page (the node path re-runs the
-//!   full `find_nodes_at_time` candidate scan, and adjacency re-resolves the
-//!   whole edge set, on every page); a true depth-independent keyset seek that
-//!   skips prior candidates is a follow-up;
+//!   page never re-emits rows from the preceding pages (no duplicates, no gaps).
+//!   A node or adjacency page starts reading at that id, so its cost does not
+//!   grow with its depth. The first page of those scans reads more, because it
+//!   counts `total_matching`; the token carries the count to later pages.
+//!   `query` resumes at a node plus a row count within that node. `traverse`
+//!   is the exception: it walks again from the start and skips `off` rows;
 //! - **stateless-safe for the client** -- the token is a printable,
 //!   bounded-length, self-describing string an LLM can echo back verbatim with
 //!   no escaping hazards, and continuing needs no other parameters;
@@ -47,8 +46,11 @@
 //! ## Snapshot semantics under concurrent writes (documented, not hand-waved)
 //!
 //! The first page records `(valid_time, transaction_time)` -- for the
-//! current-state tools this is simply "now" at first-page time; for
-//! `find_nodes_at_time` it is the caller's requested coordinate. Every
+//! current-state tools this is "now" at first-page time, chosen so that a
+//! commit in flight stays invisible to every page
+//! ([`stable_now`](crate::db::AletheiaDB::stable_now)); for
+//! `find_nodes_at_time`, and a `query` with `AS OF`, it is the caller's
+//! requested coordinate. Every
 //! continuation re-evaluates the query *as of that pinned transaction time*.
 //! Consequently, for the whole lifetime of a cursor scan:
 //!
@@ -85,7 +87,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::error::{McpError, McpErrorCode};
-use crate::core::temporal::time;
+use crate::core::temporal::{Timestamp, time};
 
 /// Opaque token prefix and version tag. Bumping the version invalidates old
 /// tokens (they parse-fail cleanly with a structured error).
@@ -122,6 +124,10 @@ pub(crate) struct CursorPayload {
     pub svt: i64,
     /// Pinned snapshot transaction-time (microseconds since epoch).
     pub stt: i64,
+    /// Logical counters of `svt` and `stt`. Commits that share a microsecond
+    /// differ only in this counter.
+    pub svl: u32,
+    pub stl: u32,
     /// Exclusive keyset lower bound: the last id returned on the prior page.
     /// The next page returns ids strictly greater than this. `None` means
     /// "from the beginning" -- kept distinct from `Some(0)` because ids are
@@ -131,6 +137,10 @@ pub(crate) struct CursorPayload {
     /// (e.g. `traverse`'s DFS order). Snapshot-anchored, so still consistent;
     /// see the module docs' per-tool notes.
     pub off: u64,
+    /// Matches in the whole scan and whether that count stops at the
+    /// candidate cap, from the first page. `None` for a tool that reports no
+    /// total.
+    pub total: Option<(usize, bool)>,
     /// Page size carried across the whole scan so every page is the same size.
     pub limit: usize,
     /// Issued-at (microseconds since epoch); authoritative for TTL.
@@ -148,22 +158,34 @@ impl CursorPayload {
     /// (`after = None`, `off = 0`).
     pub(crate) fn seed(
         tool: &str,
-        snapshot: (i64, i64),
+        snapshot: (Timestamp, Timestamp),
         limit: usize,
         filters: serde_json::Value,
     ) -> Self {
         Self {
             v: 1,
             tool: tool.to_string(),
-            svt: snapshot.0,
-            stt: snapshot.1,
+            svt: snapshot.0.wallclock(),
+            stt: snapshot.1.wallclock(),
+            svl: snapshot.0.logical(),
+            stl: snapshot.1.logical(),
             after: None,
             off: 0,
+            total: None,
             limit,
             iat: 0,
             cid: String::new(),
             filters,
         }
+    }
+
+    /// The pinned `(valid time, transaction time)`.
+    pub(crate) fn snapshot(&self) -> Result<(Timestamp, Timestamp), McpError> {
+        let time = |wallclock, logical| {
+            Timestamp::new(wallclock, logical)
+                .map_err(|_| CursorManager::invalid("cursor token holds an invalid time"))
+        };
+        Ok((time(self.svt, self.svl)?, time(self.stt, self.stl)?))
     }
 }
 
@@ -228,38 +250,68 @@ impl CursorManager {
     /// only refreshes its expiry, so the cap counts distinct *scans*, not
     /// pages -- a thousand-page scan holds exactly one slot. The refreshed
     /// expiry makes the TTL an idle timeout between successive pages.
-    pub(crate) fn issue(&self, mut payload: CursorPayload) -> Result<String, McpError> {
+    ///
+    /// Returns the token and the id of its scan.
+    pub(crate) fn issue(&self, mut payload: CursorPayload) -> Result<(String, String), McpError> {
         let now = time::now().wallclock();
-        let expiry = now.saturating_add(self.ttl.as_micros() as i64);
-
-        {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            // Reclaim expired cursors first: expired cursors never pin a slot.
-            live.retain(|_, &mut e| e > now);
-            if payload.cid.is_empty() {
-                // First page: enforce the cap and mint a fresh scan id.
-                if live.len() >= self.max_live {
-                    return Err(McpError::new(
-                        McpErrorCode::FailedPrecondition,
-                        format!(
-                            "Too many live cursors (cap {}). Finish or abandon an open scan, or \
-                             re-issue the query without use_cursor.",
-                            self.max_live
-                        ),
-                    )
-                    .details(serde_json::json!({
-                        "max_live_cursors": self.max_live,
-                        "live_cursors": live.len(),
-                    })));
-                }
-                payload.cid = Self::random_id();
-            }
-            // Register (first page) or refresh (continuation) this scan's slot.
-            live.insert(payload.cid.clone(), expiry);
+        let opens_scan = payload.cid.is_empty();
+        if opens_scan {
+            payload.cid = Self::random_id();
         }
+        self.register(&payload.cid, opens_scan, now)?;
         payload.iat = now;
 
-        Ok(self.encode(&payload))
+        let token = self.encode(&payload);
+        if let Err(e) = Self::check_length(&token) {
+            // Only a first page gets here, so free the slot it took.
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.remove(&payload.cid);
+            return Err(e);
+        }
+        Ok((token, payload.cid))
+    }
+
+    /// Refuse a token that `decode` would refuse for its length. Only a long
+    /// `query` statement gives one.
+    pub(super) fn check_length(token: &str) -> Result<(), McpError> {
+        if token.len() <= MAX_TOKEN_LEN {
+            return Ok(());
+        }
+        Err(McpError::new(
+            McpErrorCode::InvalidArgument,
+            format!(
+                "The request is too long for a cursor: its token has {} characters, and the limit \
+                 is {MAX_TOKEN_LEN}. Shorten the statement or its parameters, or run it without \
+                 use_cursor.",
+                token.len()
+            ),
+        ))
+    }
+
+    /// Give the scan `cid` a live slot from `now`, or refresh the slot it has.
+    /// Only a scan that `opens_scan` counts against the cap (see
+    /// [`issue`](Self::issue)).
+    pub(super) fn register(&self, cid: &str, opens_scan: bool, now: i64) -> Result<(), McpError> {
+        let expiry = now.saturating_add(self.ttl.as_micros() as i64);
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        // Reclaim expired cursors first: expired cursors never pin a slot.
+        live.retain(|_, &mut e| e > now);
+        if opens_scan && live.len() >= self.max_live {
+            return Err(McpError::new(
+                McpErrorCode::FailedPrecondition,
+                format!(
+                    "Too many live cursors (cap {}). Finish or abandon an open scan, or \
+                     re-issue the query without use_cursor.",
+                    self.max_live
+                ),
+            )
+            .details(serde_json::json!({
+                "max_live_cursors": self.max_live,
+                "live_cursors": live.len(),
+            })));
+        }
+        live.insert(cid.to_string(), expiry);
+        Ok(())
     }
 
     /// Decode, verify and lifecycle-check a token presented for `expected_tool`.
@@ -331,7 +383,7 @@ impl CursorManager {
     }
 
     /// Encode + sign a fully-stamped payload into an opaque token string.
-    fn encode(&self, payload: &CursorPayload) -> String {
+    pub(super) fn encode(&self, payload: &CursorPayload) -> String {
         let json = serde_json::to_vec(payload).expect("cursor payload serialization is infallible");
         let payload_b64 = B64.encode(json);
         let sig = self.sign(payload_b64.as_bytes());
@@ -344,7 +396,7 @@ impl CursorManager {
         hmac_sha256(&self.secret, msg)
     }
 
-    fn random_id() -> String {
+    pub(super) fn random_id() -> String {
         let mut bytes = [0u8; 12];
         rand::rng().fill_bytes(&mut bytes);
         B64.encode(bytes)

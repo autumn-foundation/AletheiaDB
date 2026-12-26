@@ -264,3 +264,18 @@ fn sidecar_save_creates_parent_and_replaces_stale_tmp() {
     assert_eq!(on_disk["version"], PERSIST_FORMAT_VERSION);
     assert_eq!(on_disk["snapshots"].as_array().unwrap().len(), 2);
 }
+
+/// Every commit that returned before `stable_now` is visible at it, and every
+/// later one is not, also when they share a microsecond.
+#[test]
+fn stable_now_separates_earlier_from_later_commits() {
+    let db = AletheiaDB::new().expect("db");
+    let create = || db.create_node("S", Default::default()).expect("node");
+    for _ in 0..500 {
+        let before = create();
+        let (vt, tt) = db.stable_now().expect("snapshot");
+        let after = create();
+        assert!(db.get_node_at_time(before, vt, tt).is_ok());
+        assert!(db.get_node_at_time(after, vt, tt).is_err());
+    }
+}

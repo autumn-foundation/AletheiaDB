@@ -6,6 +6,24 @@ thread_local! {
     /// (Issue #3799): fail after this many ops are applied.
     /// Thread-local, so parallel tests do not see it.
     static FAIL_APPLY_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+
+    /// One-shot failure of the temporal vector notify for the next commit with
+    /// vector writes on THIS thread only (Issue #4183).
+    static FAIL_VECTOR_NOTIFY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Make the next temporal vector notify on this thread fail.
+pub(crate) fn fail_vector_notify_on_this_thread() {
+    FAIL_VECTOR_NOTIFY.with(|f| f.set(true));
+}
+
+/// Return the injected error if the notify failure is armed, and disarm it.
+pub(crate) fn take_vector_notify_failure() -> Option<crate::core::error::Error> {
+    FAIL_VECTOR_NOTIFY.with(|f| f.replace(false)).then(|| {
+        crate::core::error::Error::Storage(crate::core::error::StorageError::InconsistentState {
+            reason: "injected vector notify failure (test hook)".to_string(),
+        })
+    })
 }
 
 /// Make the next `apply_changes` on this thread fail after `ops` ops.

@@ -294,6 +294,10 @@ async fn cursor_continuation_needs_only_the_token() {
     for (name, args) in [
         ("get_outgoing_edges", json!({"node_id": 0})),
         ("list_nodes", json!({"label": "A"})),
+        (
+            "query",
+            json!({"language": "aql", "query": "MATCH (n:A) RETURN n"}),
+        ),
     ] {
         let mut args = args;
         args["use_cursor"] = json!(true);
@@ -305,7 +309,8 @@ async fn cursor_continuation_needs_only_the_token() {
             .unwrap_or_else(|| panic!("{name}: no cursor in {first}"));
         let next = call(&c, name, json!({"cursor": token})).await;
         assert!(next.get("error").is_none(), "{name}: {next}");
-        assert_eq!(next["count"], 1, "{name}: {next}");
+        let count = next.get("count").or_else(|| next.get("row_count"));
+        assert_eq!(count, Some(&json!(1)), "{name}: {next}");
     }
 }
 

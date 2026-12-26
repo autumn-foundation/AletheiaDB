@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, LimitClause, OrderByExpr, OrderByKind, OrderBySort, Query as SqlQuery,
-    Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
+    BinaryOperator, Expr, LimitClause, ObjectName, OrderByExpr, OrderByKind, OrderBySort,
+    Query as SqlQuery, Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value,
+    ValueWithSpan,
 };
 
 use crate::query::builder::Query;
@@ -265,22 +266,18 @@ impl SqlConverter {
 
         match &table.relation {
             TableFactor::Table { name, .. } => {
-                let table_name = name.to_string().to_lowercase();
-                match table_name.as_str() {
-                    "nodes" => {
-                        ops.push(QueryOp::ScanNodes { label: None });
+                let table_name = table_name(name);
+                ops.push(if table_name.eq_ignore_ascii_case("nodes") {
+                    QueryOp::ScanNodes { label: None }
+                } else if table_name.eq_ignore_ascii_case("edges") {
+                    QueryOp::ScanEdges { edge_type: None }
+                } else {
+                    // Any other table is a node label. Labels are
+                    // case-sensitive, so the name keeps its case.
+                    QueryOp::ScanNodes {
+                        label: Some(table_name),
                     }
-                    "edges" => {
-                        ops.push(QueryOp::ScanEdges { edge_type: None });
-                    }
-                    _ => {
-                        // Treat other table names as label filters
-                        // e.g., "SELECT * FROM Person" scans nodes with label 'Person'
-                        ops.push(QueryOp::ScanNodes {
-                            label: Some(table_name),
-                        });
-                    }
-                }
+                });
             }
             _ => {
                 return Err(SqlError::UnsupportedFeature(
@@ -712,6 +709,21 @@ impl SqlConverter {
             .unwrap_or(ops.len())
     }
 
+    /// Refuse a vector clause over `FROM edges`: only nodes have vectors that
+    /// can be searched.
+    fn refuse_edges(query: &Query, clause: &str) -> Result<(), SqlError> {
+        if query
+            .ops
+            .iter()
+            .any(|op| matches!(op, QueryOp::ScanEdges { .. }))
+        {
+            return Err(SqlError::UnsupportedFeature(format!(
+                "{clause} over FROM edges. It compares node vectors: use FROM nodes"
+            )));
+        }
+        Ok(())
+    }
+
     /// Apply a parsed vector operation to the query ops pipeline.
     pub(super) fn apply_vector_op(&self, query: &mut Query, op: &VectorOp) -> Result<(), SqlError> {
         match op {
@@ -721,72 +733,52 @@ impl SqlConverter {
                 metric,
                 ..
             } => {
+                Self::refuse_edges(query, "ORDER BY a vector distance")?;
                 let embedding = self.resolve_embedding(embedding_ref)?;
 
-                let k = query.ops.iter().find_map(|op| {
-                    if let QueryOp::Limit(n) = op {
-                        Some(*n)
-                    } else {
-                        None
-                    }
-                });
-
-                // Standalone k-NN search.
-                let limit = k.unwrap_or(10);
-
-                // If OFFSET is present, VectorSearch must fetch enough rows so
-                // that after Skip(offset) we still have `limit` results.
-                let offset = query.ops.iter().find_map(|op| {
-                    if let QueryOp::Skip(n) = op {
-                        Some(*n)
-                    } else {
-                        None
-                    }
-                });
-                let effective_k = limit.saturating_add(offset.unwrap_or(0));
-
-                // VectorSearch starts a new pipeline from the k nearest nodes,
-                // which need not pass SIMILAR_TO. Rank the rows that do.
-                if query
+                let limit = query
                     .ops
                     .iter()
-                    .any(|op| matches!(op, QueryOp::RankBySimilarity { .. }))
-                {
+                    .find_map(|op| match op {
+                        QueryOp::Limit(n) => Some(*n),
+                        _ => None,
+                    })
+                    .unwrap_or(10);
+                let offset = query.ops.iter().find_map(|op| match op {
+                    QueryOp::Skip(n) => Some(*n),
+                    _ => None,
+                });
+                // The rows that OFFSET skips are ranked rows too.
+                let k = limit.saturating_add(offset.unwrap_or(0));
+
+                // The index can search a whole table. A search starts a new
+                // pipeline, so after `WHERE`, `SIMILAR_TO` or `KNN(...)`, rank
+                // the rows that remain instead.
+                let end = Self::end_of_filters(&query.ops);
+                if !matches!(query.ops[..end], [QueryOp::ScanNodes { .. }]) {
                     let rank = QueryOp::RankBySimilarity {
                         embedding,
-                        top_k: Some(effective_k),
+                        top_k: Some(k),
                         property_key: Some(property_key.clone()),
                         metric: Some(rank_metric(*metric)?),
                         threshold: None,
                         score_alias: None,
                     };
-                    query.ops.insert(Self::end_of_filters(&query.ops), rank);
+                    query.ops.insert(end, rank);
                     return Ok(());
                 }
 
-                // Remove the Limit op since VectorSearch has its own k.
-                // Keep Skip so offset semantics are preserved.
+                // `k` bounds the rows, so `Limit` is needed only after `Skip`.
                 query.ops.retain(|op| !matches!(op, QueryOp::Limit(_)));
-
-                // Insert VectorSearch after source ops.
-                let pos = query
-                    .ops
-                    .iter()
-                    .position(|op| {
-                        !matches!(op, QueryOp::ScanNodes { .. } | QueryOp::ScanEdges { .. })
-                    })
-                    .unwrap_or(query.ops.len());
                 query.ops.insert(
-                    pos,
+                    end,
                     QueryOp::VectorSearch {
                         embedding,
-                        k: effective_k,
+                        k,
                         metric: Some(*metric),
                         property_key: Some(property_key.clone()),
                     },
                 );
-
-                // Re-add Limit after Skip so the final row count equals `limit`.
                 if offset.is_some() {
                     query.ops.push(QueryOp::Limit(limit));
                 }
@@ -797,52 +789,27 @@ impl SqlConverter {
                 k,
                 ..
             } => {
-                let embedding = self.resolve_embedding(embedding_ref)?;
-
-                // Preserve label filter from the ScanNodes we are about to remove.
-                // e.g. `FROM KNN('Documents', ...)` produces ScanNodes { label: Some("documents") }.
-                let label = query.ops.iter().find_map(|op| {
-                    if let QueryOp::ScanNodes { label: Some(l) } = op {
-                        Some(l.clone())
-                    } else {
-                        None
-                    }
-                });
-
-                // Replace the scan with VectorSearch.
-                query
+                Self::refuse_edges(query, "KNN(...)")?;
+                // The scan before the search names the table to search.
+                let search = QueryOp::VectorSearch {
+                    embedding: self.resolve_embedding(embedding_ref)?,
+                    k: *k,
+                    metric: None,
+                    property_key: Some(property_key.clone()),
+                };
+                let source = query
                     .ops
-                    .retain(|op| !matches!(op, QueryOp::ScanNodes { .. }));
-                query.ops.insert(
-                    0,
-                    QueryOp::VectorSearch {
-                        embedding,
-                        k: *k,
-                        metric: None,
-                        property_key: Some(property_key.clone()),
-                    },
-                );
-
-                // Re-apply label filter so results are scoped to the original label.
-                if let Some(l) = label {
-                    query.ops.insert(1, QueryOp::FilterLabel(l));
-                }
+                    .iter()
+                    .position(|op| !matches!(op, QueryOp::ScanNodes { .. }))
+                    .unwrap_or(query.ops.len());
+                query.ops.insert(source, search);
             }
             VectorOp::SimilarToFilter {
                 property_key,
                 embedding_ref,
                 threshold,
             } => {
-                if query
-                    .ops
-                    .iter()
-                    .any(|op| matches!(op, QueryOp::ScanEdges { .. }))
-                {
-                    return Err(SqlError::UnsupportedFeature(
-                        "SIMILAR_TO over FROM edges. It compares node vectors: use FROM nodes"
-                            .to_string(),
-                    ));
-                }
+                Self::refuse_edges(query, "SIMILAR_TO")?;
                 let key = property_key
                     .rsplit_once('.')
                     .map_or(property_key.as_str(), |(_, key)| key.trim());
@@ -853,6 +820,19 @@ impl SqlConverter {
 
         Ok(())
     }
+}
+
+/// The name of a table as written, without the quotes of a quoted identifier.
+pub(super) fn table_name(name: &ObjectName) -> String {
+    let parts: Vec<String> = name
+        .0
+        .iter()
+        .map(|part| match part.as_ident() {
+            Some(ident) => ident.value.clone(),
+            None => part.to_string(),
+        })
+        .collect();
+    parts.join(".")
 }
 
 impl Default for SqlConverter {

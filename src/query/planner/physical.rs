@@ -341,6 +341,13 @@ impl PhysicalPlan {
             PhysicalOp::VectorRerank { k, .. } => {
                 line.push_str(&format!(" (k={k})"));
             }
+            PhysicalOp::VectorScore {
+                property_key,
+                metric,
+                ..
+            } => {
+                line.push_str(&format!(" (property={property_key}, metric={metric:?})"));
+            }
             PhysicalOp::Sort { keys, .. } => {
                 line.push_str(&format!(" (keys={keys:?})"));
             }
@@ -380,6 +387,7 @@ impl PhysicalPlan {
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }
@@ -683,6 +691,21 @@ pub enum PhysicalOp {
         score_alias: Option<String>,
     },
 
+    /// Score each row, and keep every row in its order. A row whose node has no
+    /// usable vector gets a null score.
+    VectorScore {
+        /// Input operator
+        input: Box<PhysicalOp>,
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
+        /// Column that also gets the score, if any
+        score_alias: Option<String>,
+    },
+
     /// Exact k-NN: score every input row and keep the `k` nearest.
     ///
     /// Answers a vector search whose metric the vector index does not have.
@@ -911,6 +934,7 @@ impl PhysicalOp {
             PhysicalOp::Except { .. } => "Except",
             PhysicalOp::Filter { .. } => "Filter",
             PhysicalOp::VectorRerank { .. } => "VectorRerank",
+            PhysicalOp::VectorScore { .. } => "VectorScore",
             PhysicalOp::ExactVectorSearch { .. } => "ExactVectorSearch",
             PhysicalOp::Sort { .. } => "Sort",
             PhysicalOp::Limit { .. } => "Limit",
@@ -974,6 +998,7 @@ impl PhysicalOp {
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }
@@ -1208,6 +1233,7 @@ impl PhysicalOp {
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }

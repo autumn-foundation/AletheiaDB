@@ -1150,7 +1150,7 @@ pub(crate) fn persist_all_indexes(
         temporal_indexes,
         manager,
         tracker,
-        wal.current_lsn().0,
+        tracker.lsn_to_record(wal.current_lsn().0),
     )
 }
 

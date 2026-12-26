@@ -238,6 +238,11 @@ impl IndexPersistenceManager {
         self.indexes_path().join("vector").join(property_name)
     }
 
+    /// Get the path of the replicated unique-constraint set (Issue #4160).
+    pub(crate) fn replicated_constraints_path(&self) -> PathBuf {
+        self.indexes_path().join("replicated_constraints.idx")
+    }
+
     /// Ensure all required directories exist.
     pub fn ensure_directories(&self) -> Result<()> {
         fs::create_dir_all(self.indexes_path().join("strings"))?;

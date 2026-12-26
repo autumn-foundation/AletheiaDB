@@ -21,12 +21,17 @@
 //! | Precedence | Class | Rule |
 //! |---|---|---|
 //! | 1 | [`RevisionClass::InitialAssertion`] | `i == 0` (first visible version). |
-//! | 2 | [`RevisionClass::Retraction`] | this version's valid interval is **closed** (`valid_to != ∞`) — a delete tombstone (empty `[t,t)`) or a #3230 valid-time retraction. |
+//! | 2 | [`RevisionClass::Retraction`] | this version's valid interval is **closed** (`valid_to != ∞`) and it is not a backfill — a delete tombstone (empty `[t,t)`) or a #3230 valid-time retraction. |
 //! | 3 | [`RevisionClass::Reaffirmation`] | no value change vs the predecessor **and** this version's provenance `source` is present and **differs** from the predecessor's — AC2's "the same value re-asserted *by a different source*". If either side's source is absent/unknown, this is **not** a reaffirmation; it falls through to the valid-interval geometry (rules 4/5). |
 //! | 4 | [`RevisionClass::WorldChange`] | value changed (or a same-source no-op) and `valid_from` advanced beyond every prior `valid_from` — the fact itself changed. |
 //! | 5 | [`RevisionClass::Correction`] | value changed (or a same-source no-op) and `valid_from` did **not** advance — a later transaction-time rewrite **or backfill** of a same-or-earlier valid period. |
 //!
-//! Precedence is strict: a closed valid interval is always a retraction; the
+//! "Predecessor" is the write that set the entity's current state just before this
+//! one. That is the previous write, except after a backfill: a backfill changes
+//! the past and leaves the current state alone, so it is no later write's
+//! predecessor.
+//!
+//! Precedence is strict: a deletion or retraction is always a retraction; the
 //! reaffirmation check (rule 3) runs **before** the `world_change`/`correction`
 //! split, so a same-value re-assertion by a different source is a
 //! `reaffirmation` even when its `valid_from` advanced (value-unchanged wins
@@ -41,6 +46,11 @@
 //! backfilling** our record of a past validity period", a deliberate reading of
 //! AC2's "rewrites an already-recorded valid interval" wording (AC2 fixes
 //! exactly five categories, so no sixth `backfill` class is introduced).
+//!
+//! A backfill before a later value is stored closed, as `[t, successor)`
+//! (ADR-0061). Its end is the `valid_from` of an earlier write, so it is at most
+//! the running max. A retraction ends the latest value, so it ends after the
+//! running max or is empty. This tells the two apart.
 //!
 //! **Retraction rendering.** A #3230 valid-time retraction and a hard delete
 //! both render their `changes` as the predecessor's properties "removed"
@@ -366,19 +376,10 @@ fn build_log(
         .collect();
 
     let mut revisions: Vec<Revision> = Vec::new();
-    let mut max_prior_valid_from: Option<Timestamp> = None;
 
-    for (i, v) in visible.iter().enumerate() {
-        let predecessor = if i == 0 { None } else { Some(visible[i - 1]) };
-        let class = classify(v, predecessor, max_prior_valid_from);
-        let changes = build_changes(v, predecessor, class);
-
-        // Update the running max valid_from AFTER classifying this version.
-        let vf = v.temporal.valid_time().start();
-        max_prior_valid_from = Some(match max_prior_valid_from {
-            Some(m) if m >= vf => m,
-            _ => vf,
-        });
+    for write in classify_writes(visible) {
+        let (v, class) = (write.version, write.class);
+        let changes = build_changes(v, write.predecessor, class);
 
         // Property scope: only emit revisions that touched the scoped key.
         // Note: a reaffirmation has no value delta, so its `changes` are empty
@@ -419,22 +420,59 @@ fn build_log(
 /// whether a given version was a correction, world-change, retraction, etc.
 /// Pure over `history` (no I/O, no map-iteration-order leakage).
 pub(crate) fn classify_history(history: &EntityHistory) -> Vec<RevisionClass> {
-    let mut out = Vec::with_capacity(history.versions.len());
+    classify_writes(&history.versions)
+        .map(|write| write.class)
+        .collect()
+}
+
+/// One write of an entity with its [`RevisionClass`].
+#[derive(Clone, Copy)]
+pub(crate) struct ClassifiedWrite<'a> {
+    pub(crate) version: &'a VersionInfo,
+    /// The write that set the entity's current state just before this one,
+    /// `None` for the first. Updates are patches on that state.
+    pub(crate) predecessor: Option<&'a VersionInfo>,
+    pub(crate) class: RevisionClass,
+    /// The write states a bounded past period and left the current state as it
+    /// was (see [`is_backfill`]).
+    pub(crate) backfill: bool,
+}
+
+/// Classify an entity's writes, given oldest first and from the first on.
+///
+/// Every analysis that needs classes goes through here, so they cannot
+/// disagree about a write: the audit, contradiction genealogy (#3352), and
+/// half-life (#3377), which reads the end of a lifespan from the class.
+pub(crate) fn classify_writes<'a>(
+    versions: impl IntoIterator<Item = &'a VersionInfo>,
+) -> impl Iterator<Item = ClassifiedWrite<'a>> {
+    let mut predecessor: Option<&'a VersionInfo> = None;
     let mut max_prior_valid_from: Option<Timestamp> = None;
-    for (i, v) in history.versions.iter().enumerate() {
-        let predecessor = if i == 0 {
-            None
-        } else {
-            Some(&history.versions[i - 1])
+    versions.into_iter().map(move |version| {
+        let write = ClassifiedWrite {
+            version,
+            predecessor,
+            class: classify(version, predecessor, max_prior_valid_from),
+            backfill: is_backfill(version, max_prior_valid_from),
         };
-        out.push(classify(v, predecessor, max_prior_valid_from));
-        let vf = v.temporal.valid_time().start();
-        max_prior_valid_from = Some(match max_prior_valid_from {
-            Some(m) if m >= vf => m,
-            _ => vf,
-        });
-    }
-    out
+        if !write.backfill {
+            predecessor = Some(version);
+        }
+        max_prior_valid_from =
+            max_prior_valid_from.max(Some(version.temporal.valid_time().start()));
+        write
+    })
+}
+
+/// Whether `version` was written into the past, before a value already on
+/// record (ADR-0061 stores it as `[t, successor)`).
+///
+/// The successor's start is the `valid_from` of an earlier write. A deletion is
+/// empty, and a retraction ends the latest value, so neither can end at or
+/// before the latest `valid_from` with time in between.
+fn is_backfill(version: &VersionInfo, max_prior_valid_from: Option<Timestamp>) -> bool {
+    let valid = version.temporal.valid_time();
+    valid.start() < valid.end() && max_prior_valid_from.is_some_and(|max| valid.end() <= max)
 }
 
 /// Classify a single version. Pure function of the version, its predecessor, and
@@ -445,11 +483,7 @@ pub(crate) fn classify_history(history: &EntityHistory) -> Vec<RevisionClass> {
 /// (the value the design leans on for the table-driven fixture test). The diff
 /// is cheap relative to the single `historical.read()` the audit already paid
 /// for, and the audit is a cold read, not a hot path.
-///
-// `pub(crate)` (not module-private) so it is the single source of truth for the
-// terminating-event oracle: used by half_life (#3377) to decide which
-// transitions (WorldChange / Retraction) end a fact's valid-time lifespan.
-pub(crate) fn classify(
+fn classify(
     version: &VersionInfo,
     predecessor: Option<&VersionInfo>,
     max_prior_valid_from: Option<Timestamp>,
@@ -460,13 +494,9 @@ pub(crate) fn classify(
     let Some(pred) = predecessor else {
         return RevisionClass::InitialAssertion;
     };
-    // 2. Closed valid interval => retraction / deletion (dominates value change).
-    //    This rule holds only because no live write path today asserts a bounded
-    //    valid interval on a normal write — a closed interval means a #3230
-    //    valid-time retraction or a delete tombstone (the #3504 append-only
-    //    valid-time invariant). A future bounded-validity assertion API would
-    //    make "closed interval" ambiguous and this check would need revisiting.
-    if version.temporal.valid_time().is_closed() {
+    // 2. Closed valid interval => retraction / deletion (dominates value change),
+    //    unless the write is a backfill, which ends where a later value begins.
+    if version.temporal.valid_time().is_closed() && !is_backfill(version, max_prior_valid_from) {
         return RevisionClass::Retraction;
     }
     let diff = VersionDiff::compute(

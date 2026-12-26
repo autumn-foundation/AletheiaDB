@@ -37,7 +37,9 @@
 //!
 //! ## Phase 1: Basic SQL
 //! - `SELECT` with column projection
-//! - `FROM nodes` / `FROM edges` table references
+//! - `FROM nodes` / `FROM edges` table references, in any case
+//! - `FROM Person` reads the nodes with the label `Person`. Labels are
+//!   case-sensitive. Quote a label that is not an identifier: `FROM "Order Line"`
 //! - `WHERE` with comparison and logical operators
 //! - `ORDER BY` with ASC/DESC
 //! - `LIMIT` and `OFFSET`
@@ -58,6 +60,13 @@
 //!
 //! ## Phase 4: Vector Extensions
 //! - `ORDER BY embedding <=> '[0.1, 0.2, ...]'::vector LIMIT 10` - k-NN search
+//! - `FROM KNN('table', 'embedding', $query, 10)` - the 10 nearest rows of a table
+//! - `WHERE SIMILAR_TO(embedding, $query, 0.8)` - similarity filter
+//!
+//! `ORDER BY` a distance ranks the rows of the table that pass `WHERE`, and then
+//! `LIMIT` applies (10 rows without a `LIMIT`). Without a `WHERE` the vector
+//! index answers it. With one, every row that passes is read and scored.
+//! `WHERE` after `KNN(...)` filters the rows that `KNN` found.
 
 mod converter;
 mod error;

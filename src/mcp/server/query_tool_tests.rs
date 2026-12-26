@@ -294,7 +294,7 @@ fn query_checks_run_before_execution() {
         "query",
         json!({"language": "cypher", "query": "MATCH (n) RETURN n", "cursor": "abc"}),
     );
-    assert_eq!(v["error"]["kind"], "unsupported_construct", "{v}");
+    assert_eq!(v["error"]["kind"], "invalid_request", "{v}");
     let v = parse(&server.query(req(
         json!({"language": "cypher", "query": "CREATE (n:Person) RETURN n"}),
     )));
@@ -522,4 +522,53 @@ fn a_cypher_score_alias_answers_with_one_key_per_item() {
         out["rows"][0],
         json!({"d.n": 1, "d.gone": null, "score": 1.0})
     );
+}
+
+/// Without an `ORDER BY` on the score, each row still has the score, and a
+/// node with no vector keeps its row (Issue #4187).
+#[test]
+fn a_cypher_score_needs_no_order_by() {
+    let server = scored_docs();
+    ok(
+        &server,
+        "create_node",
+        json!({"label": "Doc", "properties": {"n": 3}}),
+    );
+    let score = "vector.cosine(d.embedding, $q)";
+    let first = json!({"d.n": 1, "s": 1.0});
+    let second = json!({"d.n": 2, "s": 0.0});
+    let no_vector = json!({"d.n": 3, "s": null});
+    for (order, expected) in [
+        (
+            "ORDER BY d.n DESC",
+            vec![no_vector.clone(), second.clone(), first.clone()],
+        ),
+        (
+            "ORDER BY d.n, d.gone",
+            vec![first, second.clone(), no_vector],
+        ),
+        ("ORDER BY d.n SKIP 1 LIMIT 1", vec![second]),
+    ] {
+        let out = scored_query(&server, &format!("RETURN d.n, {score} AS s {order}"));
+        assert_eq!(out["rows"], json!(expected), "{order}");
+    }
+
+    let out = scored_query(&server, &format!("RETURN d, {score} AS s"));
+    assert_eq!(out["row_count"], 3, "{out}");
+    for row in out["rows"].as_array().expect("rows") {
+        assert_eq!(row["d"]["type"], "node", "{out}");
+        let expected = match row["d"]["properties"]["n"].as_i64() {
+            Some(1) => json!(1.0),
+            Some(2) => json!(0.0),
+            _ => json!(null),
+        };
+        assert_eq!(row["s"], expected, "{out}");
+    }
+    let names: Vec<&str> = out["columns"]
+        .as_array()
+        .expect("columns")
+        .iter()
+        .filter_map(|column| column["name"].as_str())
+        .collect();
+    assert_eq!(names, ["d", "s"]);
 }
