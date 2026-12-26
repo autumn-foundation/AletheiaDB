@@ -582,6 +582,13 @@ impl TemporalContext {
     /// The point in time a cursor scan of a query with this context is pinned
     /// to: the `AS OF` point of the query, with `now` for each dimension it
     /// does not name. `None` for a range (`BETWEEN`), which is no point.
+    ///
+    /// `now` is [`AletheiaDB::stable_now`](crate::db::AletheiaDB::stable_now).
+    /// A later transaction time is lowered to it: commits between two pages
+    /// would fall inside a time that is still ahead (Issue #4225). No commit
+    /// is after `now` yet, so the first page reads the same rows. A valid time
+    /// ahead of now stays, because the transaction time alone decides which
+    /// commits a page sees.
     #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
     pub(crate) fn snapshot_point(
         &self,
@@ -592,7 +599,7 @@ impl TemporalContext {
         }
         Some((
             self.valid_time_as_of.unwrap_or(now.0),
-            self.transaction_time_as_of.unwrap_or(now.1),
+            self.transaction_time_as_of.map_or(now.1, |t| t.min(now.1)),
         ))
     }
 
