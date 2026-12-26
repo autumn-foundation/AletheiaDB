@@ -159,6 +159,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cohort, so facts that are checked often no longer look volatile.
   `fact_freshness` and `staleness_inventory` measure age from when the fact
   began, not from the last time it was written (Issue #4204).
+- Counterfactual replay (experimental, `semantic-temporal`): a view that
+  excludes nothing now equals the real database. An entity with a backdated
+  update was missing from the view, and reads before a later update's valid time
+  found nothing. Without the excluded writes, a backdated update or a retraction
+  now covers the time it would have covered. A replay no longer fails when part
+  of an entity's history is in cold storage (Issue #4215).
 - Cypher `[:A|B]` follows edges of every listed type in single-variable
   queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
   variable-length). It followed only the first type, so rows were missing and

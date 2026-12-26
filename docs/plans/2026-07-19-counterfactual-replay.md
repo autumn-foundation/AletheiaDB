@@ -1,5 +1,13 @@
 # Counterfactual Exclusion Replay — Design (Issue #3357)
 
+> **Changed by Issue #4215.** §5 and §6 restore each survivor with its original
+> valid interval, as an anchor. Since ADR-0061 that interval depends on the
+> writes around it, so the code now applies survivors with
+> `plan_node_update` / `apply_node_update` (and the edge forms), and the shadow
+> store derives the valid-time slices. Transaction times are still the original
+> ones. A closed valid interval is a delete or retraction only on the chain head;
+> a backdated update is stored closed too.
+
 Status: Draft / in progress. Cohort: `semantic-temporal` (experimental).
 Module: `src/experimental/temporal/counterfactual.rs`.
 
