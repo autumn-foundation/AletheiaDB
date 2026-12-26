@@ -39,6 +39,7 @@ use tracing;
 
 mod chain;
 mod hooks;
+mod range;
 mod node_candidates;
 mod reconstruct;
 mod slices;

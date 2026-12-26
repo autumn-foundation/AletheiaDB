@@ -28,9 +28,12 @@ use crate::query::ir::{
 };
 use crate::query::ir::{AlignNodeSource, TemporalAlignSpec};
 use crate::query::metric::to_index_metric;
+use crate::query::planner::physical::ReadTime;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
+
+pub(crate) use range_traversal::{RangeHops, RangeTraversalIterator};
 
 use super::results::{CrossedEdge, EntityId, EntityResult, QueryRow};
 
@@ -1420,52 +1423,20 @@ impl TemporalNodeRangeScanIterator {
         let mut results: Vec<Result<QueryRow>> = Vec::new();
 
         for node_id in node_ids {
-            // Walk the version chain from the head backwards.
-            let Some(head) = guard.get_current_node_version(node_id) else {
-                continue;
-            };
-            let mut selected = Vec::new();
-            let mut cursor = Some(head);
-            while let Some(vid) = cursor {
-                let Some(version) = guard.get_node_version(vid) else {
-                    break;
-                };
-                cursor = version.prev_version;
-
-                // Label filter (label can change across versions).
-                if let Some(lbl) = interned_label
-                    && version.label != lbl
-                {
-                    continue;
-                }
-                // Keep only versions BELIEVED at the observation transaction time
-                // -- the exact same tx-visibility predicate the point-in-time
-                // `AS OF` selector (`find_node_version_at_time`) uses. This makes
-                // the range scan an as-of-TT snapshot ACROSS the valid range:
-                // versions whose transaction interval was closed by a later
-                // correction or retraction (beliefs no longer held at TT) are
-                // excluded, exactly as a point `AS OF` would exclude them. Because
-                // at a fixed TT there is at most one version per valid instant,
-                // this also yields no duplicate rows.
-                if !version
-                    .temporal
-                    .transaction_time()
-                    .contains(transaction_time)
-                {
-                    continue;
-                }
-                // Keep versions whose valid interval overlaps the range.
-                // (`overlaps` already excludes empty tombstone intervals.)
-                if !version.temporal.valid_time().overlaps(&range) {
-                    continue;
-                }
-                selected.push((
-                    version.temporal.valid_time().start(),
-                    version.node_id,
-                    version.label,
-                    vid,
-                ));
-            }
+            // The versions believed at `transaction_time` that overlap the
+            // range; the label can change from one version to the next.
+            let mut selected: Vec<_> = guard
+                .node_versions_during(node_id, range, transaction_time)
+                .filter(|version| interned_label.is_none_or(|label| version.label == label))
+                .map(|version| {
+                    (
+                        version.temporal.valid_time().start(),
+                        version.node_id,
+                        version.label,
+                        version.id,
+                    )
+                })
+                .collect();
 
             // Deterministic per-node ordering: oldest valid_from first.
             selected.sort_by(|a, b| a.0.cmp(&b.0).then(a.3.cmp(&b.3)));
@@ -1568,6 +1539,43 @@ struct PathLink {
     entity: EntityId,
 }
 
+/// The path steps of one traversal, linked from each step to its parent.
+#[derive(Default)]
+struct PathArena(Vec<PathLink>);
+
+impl PathArena {
+    /// Push one step, returning its index (Issue #3794).
+    ///
+    /// Amortized O(1): the arena grows geometrically, so enqueueing an edge
+    /// costs two pushes instead of cloning the whole accumulated path.
+    fn push(&mut self, parent: Option<usize>, entity: EntityId) -> usize {
+        let idx = self.0.len();
+        self.0.push(PathLink { parent, entity });
+        idx
+    }
+
+    /// Reconstruct the full path of an emitted row by walking the chain from
+    /// `head` back to the start node (Issue #3794). `capacity` pre-sizes it.
+    ///
+    /// Only rows that are actually yielded pay this O(depth) walk; frontier
+    /// entries that exist purely for further expansion never materialize.
+    fn materialize(&self, head: usize, capacity: usize) -> Vec<EntityId> {
+        let mut path = Vec::with_capacity(capacity);
+        let mut next = Some(head);
+        while let Some(idx) = next {
+            let step = &self.0[idx];
+            path.push(step.entity.clone());
+            next = step.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// A BFS frontier entry: the node to visit, the head of its path chain in
 /// the arena, and its depth.
 struct FrontierEntry {
@@ -1629,7 +1637,7 @@ pub struct TraversalIterator {
     /// no per-edge allocation); the full path is reconstructed only for
     /// rows that are actually emitted. Cleared per input node alongside
     /// `visited`.
-    path_arena: Vec<PathLink>,
+    path_arena: PathArena,
     // `NodeId` is an internal sequential id, not untrusted input -- see
     // `IdHashBuilder`'s docs. This set is rebuilt/cleared once per traversed
     // start node and probed once per candidate neighbor, so it is on the hot
@@ -1686,7 +1694,7 @@ impl TraversalIterator {
             scope: None,
             resolved_scope: ResolvedScope::All,
             frontier: VecDeque::new(),
-            path_arena: Vec::new(),
+            path_arena: PathArena::default(),
             visited: HashSet::default(),
             neighbor_buf: Vec::new(),
             saved_variables: None,
@@ -1816,16 +1824,6 @@ impl TraversalIterator {
         }
     }
 
-    /// Push one step onto the path arena, returning its index (Issue #3794).
-    ///
-    /// Amortized O(1): the arena grows geometrically, so enqueueing an edge
-    /// costs two pushes instead of cloning the whole accumulated path.
-    fn push_path_step(&mut self, parent: Option<usize>, entity: EntityId) -> usize {
-        let idx = self.path_arena.len();
-        self.path_arena.push(PathLink { parent, entity });
-        idx
-    }
-
     /// The edges a row at arena step `head` crossed: the earlier hops' edges,
     /// and this hop's edge when it is a single hop. `None` when no later hop
     /// reads them.
@@ -1833,9 +1831,9 @@ impl TraversalIterator {
         if !self.record_crossed {
             return None;
         }
-        let last_edge = self.path_arena[head]
+        let last_edge = self.path_arena.0[head]
             .parent
-            .map(|step| &self.path_arena[step].entity);
+            .map(|step| &self.path_arena.0[step].entity);
         match last_edge {
             Some(EntityId::Edge(edge)) if self.is_single_hop() => Some(Arc::new(CrossedEdge {
                 edge: *edge,
@@ -1843,24 +1841,6 @@ impl TraversalIterator {
             })),
             _ => self.crossed.clone(),
         }
-    }
-
-    /// Reconstruct the full path for an emitted row by walking the arena
-    /// chain from `head` back to the start node (Issue #3794).
-    ///
-    /// Only rows that are actually yielded pay this O(depth) walk; frontier
-    /// entries that exist purely for further expansion never materialize.
-    fn materialize_path(&self, head: usize) -> Vec<EntityId> {
-        // A path is [Node(start), (Edge, Node) * depth]: pre-size exactly.
-        let mut path = Vec::with_capacity(2 * self.depth + 1);
-        let mut next = Some(head);
-        while let Some(idx) = next {
-            let step = &self.path_arena[idx];
-            path.push(step.entity.clone());
-            next = step.parent;
-        }
-        path.reverse();
-        path
     }
 
     /// Append the `(neighbor, edge)` pairs of one hop from `node_id` to `out`.
@@ -2065,10 +2045,12 @@ impl ResultIterator for TraversalIterator {
                             // Issue #3794: push two arena steps instead of
                             // cloning the whole path into a fresh Vec per
                             // enqueued edge (O(depth) copy per edge).
-                            let edge_step =
-                                self.push_path_step(Some(path_head), EntityId::Edge(edge_id));
-                            let node_step =
-                                self.push_path_step(Some(edge_step), EntityId::Node(target));
+                            let edge_step = self
+                                .path_arena
+                                .push(Some(path_head), EntityId::Edge(edge_id));
+                            let node_step = self
+                                .path_arena
+                                .push(Some(edge_step), EntityId::Node(target));
                             self.frontier.push_back(FrontierEntry {
                                 node: target,
                                 path_head: node_step,
@@ -2100,7 +2082,10 @@ impl ResultIterator for TraversalIterator {
                     // only for rows that are actually emitted, and only when
                     // a reader sees it (the bound-edge lookup below reads it).
                     let mut row = if self.emit_paths || self.bind_edge {
-                        let path = self.materialize_path(path_head);
+                        let path = self
+                            .path_arena
+                            // A path is [Node(start), (Edge, Node) * depth].
+                            .materialize(path_head, 2 * self.depth + 1);
                         QueryRow::with_path(EntityResult::Node(node), path)
                     } else {
                         QueryRow::from_entity(EntityResult::Node(node))
@@ -2137,7 +2122,7 @@ impl ResultIterator for TraversalIterator {
                         self.saved_variables = row.bindings;
                         self.crossed = row.crossed;
                         self.visited.insert(node_id);
-                        let head = self.push_path_step(None, EntityId::Node(node_id));
+                        let head = self.path_arena.push(None, EntityId::Node(node_id));
                         self.frontier.push_back(FrontierEntry {
                             node: node_id,
                             path_head: head,
@@ -3230,11 +3215,12 @@ impl OptionalApplyIterator {
     fn build_pipeline(&self, source: Box<dyn ResultIterator>) -> Box<dyn ResultIterator> {
         use crate::query::planner::physical::OptionalPhysicalStep;
 
-        let hops = self
+        let record_crossed = self
             .steps
             .iter()
             .filter(|step| matches!(step, OptionalPhysicalStep::Traverse { .. }))
-            .count();
+            .count()
+            > 1;
         let mut iter = source;
         for step in &self.steps {
             iter = match step {
@@ -3247,6 +3233,39 @@ impl OptionalApplyIterator {
                     depth,
                     temporal_context,
                 } => {
+                    let as_of = match *temporal_context {
+                        None => None,
+                        Some(ReadTime::At {
+                            valid_time,
+                            transaction_time,
+                        }) => Some((valid_time, transaction_time)),
+                        Some(ReadTime::During {
+                            valid_range,
+                            transaction_time,
+                        }) => {
+                            let hops = RangeHops {
+                                direction: *direction,
+                                labels: labels.clone(),
+                                min_depth: *min_depth,
+                                max_depth: *depth,
+                                valid_range,
+                                transaction_time,
+                            };
+                            let mut traversal = RangeTraversalIterator::new(
+                                iter,
+                                hops,
+                                Arc::clone(&self.current),
+                                Arc::clone(&self.historical),
+                            )
+                            .record_crossed(record_crossed);
+                            if self.restricting_scope().is_some() {
+                                traversal =
+                                    traversal.with_namespace_scope(self.resolved_scope.clone());
+                            }
+                            iter = Box::new(traversal);
+                            continue;
+                        }
+                    };
                     let mut traversal = TraversalIterator::new(
                         iter,
                         *direction,
@@ -3255,9 +3274,9 @@ impl OptionalApplyIterator {
                         *depth,
                         Arc::clone(&self.current),
                         Arc::clone(&self.historical),
-                        *temporal_context,
+                        as_of,
                     )
-                    .record_crossed(hops > 1);
+                    .record_crossed(record_crossed);
                     // Namespace boundary (Issue #3349, PR2): a scoped optional
                     // traversal never crosses an out-of-scope edge/node.
                     if let Some(scope) = self.restricting_scope() {
@@ -5976,6 +5995,7 @@ impl ProvenanceProjectIterator {
             columns: Some(columns),
             bindings,
             edge: row.edge,
+            valid_instants: row.valid_instants,
             crossed: row.crossed,
             entity_names: Vec::new(),
         }
@@ -6037,6 +6057,7 @@ impl ResultIterator for CountIterator {
     }
 }
 
+mod range_traversal;
 mod value_key;
 mod variables;
 mod vector_score;
