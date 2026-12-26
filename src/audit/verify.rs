@@ -12,6 +12,7 @@ use crate::audit::model::{
     LEGACY_ED25519_FORMAT_VERSION, hash_algorithm_digest, signed_description,
 };
 use crate::audit::signing::AuditPublicKey;
+use crate::audit::text::{printable, quoted, token};
 use crate::crypto_profile::{CryptoProfile, DigestAlgorithm, SignatureScheme};
 
 /// The outcome of a successful verification: a human-facing summary (AC3).
@@ -69,7 +70,7 @@ impl AuditVerification {
             "PASS [{trust}] scheme={} hash={} db={} entities={} versions={} span={} anchor_lsn={} root={}…",
             self.signature_scheme,
             self.hash_digest,
-            self.database_id,
+            token(&self.database_id),
             self.entity_count,
             self.version_count,
             span,
@@ -94,7 +95,8 @@ impl AuditExport {
     /// Returns [`AuditError::Serialization`] if the bytes are not a valid
     /// artifact.
     pub fn from_json_bytes(bytes: &[u8]) -> AuditResult<Self> {
-        serde_json::from_slice(bytes).map_err(|e| AuditError::Serialization(e.to_string()))
+        serde_json::from_slice(bytes)
+            .map_err(|e| AuditError::Serialization(printable(&e.to_string())))
     }
 
     /// Total number of versions across all included entities.
@@ -144,7 +146,7 @@ impl AuditExport {
         };
         allowed.ok_or_else(|| {
             AuditError::ContentTampered(format!(
-                "unexpected signature algorithm '{}' for format {}",
+                "unexpected signature algorithm {:?} for format {}",
                 self.signature.algorithm, self.format_version
             ))
         })
@@ -160,7 +162,7 @@ impl AuditExport {
     pub fn chain_digest(&self) -> AuditResult<DigestAlgorithm> {
         if self.chain.algorithm != self.metadata.hash_algorithm {
             return Err(AuditError::ContentTampered(format!(
-                "metadata names hash algorithm '{}' but the chain is '{}'",
+                "metadata names hash algorithm {:?} but the chain is {:?}",
                 self.metadata.hash_algorithm, self.chain.algorithm
             )));
         }
@@ -171,7 +173,7 @@ impl AuditExport {
             })
             .ok_or_else(|| {
                 AuditError::ContentTampered(format!(
-                    "unexpected chain algorithm '{}' for format {}",
+                    "unexpected chain algorithm {:?} for format {}",
                     self.chain.algorithm, self.format_version
                 ))
             })?;
@@ -224,7 +226,7 @@ impl AuditExport {
         let digest = self.chain_digest()?;
         if self.metadata.signature_algorithm != self.signature.algorithm {
             return Err(AuditError::ContentTampered(format!(
-                "metadata names signature algorithm '{}' but the signature is '{}'",
+                "metadata names signature algorithm {:?} but the signature is {:?}",
                 self.metadata.signature_algorithm, self.signature.algorithm
             )));
         }
@@ -356,8 +358,8 @@ impl AuditExport {
         self.entities
             .iter()
             .map(|e| {
-                let label = e.label.as_deref().unwrap_or("");
-                format!("{} {} ({label})", e.kind, e.id)
+                let label = e.label.as_deref().map(token).unwrap_or_default();
+                format!("{} {} ({label})", token(&e.kind), e.id)
             })
             .collect::<Vec<_>>()
             .join("; ")
@@ -367,39 +369,58 @@ impl AuditExport {
     ///
     /// This reads only the artifact's own bytes — call [`verify`](Self::verify)
     /// first if you need assurance the bytes are authentic.
+    ///
+    /// Text from the artifact cannot imitate the report: a string value is
+    /// always quoted and escaped, and any other text is quoted unless it is a
+    /// plain name.
     #[must_use]
     pub fn render_chronology(&self) -> String {
         let mut out = String::new();
         out.push_str("=== AletheiaDB Signed Audit Export ===\n");
-        out.push_str(&format!("Database:    {}\n", self.metadata.database_id));
-        out.push_str(&format!("Exported at: {}\n", self.metadata.exported_at));
+        out.push_str(&format!(
+            "Database:    {}\n",
+            token(&self.metadata.database_id)
+        ));
+        out.push_str(&format!(
+            "Exported at: {}\n",
+            token(&self.metadata.exported_at)
+        ));
         out.push_str(&format!(
             "Scope:       {}\n",
-            self.metadata.scope_description
+            printable(&self.metadata.scope_description)
         ));
         out.push_str(&format!(
             "Chain root:  {}\nChain anchor (WAL LSN): {}\n",
-            self.chain.root, self.metadata.chain_anchor.source_lsn
+            token(&self.chain.root),
+            self.metadata.chain_anchor.source_lsn
         ));
         if !self.metadata.redacted_keys.is_empty() {
-            out.push_str(&format!(
-                "Redacted keys: {}\n",
-                self.metadata.redacted_keys.join(", ")
-            ));
+            let keys: Vec<_> = self
+                .metadata
+                .redacted_keys
+                .iter()
+                .map(|k| token(k))
+                .collect();
+            out.push_str(&format!("Redacted keys: {}\n", keys.join(", ")));
         }
         if !self.metadata.scope.not_included.is_empty() {
             out.push_str("Not included:\n");
             for ni in &self.metadata.scope.not_included {
-                out.push_str(&format!("  - {} {} ({})\n", ni.kind, ni.id, ni.reason));
+                out.push_str(&format!(
+                    "  - {} {} ({})\n",
+                    token(&ni.kind),
+                    ni.id,
+                    token(&ni.reason)
+                ));
             }
         }
         out.push('\n');
 
         for entity in &self.entities {
-            let label = entity.label.as_deref().unwrap_or("");
+            let label = entity.label.as_deref().map(token).unwrap_or_default();
             out.push_str(&format!(
                 "--- {} {} ({label}) — {} version(s) ---\n",
-                entity.kind,
+                token(&entity.kind),
                 entity.id,
                 entity.versions.len()
             ));
@@ -429,16 +450,16 @@ impl AuditExport {
                 if let Some(p) = &v.provenance {
                     let mut parts = Vec::new();
                     if let Some(s) = &p.source {
-                        parts.push(format!("source={s}"));
+                        parts.push(format!("source={}", token(s)));
                     }
                     if let Some(c) = p.confidence {
                         parts.push(format!("confidence={c}"));
                     }
                     if let Some(pr) = &p.principal {
-                        parts.push(format!("principal={pr}"));
+                        parts.push(format!("principal={}", token(pr)));
                     }
                     if let Some(n) = &p.note {
-                        parts.push(format!("note={n}"));
+                        parts.push(format!("note={}", token(n)));
                     }
                     if !parts.is_empty() {
                         out.push_str(&format!("    Provenance: {}\n", parts.join(", ")));
@@ -447,10 +468,11 @@ impl AuditExport {
                     out.push_str("    Provenance: (none recorded)\n");
                 }
                 for prop in &v.properties {
+                    let key = token(&prop.key);
                     if prop.redacted {
-                        out.push_str(&format!("    {} = [REDACTED]\n", prop.key));
+                        out.push_str(&format!("    {key} = [REDACTED]\n"));
                     } else if let Some(val) = &prop.value {
-                        out.push_str(&format!("    {} = {}\n", prop.key, render_value(val)));
+                        out.push_str(&format!("    {key} = {}\n", render_value(val)));
                     }
                 }
             }
@@ -494,8 +516,8 @@ fn render_value(v: &ExportedValue) -> String {
         ExportedValue::Bool { value } => value.to_string(),
         ExportedValue::Int { value } => value.to_string(),
         ExportedValue::Float { value } => value.to_string(),
-        ExportedValue::String { value } => format!("\"{value}\""),
-        ExportedValue::Bytes { hex } => format!("0x{hex}"),
+        ExportedValue::String { value } => quoted(value),
+        ExportedValue::Bytes { hex } => format!("0x{}", token(hex)),
         ExportedValue::Array { values } => {
             let inner: Vec<String> = values.iter().map(render_value).collect();
             format!("[{}]", inner.join(", "))

@@ -85,6 +85,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can be short and still carry a `cursor` (Issue #3360).
 ### Fixed
 
+- **Stored text can no longer pass for the audit report.** `aletheia
+  audit-render` and `audit-verify` printed labels, property keys, string values
+  and provenance text raw. A `writer` could store a value with newlines that
+  read as another version with another principal, or a terminal escape that hid
+  lines. An artifact from a third party could do the same in the error of
+  `audit-verify`. String values are now escaped, and other text is quoted
+  unless it is a plain name (letters, digits and `_-.:/@+`). The artifact
+  format is unchanged.
+- **`audit-verify` rejects a field added inside a property value or a scope
+  entry.** The guide promised it for all JSON fields.
 - A variable-length hop with a minimum of 0 includes the start node, in Cypher
   and AQL. `MATCH (c)-[:PARENT_OF*0..3]->(d)` left out `c` itself, and `*0`
   matched nothing (Issue #4202).

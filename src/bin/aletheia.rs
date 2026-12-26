@@ -3781,7 +3781,9 @@ Usage:\n\
                     println!("{}", report.summary());
                     println!("  entity summary: {}", report.entity_summary);
                     if !report.redacted_keys.is_empty() {
-                        println!("  redacted keys: {}", report.redacted_keys.join(", "));
+                        // The keys are text from the artifact: no raw controls.
+                        let keys = report.redacted_keys.join(", ");
+                        println!("  redacted keys: {}", keys.escape_debug());
                     }
                     if !report.trusted_key {
                         println!(

@@ -62,6 +62,7 @@ mod canonical;
 mod error;
 mod model;
 mod signing;
+mod text;
 mod verify;
 
 #[cfg(test)]
