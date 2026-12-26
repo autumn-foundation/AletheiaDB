@@ -144,8 +144,10 @@ use crate::core::history::{EntityHistory, VersionInfo};
 use crate::core::id::EntityId;
 use crate::core::temporal::{Timestamp, time};
 
+pub mod nowcast;
 pub mod recheck;
 
+pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
 
 /// The minimum number of **observations** (events *plus* right-censored) a
@@ -1137,6 +1139,56 @@ impl AletheiaDB {
             scheduler.add(entity, history, |_| false);
         }
         Ok(scheduler.finish())
+    }
+
+    /// Estimate how many facts of a kind began in a window of valid time,
+    /// counting those nobody has recorded yet.
+    ///
+    /// The database learns of a fact some time after it begins. How long that
+    /// usually takes is in the history already, so a count over last week can be
+    /// corrected for what is still on its way. See [`nowcast`](mod@nowcast) for
+    /// the rules and their limits.
+    ///
+    /// Reads across namespaces, and rebuilds the history of every entity in the
+    /// cohort, so it costs as much as a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a window that is empty or ends after the time of
+    ///   the analysis, a `settled_share` outside `(0, 1]`, a zero `min_events` or
+    ///   `max_entities`, or an empty cohort name.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn nowcast(&self, query: &NowcastQuery) -> Result<Nowcast> {
+        validate_scan(&query.cohort, &query.options)?;
+        // Nothing is known of what will be recorded by a future time.
+        let now = analysis_now_us(None);
+        let now = query
+            .options
+            .as_of_transaction_time
+            .map_or(now, |t| t.wallclock().min(now));
+        query.validate(now)?;
+        let [nodes, edges] = self.labelled_entities(
+            Some(cohort_label(&query.cohort)),
+            query.options.max_entities,
+        );
+        let (entities, sampled) = match query.cohort {
+            Cohort::EdgeType(_) => edges,
+            Cohort::NodeLabel(_) | Cohort::NodeProperty { .. } => nodes,
+        };
+        let mut caster = nowcast::Caster::new(query, now);
+        caster.sampled = sampled;
+        for entity in entities {
+            let Some((history, _)) = self.complete_history(entity)? else {
+                caster.entities_skipped += 1;
+                continue;
+            };
+            #[cfg(feature = "audit-export")]
+            caster.add(&history, Self::is_sealed);
+            #[cfg(not(feature = "audit-export"))]
+            caster.add(&history, |_| false);
+        }
+        caster.finish()
     }
 }
 

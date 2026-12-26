@@ -172,7 +172,7 @@ impl Tracked<'_> {
     }
 }
 
-fn same_value(a: Option<&PropertyValue>, b: Option<&PropertyValue>) -> bool {
+pub(super) fn same_value(a: Option<&PropertyValue>, b: Option<&PropertyValue>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => a.semantically_equal(b),
         (None, None) => true,

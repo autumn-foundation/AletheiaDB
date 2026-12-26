@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
   import --mode history` with no database configured is refused like the other
   verbs.
+- Nowcast (experimental, `semantic-temporal`):
+  `AletheiaDB::nowcast(&NowcastQuery)` answers "how many facts began last week,
+  counting those nobody has recorded yet?". It learns how late a kind of fact is
+  recorded from the gap between valid and transaction time, corrects a recent
+  count for the facts still on their way, and tells when the window will have
+  settled. An as-of time in the past gives the answer as it read then.
+  Read-only.
 - Recheck schedule (experimental, `semantic-temporal`):
   `AletheiaDB::recheck_schedule(&RecheckQuery)` answers "which facts should I
   check again, and when?". Each fact of a cohort is dated by when the

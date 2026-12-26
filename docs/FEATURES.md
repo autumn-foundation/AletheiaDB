@@ -1091,6 +1091,13 @@ when the probability that it is still true, given when it was last confirmed,
 falls to a floor. Writing a value again confirms it and moves its date. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#recheck-schedule-which-facts-should-i-check-again-and-when).
 
+**Nowcast (experimental, `semantic-temporal`):**
+`nowcast(&NowcastQuery)` answers "how many facts began last week, counting those
+nobody has recorded yet?". It learns from valid and transaction time how late this
+kind of fact is recorded, corrects a recent count for it, and tells when the window
+will have settled. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#nowcast-how-much-of-last-week-have-i-not-heard-about-yet).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`
