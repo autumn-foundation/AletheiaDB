@@ -4818,7 +4818,10 @@ impl AletheiaMcpServer {
         // queuing all nodes at each level. For large graphs with high branching factors,
         // this significantly reduces peak memory usage compared to BFS.
         let mut results: Vec<TraversalResult> = Vec::new();
-        let mut visited: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        // The smallest depth at which each node was reached. A node that comes
+        // up again at a smaller depth is followed again: the first, longer path
+        // had fewer hops left (Issue #4247).
+        let mut visited: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
         let mut frontier: Vec<(NodeId, Vec<u64>, usize)> =
             vec![(start_id, vec![start_id.as_u64()], 0)];
         // Caches whether a node exists as of `temporal`, so a node already
@@ -4850,8 +4853,11 @@ impl AletheiaMcpServer {
 
         while let Some((current_id, path, current_depth)) = frontier.pop() {
             let mut current_exists = true;
-            if current_depth > 0 && !visited.contains(&current_id.as_u64()) {
-                visited.insert(current_id.as_u64());
+            let reached = visited.get(&current_id.as_u64()).copied();
+            if current_depth > 0 && reached.is_none_or(|depth| current_depth < depth) {
+                visited.insert(current_id.as_u64(), current_depth);
+            }
+            if current_depth > 0 && reached.is_none() {
                 match self.get_node_maybe_at(current_id, temporal) {
                     Ok(node) => {
                         produced += 1;
@@ -4884,7 +4890,8 @@ impl AletheiaMcpServer {
                     self.traversal_next_hops(current_id, edge_label, direction, temporal);
 
                 for next_id in next_ids {
-                    if !visited.contains(&next_id.as_u64()) {
+                    let reached = visited.get(&next_id.as_u64());
+                    if reached.is_none_or(|&depth| current_depth + 1 < depth) {
                         let mut new_path = path.clone();
                         new_path.push(next_id.as_u64());
                         frontier.push((next_id, new_path, current_depth + 1));

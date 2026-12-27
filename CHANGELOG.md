@@ -47,6 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version, without a repair (ADR-0085).
 - A string table save that fails is tried again before another index file is
   written.
+- MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
+  depth of 3 or more it could miss nodes, with `has_more: false`: a node that
+  the walk first reached at the depth limit was not followed again from a
+  shorter path. On a dense graph most reads lost nodes. This affected current,
+  `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
 - A read tool no longer adds its caller-supplied label to the process-global
   string interner. `list_nodes` with a label filter (MCP, the daemon's
   `GET /nodes` and `/mcp`) interned the label, and so did the vector search

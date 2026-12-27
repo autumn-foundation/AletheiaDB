@@ -3,8 +3,10 @@
 //! paths, argument errors, and parity between the typed public wrappers and
 //! the JSON dispatch path.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::AletheiaMcpServer;
@@ -196,6 +198,122 @@ fn list_nodes_in_a_named_namespace_uses_the_scoped_index() {
     assert_eq!(v["nodes"][0]["properties"]["n"], 7, "{v}");
     let v = ok(&server, "list_nodes", json!({"namespace": "team"}));
     assert_eq!(v["total_count"], 1, "{v}");
+}
+
+/// `n` nodes with the ids 0 to `n - 1`, and the given edges.
+fn setup_graph(n: usize, edges: &[(u64, u64)]) -> AletheiaMcpServer {
+    let (db, server) = setup();
+    let ids: Vec<NodeId> = (0..n)
+        .map(|_| db.create_node("Person", Default::default()).expect("node"))
+        .collect();
+    for &(source, target) in edges {
+        db.create_edge(
+            ids[source as usize],
+            ids[target as usize],
+            "KNOWS",
+            Default::default(),
+        )
+        .expect("edge");
+    }
+    server
+}
+
+/// The nodes that a walk of 1 to `depth` hops from node 0 ends on.
+fn within(edges: &[(u64, u64)], direction: &str, depth: usize) -> BTreeSet<u64> {
+    let mut found = BTreeSet::new();
+    let mut frontier = BTreeSet::from([0]);
+    for _ in 0..depth {
+        let mut next = BTreeSet::new();
+        for &(source, target) in edges {
+            if direction != "incoming" && frontier.contains(&source) {
+                next.insert(target);
+            }
+            if direction != "outgoing" && frontier.contains(&target) {
+                next.insert(source);
+            }
+        }
+        frontier = next;
+        found.extend(&frontier);
+    }
+    found
+}
+
+/// The ids of every page of a `traverse` from node 0. No id can come twice.
+fn traverse_ids(server: &AletheiaMcpServer, mut args: Value) -> BTreeSet<u64> {
+    args["start_node_id"] = json!(0);
+    args["edge_label"] = json!("KNOWS");
+    let mut ids = BTreeSet::new();
+    loop {
+        let page = ok(server, "traverse", args.clone());
+        for row in page["results"].as_array().expect("results") {
+            let id = row["node"]["id"].as_u64().expect("id");
+            assert!(ids.insert(id), "node {id} came twice");
+        }
+        if page["has_more"] != true {
+            return ids;
+        }
+        if page["cursor"].is_string() {
+            args = json!({"cursor": page["cursor"]});
+        } else {
+            args["offset"] = page["next_offset"].clone();
+        }
+    }
+}
+
+/// Issue #4247: the walk reaches 3 over 0-2-1-3 first, at the depth limit.
+/// The shorter way 0-1-3 leaves one hop for 4. The reversed edges give the
+/// same graph to a walk that takes the neighbors in the other order.
+#[test]
+fn traverse_follows_a_node_again_when_a_shorter_path_reaches_it() {
+    let mut edges = [(0, 1), (0, 2), (2, 1), (1, 3), (3, 4)];
+    for _ in 0..2 {
+        let server = setup_graph(5, &edges);
+        for mode in [
+            json!({}),
+            json!({"use_cursor": true}),
+            json!({"as_of_valid_time": "2100-01-01T00:00:00Z"}),
+        ] {
+            let mut args = mode.clone();
+            args["depth"] = json!(3);
+            assert_eq!(
+                traverse_ids(&server, args),
+                BTreeSet::from([1, 2, 3, 4]),
+                "{mode}"
+            );
+        }
+        edges.reverse();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// `traverse` returns every node within `depth` hops, once, whatever the
+    /// direction, the page size and the read time.
+    #[test]
+    fn traverse_returns_every_node_within_its_depth(
+        edges in prop::collection::vec((0..8_u64, 0..8_u64), 0..20),
+        depth in 1..6_usize,
+        limit in 1..10_usize,
+    ) {
+        let server = setup_graph(8, &edges);
+        for direction in ["outgoing", "incoming", "both"] {
+            let expected = within(&edges, direction, depth);
+            for mode in [
+                json!({}),
+                json!({"use_cursor": true}),
+                json!({"as_of_valid_time": "2100-01-01T00:00:00Z"}),
+            ] {
+                let mut args = mode.clone();
+                args["depth"] = json!(depth);
+                args["direction"] = json!(direction);
+                args["limit"] = json!(limit);
+                prop_assert_eq!(
+                    &traverse_ids(&server, args), &expected, "{} {}", direction, mode
+                );
+            }
+        }
+    }
 }
 
 #[test]
