@@ -154,9 +154,11 @@ use crate::core::temporal::{Timestamp, time};
 
 pub mod nowcast;
 pub mod recheck;
+pub mod shift;
 
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
+pub use shift::{ShiftPeriod, ShiftVerdict, VolatilityShift, VolatilityShiftQuery};
 
 /// The minimum number of **observations** (events *plus* right-censored) a
 /// cohort must have before a half-life is estimated at all. Below this floor the
@@ -1126,27 +1128,13 @@ impl AletheiaDB {
     pub fn recheck_schedule(&self, query: &RecheckQuery) -> Result<RecheckSchedule> {
         query.validate()?;
         validate_scan(&query.cohort, &query.options)?;
-        let [nodes, edges] = self.labelled_entities(
-            Some(cohort_label(&query.cohort)),
-            query.options.max_entities,
-        );
-        let (entities, sampled) = match query.cohort {
-            Cohort::EdgeType(_) => edges,
-            Cohort::NodeLabel(_) | Cohort::NodeProperty { .. } => nodes,
-        };
         let now = analysis_now_us(query.options.as_of_transaction_time);
         let mut scheduler = recheck::Scheduler::new(query, now);
-        scheduler.sampled = sampled;
-        for entity in entities {
-            let Some((history, _)) = self.complete_history(entity)? else {
-                scheduler.entities_skipped += 1;
-                continue;
-            };
-            #[cfg(feature = "audit-export")]
-            scheduler.add(entity, history, Self::is_sealed);
-            #[cfg(not(feature = "audit-export"))]
-            scheduler.add(entity, history, |_| false);
-        }
+        (scheduler.sampled, scheduler.entities_skipped) = self.each_history(
+            &query.cohort,
+            &query.options,
+            |entity, history, is_erased| scheduler.add(entity, history, is_erased),
+        )?;
         Ok(scheduler.finish())
     }
 
@@ -1177,27 +1165,77 @@ impl AletheiaDB {
             .as_of_transaction_time
             .map_or(now, |t| t.wallclock().min(now));
         query.validate(now)?;
-        let [nodes, edges] = self.labelled_entities(
-            Some(cohort_label(&query.cohort)),
-            query.options.max_entities,
-        );
-        let (entities, sampled) = match query.cohort {
+        let mut caster = nowcast::Caster::new(query, now);
+        (caster.sampled, caster.entities_skipped) =
+            self.each_history(&query.cohort, &query.options, |_, history, is_erased| {
+                caster.add(&history, is_erased)
+            })?;
+        caster.finish()
+    }
+
+    /// Whether facts of a kind change faster, or slower, after a point in valid
+    /// time than before it.
+    ///
+    /// A half-life pools the whole history, so it describes a rate that may be
+    /// gone. This compares facts of equal age on the two sides of
+    /// [`VolatilityShiftQuery::split`] and says whether the difference is larger
+    /// than chance. See [`shift`] for the rules and their limits.
+    ///
+    /// Reads across namespaces, and rebuilds the history of every entity in the
+    /// cohort, so it costs as much as a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` unless `from < split < to` and `to` is not after the
+    ///   time of the analysis, or for a `min_z` that is not a positive number, a
+    ///   zero `min_events` or `max_entities`, or an empty cohort name.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn volatility_shift(&self, query: &VolatilityShiftQuery) -> Result<VolatilityShift> {
+        validate_scan(&query.cohort, &query.options)?;
+        // Nothing is known of what will change by a future time.
+        let now = analysis_now_us(None);
+        let now = query
+            .options
+            .as_of_transaction_time
+            .map_or(now, |t| t.wallclock().min(now));
+        let mut comparer = shift::Comparer::new(query, now)?;
+        (comparer.sampled, comparer.entities_skipped) =
+            self.each_history(&query.cohort, &query.options, |_, history, is_erased| {
+                comparer.add(history, is_erased)
+            })?;
+        Ok(comparer.finish())
+    }
+
+    /// Hand `visit` the complete history of each entity in the cohort, and a
+    /// test for values that a crypto-shred erasure made impossible to compare.
+    /// Returns whether the scan stopped at the entity cap, and how many entities
+    /// were left out because their first versions are no longer in the hot tier.
+    fn each_history(
+        &self,
+        cohort: &Cohort,
+        options: &HalfLifeOptions,
+        mut visit: impl FnMut(EntityId, EntityHistory, fn(&PropertyValue) -> bool),
+    ) -> Result<(bool, usize)> {
+        #[cfg(feature = "audit-export")]
+        let is_erased = Self::is_sealed;
+        #[cfg(not(feature = "audit-export"))]
+        let is_erased = |_: &PropertyValue| false;
+
+        let [nodes, edges] =
+            self.labelled_entities(Some(cohort_label(cohort)), options.max_entities);
+        let (entities, sampled) = match cohort {
             Cohort::EdgeType(_) => edges,
             Cohort::NodeLabel(_) | Cohort::NodeProperty { .. } => nodes,
         };
-        let mut caster = nowcast::Caster::new(query, now);
-        caster.sampled = sampled;
+        let mut skipped = 0;
         for entity in entities {
-            let Some((history, _)) = self.complete_history(entity)? else {
-                caster.entities_skipped += 1;
-                continue;
-            };
-            #[cfg(feature = "audit-export")]
-            caster.add(&history, Self::is_sealed);
-            #[cfg(not(feature = "audit-export"))]
-            caster.add(&history, |_| false);
+            match self.complete_history(entity)? {
+                Some((history, _)) => visit(entity, history, is_erased),
+                None => skipped += 1,
+            }
         }
-        caster.finish()
+        Ok((sampled, skipped))
     }
 }
 

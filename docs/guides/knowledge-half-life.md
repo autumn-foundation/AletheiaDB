@@ -13,7 +13,7 @@ over AletheiaDB's full supersession history — per node label, per edge type,
 per property — to answer *how long does a fact of this kind survive before it
 is superseded?*
 
-Four read-only products fall out of that one measurement:
+These read-only products fall out of that one measurement:
 
 - **Volatility statistics** (`knowledge_half_life`) — the median survival time
   (the "half-life"), a dispersion measure, and observation / event / censored
@@ -30,6 +30,9 @@ Four read-only products fall out of that one measurement:
 - **Nowcasts** (`nowcast`) — how many facts began in a window, counting those
   nobody has recorded yet. See
   [below](#nowcast-how-much-of-last-week-have-i-not-heard-about-yet).
+- **Volatility shifts** (`volatility_shift`) — whether facts change faster, or
+  slower, since a date. See
+  [below](#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
 
 It is a **pure read** over already-stored history: no writes, no storage-format
 change. Its result is fully determined by `(cohort, options, as-of transaction
@@ -179,6 +182,45 @@ if let Some(e) = &week.estimate {
 
 It reads across namespaces and costs as much as a cold `knowledge_half_life`.
 
+## Volatility shift: is this kind of fact changing faster than it used to?
+
+A half-life, and every recheck date that follows from it, pools the whole history.
+If prices changed once a quarter for years and once a week since June, the half-life
+describes neither. The volatility shift tests one date:
+
+```rust
+use aletheiadb::experimental::temporal::half_life::{
+    Cohort, ShiftVerdict, VolatilityShiftQuery,
+};
+
+let query = VolatilityShiftQuery::new(
+    Cohort::NodeProperty { label: "Product".into(), key: "price".into() },
+    june_1st,
+);
+let shift = db.volatility_shift(&query)?;
+if shift.verdict == ShiftVerdict::Faster {
+    // shift.rate_ratio: how many times as often
+    // shift.before.half_life, shift.after.half_life
+}
+```
+
+- Only facts of equal age are compared. Many facts change most while they are new,
+  so changes per day fall as a store fills up even when nothing has shifted.
+- `NotShown` means that the difference could be chance, not that there is none.
+- **Check `busiest_day` before you believe a verdict.** The test takes each change as
+  its own event. One bulk edit of 500 records is 500 changes, and `busiest_day` close
+  to `changes` gives it away.
+- **Changes that nobody has recorded yet make the end of the second period look
+  calm.** End it earlier with `ending(..)`. The `lags` of a [nowcast](#nowcast-how-much-of-last-week-have-i-not-heard-about-yet)
+  say how much to leave out.
+- Pick the date for a reason: a release, a new supplier, a policy. If you try many
+  dates or many cohorts and keep the largest, raise `min_z`.
+- A fact counts from when it was recorded, not from the `valid_from` it was given. A
+  history loaded in one import says nothing about the time before the import.
+
+It reads across namespaces and costs as much as a cold `knowledge_half_life`. The
+rules and limits are in the [design plan](../plans/2026-12-27-volatility-shift.md).
+
 ## Semantics & caveats
 
 - Cohort statistics are computed once per `(cohort, as-of)` and served from a
@@ -193,7 +235,8 @@ It reads across namespaces and costs as much as a cold `knowledge_half_life`.
 
 - Source: `src/experimental/temporal/half_life.rs`,
   `src/experimental/temporal/half_life/recheck.rs`,
-  `src/experimental/temporal/half_life/nowcast.rs`
+  `src/experimental/temporal/half_life/nowcast.rs`,
+  `src/experimental/temporal/half_life/shift.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)
 - [Belief-Revision Audit](belief-revision.md) — the shared event oracle
 - [Temporal Drift Alarms demo](drift-alarms-demo.md)

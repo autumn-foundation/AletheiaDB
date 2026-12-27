@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
   import --mode history` with no database configured is refused like the other
   verbs.
+- Volatility shift (experimental, `semantic-temporal`):
+  `AletheiaDB::volatility_shift(&VolatilityShiftQuery)` answers "is this kind of
+  fact changing faster than it used to?". It cuts valid time at a date you give,
+  compares facts of equal age on the two sides (log-rank test), and says
+  `Faster`, `Slower`, `NotShown` or `InsufficientData`, with the rate ratio and
+  the half-life on each side. Read-only.
 - Nowcast (experimental, `semantic-temporal`):
   `AletheiaDB::nowcast(&NowcastQuery)` answers "how many facts began last week,
   counting those nobody has recorded yet?". It learns how late a kind of fact is
