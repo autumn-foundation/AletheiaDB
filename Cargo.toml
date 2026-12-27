@@ -751,6 +751,12 @@ required-features = ["mcp-server"]
 name = "bolt_mcp_query_workload"
 required-features = ["mcp-server", "cypher"]
 
+# Bolt profiling workload for the HTTP `POST /query` endpoint: node reads and
+# AQL statements through the full router.
+[[example]]
+name = "bolt_http_query_workload"
+required-features = ["http-server"]
+
 # Bolt profiling workload for the token-budget response shaper's rung-4
 # array-truncation binary search (Issue #3353).
 [[example]]
