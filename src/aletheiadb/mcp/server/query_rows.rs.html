@@ -233,153 +233,162 @@
 <a href=#233 id=233 data-nosnippet>233</a>    }
 <a href=#234 id=234 data-nosnippet>234</a>}
 <a href=#235 id=235 data-nosnippet>235</a>
-<a href=#236 id=236 data-nosnippet>236</a><span class="doccomment">/// A node or an edge with its label and stored properties, vectors in full.
-<a href=#237 id=237 data-nosnippet>237</a>///
-<a href=#238 id=238 data-nosnippet>238</a>/// It has no provenance or time fields, so that a row needs no lookup of its
-<a href=#239 id=239 data-nosnippet>239</a>/// version (Issue #3391).
-<a href=#240 id=240 data-nosnippet>240</a></span><span class="kw">struct </span>EntityJson&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#241 id=241 data-nosnippet>241</a>    server: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>AletheiaMcpServer,
-<a href=#242 id=242 data-nosnippet>242</a>    entity: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>EntityResult,
-<a href=#243 id=243 data-nosnippet>243</a>}
-<a href=#244 id=244 data-nosnippet>244</a>
-<a href=#245 id=245 data-nosnippet>245</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; EntityJson&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">fn </span>properties(<span class="kw-2">&amp;</span><span class="self">self</span>, properties: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PropertyMap) -&gt; PropertiesJson&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#247 id=247 data-nosnippet>247</a>        PropertiesJson {
-<a href=#248 id=248 data-nosnippet>248</a>            server: <span class="self">self</span>.server,
-<a href=#249 id=249 data-nosnippet>249</a>            properties,
-<a href=#250 id=250 data-nosnippet>250</a>        }
-<a href=#251 id=251 data-nosnippet>251</a>    }
-<a href=#252 id=252 data-nosnippet>252</a>}
-<a href=#253 id=253 data-nosnippet>253</a>
-<a href=#254 id=254 data-nosnippet>254</a><span class="comment">// Fields are in alphabetical order: see the module docs.
-<a href=#255 id=255 data-nosnippet>255</a></span><span class="attr">#[derive(serde::Serialize)]
-<a href=#256 id=256 data-nosnippet>256</a></span><span class="kw">struct </span>NodeJson&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#257 id=257 data-nosnippet>257</a>    id: u64,
-<a href=#258 id=258 data-nosnippet>258</a>    label: Name,
-<a href=#259 id=259 data-nosnippet>259</a>    properties: PropertiesJson&lt;<span class="lifetime">'a</span>&gt;,
-<a href=#260 id=260 data-nosnippet>260</a>    r#type: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str,
-<a href=#261 id=261 data-nosnippet>261</a>}
-<a href=#262 id=262 data-nosnippet>262</a>
-<a href=#263 id=263 data-nosnippet>263</a><span class="comment">// Fields are in alphabetical order: see the module docs.
-<a href=#264 id=264 data-nosnippet>264</a></span><span class="attr">#[derive(serde::Serialize)]
-<a href=#265 id=265 data-nosnippet>265</a></span><span class="kw">struct </span>EdgeJson&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#266 id=266 data-nosnippet>266</a>    id: u64,
-<a href=#267 id=267 data-nosnippet>267</a>    label: Name,
-<a href=#268 id=268 data-nosnippet>268</a>    properties: PropertiesJson&lt;<span class="lifetime">'a</span>&gt;,
-<a href=#269 id=269 data-nosnippet>269</a>    source_id: u64,
-<a href=#270 id=270 data-nosnippet>270</a>    target_id: u64,
-<a href=#271 id=271 data-nosnippet>271</a>    r#type: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str,
-<a href=#272 id=272 data-nosnippet>272</a>}
-<a href=#273 id=273 data-nosnippet>273</a>
-<a href=#274 id=274 data-nosnippet>274</a><span class="kw">impl </span>Serialize <span class="kw">for </span>EntityJson&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#275 id=275 data-nosnippet>275</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
-<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">match </span><span class="self">self</span>.entity {
-<a href=#277 id=277 data-nosnippet>277</a>            EntityResult::Node(node) =&gt; NodeJson {
-<a href=#278 id=278 data-nosnippet>278</a>                id: node.id.as_u64(),
-<a href=#279 id=279 data-nosnippet>279</a>                label: node.label.into(),
-<a href=#280 id=280 data-nosnippet>280</a>                properties: <span class="self">self</span>.properties(<span class="kw-2">&amp;</span>node.properties),
-<a href=#281 id=281 data-nosnippet>281</a>                r#type: <span class="string">"node"</span>,
-<a href=#282 id=282 data-nosnippet>282</a>            }
-<a href=#283 id=283 data-nosnippet>283</a>            .serialize(serializer),
-<a href=#284 id=284 data-nosnippet>284</a>            EntityResult::Edge(edge) =&gt; EdgeJson {
-<a href=#285 id=285 data-nosnippet>285</a>                id: edge.id.as_u64(),
-<a href=#286 id=286 data-nosnippet>286</a>                label: edge.label.into(),
-<a href=#287 id=287 data-nosnippet>287</a>                properties: <span class="self">self</span>.properties(<span class="kw-2">&amp;</span>edge.properties),
-<a href=#288 id=288 data-nosnippet>288</a>                source_id: edge.source.as_u64(),
-<a href=#289 id=289 data-nosnippet>289</a>                target_id: edge.target.as_u64(),
-<a href=#290 id=290 data-nosnippet>290</a>                r#type: <span class="string">"edge"</span>,
-<a href=#291 id=291 data-nosnippet>291</a>            }
-<a href=#292 id=292 data-nosnippet>292</a>            .serialize(serializer),
-<a href=#293 id=293 data-nosnippet>293</a>            EntityResult::NodeId(id) =&gt; IdJson::node(id.as_u64()).serialize(serializer),
-<a href=#294 id=294 data-nosnippet>294</a>            EntityResult::EdgeId(id) =&gt; IdJson::edge(id.as_u64()).serialize(serializer),
-<a href=#295 id=295 data-nosnippet>295</a>            <span class="comment">// An `OPTIONAL MATCH` that matched nothing.
-<a href=#296 id=296 data-nosnippet>296</a>            </span>EntityResult::Null =&gt; serializer.serialize_unit(),
-<a href=#297 id=297 data-nosnippet>297</a>        }
-<a href=#298 id=298 data-nosnippet>298</a>    }
-<a href=#299 id=299 data-nosnippet>299</a>}
-<a href=#300 id=300 data-nosnippet>300</a>
-<a href=#301 id=301 data-nosnippet>301</a><span class="doccomment">/// The properties of an entity, without the keys that the engine reserves.
-<a href=#302 id=302 data-nosnippet>302</a></span><span class="kw">struct </span>PropertiesJson&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#303 id=303 data-nosnippet>303</a>    server: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>AletheiaMcpServer,
-<a href=#304 id=304 data-nosnippet>304</a>    properties: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PropertyMap,
-<a href=#305 id=305 data-nosnippet>305</a>}
-<a href=#306 id=306 data-nosnippet>306</a>
-<a href=#307 id=307 data-nosnippet>307</a><span class="kw">impl </span>Serialize <span class="kw">for </span>PropertiesJson&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#308 id=308 data-nosnippet>308</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
-<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span><span class="kw-2">mut </span>entries = Vec::with_capacity(<span class="self">self</span>.properties.len());
-<a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">for </span>(key, value) <span class="kw">in </span><span class="self">self</span>.properties.iter() {
-<a href=#311 id=311 data-nosnippet>311</a>            <span class="kw">let </span>name = Name::from(<span class="kw-2">*</span>key);
-<a href=#312 id=312 data-nosnippet>312</a>            <span class="kw">if </span>!is_reserved_property_key(<span class="kw-2">&amp;</span>name.<span class="number">0</span>) {
-<a href=#313 id=313 data-nosnippet>313</a>                <span class="kw">let </span>server = <span class="self">self</span>.server;
-<a href=#314 id=314 data-nosnippet>314</a>                entries.push((name, ValueJson { server, value }));
-<a href=#315 id=315 data-nosnippet>315</a>            }
-<a href=#316 id=316 data-nosnippet>316</a>        }
-<a href=#317 id=317 data-nosnippet>317</a>        entries.sort_unstable_by(|(a, <span class="kw">_</span>), (b, <span class="kw">_</span>)| a.cmp(b));
-<a href=#318 id=318 data-nosnippet>318</a>        serializer.collect_map(entries)
-<a href=#319 id=319 data-nosnippet>319</a>    }
-<a href=#320 id=320 data-nosnippet>320</a>}
-<a href=#321 id=321 data-nosnippet>321</a>
-<a href=#322 id=322 data-nosnippet>322</a><span class="doccomment">/// A property value, as `AletheiaMcpServer::property_value_to_json` renders it
-<a href=#323 id=323 data-nosnippet>323</a>/// with its vectors.
-<a href=#324 id=324 data-nosnippet>324</a></span><span class="kw">struct </span>ValueJson&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#325 id=325 data-nosnippet>325</a>    server: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>AletheiaMcpServer,
-<a href=#326 id=326 data-nosnippet>326</a>    value: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PropertyValue,
-<a href=#327 id=327 data-nosnippet>327</a>}
-<a href=#328 id=328 data-nosnippet>328</a>
-<a href=#329 id=329 data-nosnippet>329</a><span class="kw">impl </span>Serialize <span class="kw">for </span>ValueJson&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#330 id=330 data-nosnippet>330</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="kw">let </span>server = <span class="self">self</span>.server;
-<a href=#332 id=332 data-nosnippet>332</a>        <span class="kw">match </span><span class="self">self</span>.value {
-<a href=#333 id=333 data-nosnippet>333</a>            PropertyValue::Null =&gt; serializer.serialize_unit(),
-<a href=#334 id=334 data-nosnippet>334</a>            PropertyValue::Bool(value) =&gt; serializer.serialize_bool(<span class="kw-2">*</span>value),
-<a href=#335 id=335 data-nosnippet>335</a>            PropertyValue::Int(value) =&gt; serializer.serialize_i64(<span class="kw-2">*</span>value),
-<a href=#336 id=336 data-nosnippet>336</a>            PropertyValue::Float(value) =&gt; serializer.serialize_f64(<span class="kw-2">*</span>value),
-<a href=#337 id=337 data-nosnippet>337</a>            PropertyValue::String(value) =&gt; serializer.serialize_str(value),
-<a href=#338 id=338 data-nosnippet>338</a>            PropertyValue::Array(values) =&gt; {
-<a href=#339 id=339 data-nosnippet>339</a>                serializer.collect_seq(values.iter().map(|value| ValueJson { server, value }))
-<a href=#340 id=340 data-nosnippet>340</a>            }
-<a href=#341 id=341 data-nosnippet>341</a>            PropertyValue::Vector(values) =&gt; {
-<a href=#342 id=342 data-nosnippet>342</a>                serializer.collect_seq(values.iter().map(|value| f64::from(<span class="kw-2">*</span>value)))
-<a href=#343 id=343 data-nosnippet>343</a>            }
-<a href=#344 id=344 data-nosnippet>344</a>            value @ (PropertyValue::Bytes(<span class="kw">_</span>) | PropertyValue::SparseVector(<span class="kw">_</span>)) =&gt; server
-<a href=#345 id=345 data-nosnippet>345</a>                .property_value_to_json(value, <span class="bool-val">true</span>)
-<a href=#346 id=346 data-nosnippet>346</a>                .serialize(serializer),
-<a href=#347 id=347 data-nosnippet>347</a>        }
-<a href=#348 id=348 data-nosnippet>348</a>    }
-<a href=#349 id=349 data-nosnippet>349</a>}
-<a href=#350 id=350 data-nosnippet>350</a>
-<a href=#351 id=351 data-nosnippet>351</a><span class="doccomment">/// The text of an interned label or key.
-<a href=#352 id=352 data-nosnippet>352</a></span><span class="attr">#[derive(PartialEq, Eq, PartialOrd, Ord)]
-<a href=#353 id=353 data-nosnippet>353</a></span><span class="kw">struct </span>Name(Arc&lt;str&gt;);
-<a href=#354 id=354 data-nosnippet>354</a>
-<a href=#355 id=355 data-nosnippet>355</a><span class="kw">impl </span>From&lt;InternedString&gt; <span class="kw">for </span>Name {
-<a href=#356 id=356 data-nosnippet>356</a>    <span class="comment">// `resolve` is deprecated for a caller that only reads the text. This one
-<a href=#357 id=357 data-nosnippet>357</a>    // sorts the names, so it needs to own them.
-<a href=#358 id=358 data-nosnippet>358</a>    </span><span class="attr">#[allow(deprecated)]
-<a href=#359 id=359 data-nosnippet>359</a>    </span><span class="kw">fn </span>from(name: InternedString) -&gt; <span class="self">Self </span>{
-<a href=#360 id=360 data-nosnippet>360</a>        <span class="self">Self</span>(
-<a href=#361 id=361 data-nosnippet>361</a>            GLOBAL_INTERNER
-<a href=#362 id=362 data-nosnippet>362</a>                .resolve(name)
-<a href=#363 id=363 data-nosnippet>363</a>                .unwrap_or_else(|| <span class="macro">format!</span>(<span class="string">"&lt;unknown:{}&gt;"</span>, name.as_u32()).into()),
-<a href=#364 id=364 data-nosnippet>364</a>        )
-<a href=#365 id=365 data-nosnippet>365</a>    }
-<a href=#366 id=366 data-nosnippet>366</a>}
-<a href=#367 id=367 data-nosnippet>367</a>
-<a href=#368 id=368 data-nosnippet>368</a><span class="kw">impl </span>Serialize <span class="kw">for </span>Name {
-<a href=#369 id=369 data-nosnippet>369</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
-<a href=#370 id=370 data-nosnippet>370</a>        serializer.serialize_str(<span class="kw-2">&amp;</span><span class="self">self</span>.<span class="number">0</span>)
-<a href=#371 id=371 data-nosnippet>371</a>    }
-<a href=#372 id=372 data-nosnippet>372</a>}
-<a href=#373 id=373 data-nosnippet>373</a>
-<a href=#374 id=374 data-nosnippet>374</a><span class="attr">#[cfg(test)]
-<a href=#375 id=375 data-nosnippet>375</a></span><span class="kw">impl </span>AletheiaMcpServer {
-<a href=#376 id=376 data-nosnippet>376</a>    <span class="doccomment">/// One row as a `Value`.
-<a href=#377 id=377 data-nosnippet>377</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>query_row_to_json(<span class="kw-2">&amp;</span><span class="self">self</span>, row: QueryRow) -&gt; serde_json::Value {
-<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span>row = RowJson {
-<a href=#379 id=379 data-nosnippet>379</a>            server: <span class="self">self</span>,
-<a href=#380 id=380 data-nosnippet>380</a>            row: <span class="kw-2">&amp;</span>row,
-<a href=#381 id=381 data-nosnippet>381</a>        };
-<a href=#382 id=382 data-nosnippet>382</a>        serde_json::to_value(row).expect(<span class="string">"a row is JSON"</span>)
-<a href=#383 id=383 data-nosnippet>383</a>    }
-<a href=#384 id=384 data-nosnippet>384</a>}
+<a href=#236 id=236 data-nosnippet>236</a><span class="doccomment">/// A node or an edge with its label, namespace and stored properties, vectors in
+<a href=#237 id=237 data-nosnippet>237</a>/// full.
+<a href=#238 id=238 data-nosnippet>238</a>///
+<a href=#239 id=239 data-nosnippet>239</a>/// It has no provenance or time fields, so that a row needs no lookup of its
+<a href=#240 id=240 data-nosnippet>240</a>/// version (Issue #3391).
+<a href=#241 id=241 data-nosnippet>241</a></span><span class="kw">struct </span>EntityJson&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#242 id=242 data-nosnippet>242</a>    server: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>AletheiaMcpServer,
+<a href=#243 id=243 data-nosnippet>243</a>    entity: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>EntityResult,
+<a href=#244 id=244 data-nosnippet>244</a>}
+<a href=#245 id=245 data-nosnippet>245</a>
+<a href=#246 id=246 data-nosnippet>246</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; EntityJson&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#247 id=247 data-nosnippet>247</a>    <span class="kw">fn </span>properties(<span class="kw-2">&amp;</span><span class="self">self</span>, properties: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PropertyMap) -&gt; PropertiesJson&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#248 id=248 data-nosnippet>248</a>        PropertiesJson {
+<a href=#249 id=249 data-nosnippet>249</a>            server: <span class="self">self</span>.server,
+<a href=#250 id=250 data-nosnippet>250</a>            properties,
+<a href=#251 id=251 data-nosnippet>251</a>        }
+<a href=#252 id=252 data-nosnippet>252</a>    }
+<a href=#253 id=253 data-nosnippet>253</a>}
+<a href=#254 id=254 data-nosnippet>254</a>
+<a href=#255 id=255 data-nosnippet>255</a><span class="comment">// Fields are in alphabetical order: see the module docs.
+<a href=#256 id=256 data-nosnippet>256</a></span><span class="attr">#[derive(serde::Serialize)]
+<a href=#257 id=257 data-nosnippet>257</a></span><span class="kw">struct </span>NodeJson&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#258 id=258 data-nosnippet>258</a>    id: u64,
+<a href=#259 id=259 data-nosnippet>259</a>    label: Name,
+<a href=#260 id=260 data-nosnippet>260</a>    <span class="doccomment">/// Left out for the `default` namespace.
+<a href=#261 id=261 data-nosnippet>261</a>    </span><span class="attr">#[serde(skip_serializing_if = <span class="string">"Option::is_none"</span>)]
+<a href=#262 id=262 data-nosnippet>262</a>    </span>namespace: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#263 id=263 data-nosnippet>263</a>    properties: PropertiesJson&lt;<span class="lifetime">'a</span>&gt;,
+<a href=#264 id=264 data-nosnippet>264</a>    r#type: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str,
+<a href=#265 id=265 data-nosnippet>265</a>}
+<a href=#266 id=266 data-nosnippet>266</a>
+<a href=#267 id=267 data-nosnippet>267</a><span class="comment">// Fields are in alphabetical order: see the module docs.
+<a href=#268 id=268 data-nosnippet>268</a></span><span class="attr">#[derive(serde::Serialize)]
+<a href=#269 id=269 data-nosnippet>269</a></span><span class="kw">struct </span>EdgeJson&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#270 id=270 data-nosnippet>270</a>    id: u64,
+<a href=#271 id=271 data-nosnippet>271</a>    label: Name,
+<a href=#272 id=272 data-nosnippet>272</a>    <span class="doccomment">/// Left out for the `default` namespace.
+<a href=#273 id=273 data-nosnippet>273</a>    </span><span class="attr">#[serde(skip_serializing_if = <span class="string">"Option::is_none"</span>)]
+<a href=#274 id=274 data-nosnippet>274</a>    </span>namespace: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#275 id=275 data-nosnippet>275</a>    properties: PropertiesJson&lt;<span class="lifetime">'a</span>&gt;,
+<a href=#276 id=276 data-nosnippet>276</a>    source_id: u64,
+<a href=#277 id=277 data-nosnippet>277</a>    target_id: u64,
+<a href=#278 id=278 data-nosnippet>278</a>    r#type: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str,
+<a href=#279 id=279 data-nosnippet>279</a>}
+<a href=#280 id=280 data-nosnippet>280</a>
+<a href=#281 id=281 data-nosnippet>281</a><span class="kw">impl </span>Serialize <span class="kw">for </span>EntityJson&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#282 id=282 data-nosnippet>282</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
+<a href=#283 id=283 data-nosnippet>283</a>        <span class="kw">match </span><span class="self">self</span>.entity {
+<a href=#284 id=284 data-nosnippet>284</a>            EntityResult::Node(node) =&gt; NodeJson {
+<a href=#285 id=285 data-nosnippet>285</a>                id: node.id.as_u64(),
+<a href=#286 id=286 data-nosnippet>286</a>                label: node.label.into(),
+<a href=#287 id=287 data-nosnippet>287</a>                namespace: AletheiaMcpServer::namespace_field(node.namespace()),
+<a href=#288 id=288 data-nosnippet>288</a>                properties: <span class="self">self</span>.properties(<span class="kw-2">&amp;</span>node.properties),
+<a href=#289 id=289 data-nosnippet>289</a>                r#type: <span class="string">"node"</span>,
+<a href=#290 id=290 data-nosnippet>290</a>            }
+<a href=#291 id=291 data-nosnippet>291</a>            .serialize(serializer),
+<a href=#292 id=292 data-nosnippet>292</a>            EntityResult::Edge(edge) =&gt; EdgeJson {
+<a href=#293 id=293 data-nosnippet>293</a>                id: edge.id.as_u64(),
+<a href=#294 id=294 data-nosnippet>294</a>                label: edge.label.into(),
+<a href=#295 id=295 data-nosnippet>295</a>                namespace: AletheiaMcpServer::namespace_field(edge.namespace()),
+<a href=#296 id=296 data-nosnippet>296</a>                properties: <span class="self">self</span>.properties(<span class="kw-2">&amp;</span>edge.properties),
+<a href=#297 id=297 data-nosnippet>297</a>                source_id: edge.source.as_u64(),
+<a href=#298 id=298 data-nosnippet>298</a>                target_id: edge.target.as_u64(),
+<a href=#299 id=299 data-nosnippet>299</a>                r#type: <span class="string">"edge"</span>,
+<a href=#300 id=300 data-nosnippet>300</a>            }
+<a href=#301 id=301 data-nosnippet>301</a>            .serialize(serializer),
+<a href=#302 id=302 data-nosnippet>302</a>            EntityResult::NodeId(id) =&gt; IdJson::node(id.as_u64()).serialize(serializer),
+<a href=#303 id=303 data-nosnippet>303</a>            EntityResult::EdgeId(id) =&gt; IdJson::edge(id.as_u64()).serialize(serializer),
+<a href=#304 id=304 data-nosnippet>304</a>            <span class="comment">// An `OPTIONAL MATCH` that matched nothing.
+<a href=#305 id=305 data-nosnippet>305</a>            </span>EntityResult::Null =&gt; serializer.serialize_unit(),
+<a href=#306 id=306 data-nosnippet>306</a>        }
+<a href=#307 id=307 data-nosnippet>307</a>    }
+<a href=#308 id=308 data-nosnippet>308</a>}
+<a href=#309 id=309 data-nosnippet>309</a>
+<a href=#310 id=310 data-nosnippet>310</a><span class="doccomment">/// The properties of an entity, without the keys that the engine reserves.
+<a href=#311 id=311 data-nosnippet>311</a></span><span class="kw">struct </span>PropertiesJson&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#312 id=312 data-nosnippet>312</a>    server: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>AletheiaMcpServer,
+<a href=#313 id=313 data-nosnippet>313</a>    properties: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PropertyMap,
+<a href=#314 id=314 data-nosnippet>314</a>}
+<a href=#315 id=315 data-nosnippet>315</a>
+<a href=#316 id=316 data-nosnippet>316</a><span class="kw">impl </span>Serialize <span class="kw">for </span>PropertiesJson&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#317 id=317 data-nosnippet>317</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">let </span><span class="kw-2">mut </span>entries = Vec::with_capacity(<span class="self">self</span>.properties.len());
+<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">for </span>(key, value) <span class="kw">in </span><span class="self">self</span>.properties.iter() {
+<a href=#320 id=320 data-nosnippet>320</a>            <span class="kw">let </span>name = Name::from(<span class="kw-2">*</span>key);
+<a href=#321 id=321 data-nosnippet>321</a>            <span class="kw">if </span>!is_reserved_property_key(<span class="kw-2">&amp;</span>name.<span class="number">0</span>) {
+<a href=#322 id=322 data-nosnippet>322</a>                <span class="kw">let </span>server = <span class="self">self</span>.server;
+<a href=#323 id=323 data-nosnippet>323</a>                entries.push((name, ValueJson { server, value }));
+<a href=#324 id=324 data-nosnippet>324</a>            }
+<a href=#325 id=325 data-nosnippet>325</a>        }
+<a href=#326 id=326 data-nosnippet>326</a>        entries.sort_unstable_by(|(a, <span class="kw">_</span>), (b, <span class="kw">_</span>)| a.cmp(b));
+<a href=#327 id=327 data-nosnippet>327</a>        serializer.collect_map(entries)
+<a href=#328 id=328 data-nosnippet>328</a>    }
+<a href=#329 id=329 data-nosnippet>329</a>}
+<a href=#330 id=330 data-nosnippet>330</a>
+<a href=#331 id=331 data-nosnippet>331</a><span class="doccomment">/// A property value, as `AletheiaMcpServer::property_value_to_json` renders it
+<a href=#332 id=332 data-nosnippet>332</a>/// with its vectors.
+<a href=#333 id=333 data-nosnippet>333</a></span><span class="kw">struct </span>ValueJson&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#334 id=334 data-nosnippet>334</a>    server: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>AletheiaMcpServer,
+<a href=#335 id=335 data-nosnippet>335</a>    value: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PropertyValue,
+<a href=#336 id=336 data-nosnippet>336</a>}
+<a href=#337 id=337 data-nosnippet>337</a>
+<a href=#338 id=338 data-nosnippet>338</a><span class="kw">impl </span>Serialize <span class="kw">for </span>ValueJson&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#339 id=339 data-nosnippet>339</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
+<a href=#340 id=340 data-nosnippet>340</a>        <span class="kw">let </span>server = <span class="self">self</span>.server;
+<a href=#341 id=341 data-nosnippet>341</a>        <span class="kw">match </span><span class="self">self</span>.value {
+<a href=#342 id=342 data-nosnippet>342</a>            PropertyValue::Null =&gt; serializer.serialize_unit(),
+<a href=#343 id=343 data-nosnippet>343</a>            PropertyValue::Bool(value) =&gt; serializer.serialize_bool(<span class="kw-2">*</span>value),
+<a href=#344 id=344 data-nosnippet>344</a>            PropertyValue::Int(value) =&gt; serializer.serialize_i64(<span class="kw-2">*</span>value),
+<a href=#345 id=345 data-nosnippet>345</a>            PropertyValue::Float(value) =&gt; serializer.serialize_f64(<span class="kw-2">*</span>value),
+<a href=#346 id=346 data-nosnippet>346</a>            PropertyValue::String(value) =&gt; serializer.serialize_str(value),
+<a href=#347 id=347 data-nosnippet>347</a>            PropertyValue::Array(values) =&gt; {
+<a href=#348 id=348 data-nosnippet>348</a>                serializer.collect_seq(values.iter().map(|value| ValueJson { server, value }))
+<a href=#349 id=349 data-nosnippet>349</a>            }
+<a href=#350 id=350 data-nosnippet>350</a>            PropertyValue::Vector(values) =&gt; {
+<a href=#351 id=351 data-nosnippet>351</a>                serializer.collect_seq(values.iter().map(|value| f64::from(<span class="kw-2">*</span>value)))
+<a href=#352 id=352 data-nosnippet>352</a>            }
+<a href=#353 id=353 data-nosnippet>353</a>            value @ (PropertyValue::Bytes(<span class="kw">_</span>) | PropertyValue::SparseVector(<span class="kw">_</span>)) =&gt; server
+<a href=#354 id=354 data-nosnippet>354</a>                .property_value_to_json(value, <span class="bool-val">true</span>)
+<a href=#355 id=355 data-nosnippet>355</a>                .serialize(serializer),
+<a href=#356 id=356 data-nosnippet>356</a>        }
+<a href=#357 id=357 data-nosnippet>357</a>    }
+<a href=#358 id=358 data-nosnippet>358</a>}
+<a href=#359 id=359 data-nosnippet>359</a>
+<a href=#360 id=360 data-nosnippet>360</a><span class="doccomment">/// The text of an interned label or key.
+<a href=#361 id=361 data-nosnippet>361</a></span><span class="attr">#[derive(PartialEq, Eq, PartialOrd, Ord)]
+<a href=#362 id=362 data-nosnippet>362</a></span><span class="kw">struct </span>Name(Arc&lt;str&gt;);
+<a href=#363 id=363 data-nosnippet>363</a>
+<a href=#364 id=364 data-nosnippet>364</a><span class="kw">impl </span>From&lt;InternedString&gt; <span class="kw">for </span>Name {
+<a href=#365 id=365 data-nosnippet>365</a>    <span class="comment">// `resolve` is deprecated for a caller that only reads the text. This one
+<a href=#366 id=366 data-nosnippet>366</a>    // sorts the names, so it needs to own them.
+<a href=#367 id=367 data-nosnippet>367</a>    </span><span class="attr">#[allow(deprecated)]
+<a href=#368 id=368 data-nosnippet>368</a>    </span><span class="kw">fn </span>from(name: InternedString) -&gt; <span class="self">Self </span>{
+<a href=#369 id=369 data-nosnippet>369</a>        <span class="self">Self</span>(
+<a href=#370 id=370 data-nosnippet>370</a>            GLOBAL_INTERNER
+<a href=#371 id=371 data-nosnippet>371</a>                .resolve(name)
+<a href=#372 id=372 data-nosnippet>372</a>                .unwrap_or_else(|| <span class="macro">format!</span>(<span class="string">"&lt;unknown:{}&gt;"</span>, name.as_u32()).into()),
+<a href=#373 id=373 data-nosnippet>373</a>        )
+<a href=#374 id=374 data-nosnippet>374</a>    }
+<a href=#375 id=375 data-nosnippet>375</a>}
+<a href=#376 id=376 data-nosnippet>376</a>
+<a href=#377 id=377 data-nosnippet>377</a><span class="kw">impl </span>Serialize <span class="kw">for </span>Name {
+<a href=#378 id=378 data-nosnippet>378</a>    <span class="kw">fn </span>serialize&lt;S: Serializer&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, serializer: S) -&gt; <span class="prelude-ty">Result</span>&lt;S::Ok, S::Error&gt; {
+<a href=#379 id=379 data-nosnippet>379</a>        serializer.serialize_str(<span class="kw-2">&amp;</span><span class="self">self</span>.<span class="number">0</span>)
+<a href=#380 id=380 data-nosnippet>380</a>    }
+<a href=#381 id=381 data-nosnippet>381</a>}
+<a href=#382 id=382 data-nosnippet>382</a>
+<a href=#383 id=383 data-nosnippet>383</a><span class="attr">#[cfg(test)]
+<a href=#384 id=384 data-nosnippet>384</a></span><span class="kw">impl </span>AletheiaMcpServer {
+<a href=#385 id=385 data-nosnippet>385</a>    <span class="doccomment">/// One row as a `Value`.
+<a href=#386 id=386 data-nosnippet>386</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>query_row_to_json(<span class="kw-2">&amp;</span><span class="self">self</span>, row: QueryRow) -&gt; serde_json::Value {
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span>row = RowJson {
+<a href=#388 id=388 data-nosnippet>388</a>            server: <span class="self">self</span>,
+<a href=#389 id=389 data-nosnippet>389</a>            row: <span class="kw-2">&amp;</span>row,
+<a href=#390 id=390 data-nosnippet>390</a>        };
+<a href=#391 id=391 data-nosnippet>391</a>        serde_json::to_value(row).expect(<span class="string">"a row is JSON"</span>)
+<a href=#392 id=392 data-nosnippet>392</a>    }
+<a href=#393 id=393 data-nosnippet>393</a>}
 </code></pre></div></section></main></body></html>
