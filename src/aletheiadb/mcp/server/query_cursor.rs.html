@@ -14,7 +14,7 @@
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span><span class="kw">crate</span>::mcp::error::{McpError, McpErrorCode};
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">crate</span>::mcp::limits::EffectiveQueryLimits;
 <a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span><span class="kw">crate</span>::mcp::resume::{CursorRows, QueryRowStart};
-<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span><span class="kw">crate</span>::mcp::tool_error::ToolResultExt;
+<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span><span class="kw">crate</span>::mcp::tool_error::{ToolResult, ToolResultExt};
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::mcp::tools::QueryRequest;
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">crate</span>::query::Query;
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span><span class="kw">crate</span>::query::executor::PagePosition;
@@ -35,7 +35,7 @@
 <a href=#35 id=35 data-nosnippet>35</a><span class="kw">impl </span>AletheiaMcpServer {
 <a href=#36 id=36 data-nosnippet>36</a>    <span class="doccomment">/// The scan that the first call of a `query` cursor opens. `None` when it
 <a href=#37 id=37 data-nosnippet>37</a>    /// asks for no cursor.
-<a href=#38 id=38 data-nosnippet>38</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>query_scan_arg(<span class="kw-2">&amp;</span><span class="self">self</span>, args: <span class="kw-2">&amp;</span>Value) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;QueryScan&gt;, CallToolResult&gt; {
+<a href=#38 id=38 data-nosnippet>38</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>query_scan_arg(<span class="kw-2">&amp;</span><span class="self">self</span>, args: <span class="kw-2">&amp;</span>Value) -&gt; ToolResult&lt;<span class="prelude-ty">Option</span>&lt;QueryScan&gt;&gt; {
 <a href=#39 id=39 data-nosnippet>39</a>        <span class="kw">let </span>parallel = <span class="self">Self</span>::parallel_arg(args).map_err(|e| <span class="self">Self</span>::query_cursor_error(<span class="kw-2">&amp;</span>e))<span class="question-mark">?</span>;
 <a href=#40 id=40 data-nosnippet>40</a>        <span class="prelude-val">Ok</span>(<span class="self">Self</span>::cursor_requested(args).then(|| QueryScan {
 <a href=#41 id=41 data-nosnippet>41</a>            parallel,
@@ -105,7 +105,7 @@
 <a href=#105 id=105 data-nosnippet>105</a>        </span><span class="kw">let </span>limit = limit.max(<span class="number">1</span>);
 <a href=#106 id=106 data-nosnippet>106</a>        <span class="kw">let </span>query = <span class="kw">match </span><span class="self">self</span>.parse_scan_query(language, req) {
 <a href=#107 id=107 data-nosnippet>107</a>            <span class="prelude-val">Ok</span>(query) =&gt; query,
-<a href=#108 id=108 data-nosnippet>108</a>            <span class="prelude-val">Err</span>(result) =&gt; <span class="kw">return </span>result,
+<a href=#108 id=108 data-nosnippet>108</a>            <span class="prelude-val">Err</span>(result) =&gt; <span class="kw">return </span>result.into(),
 <a href=#109 id=109 data-nosnippet>109</a>        };
 <a href=#110 id=110 data-nosnippet>110</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(parts) = scan.parallel {
 <a href=#111 id=111 data-nosnippet>111</a>            <span class="kw">return match </span><span class="self">self</span>.db.split_query_scan(query, scope.clone(), parts) {
@@ -194,36 +194,34 @@
 <a href=#194 id=194 data-nosnippet>194</a>    }
 <a href=#195 id=195 data-nosnippet>195</a>
 <a href=#196 id=196 data-nosnippet>196</a>    <span class="doccomment">/// Parse the statement of a cursor scan into a plannable query.
-<a href=#197 id=197 data-nosnippet>197</a>    </span><span class="kw">fn </span>parse_scan_query(
-<a href=#198 id=198 data-nosnippet>198</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#199 id=199 data-nosnippet>199</a>        language: <span class="kw-2">&amp;</span>str,
-<a href=#200 id=200 data-nosnippet>200</a>        req: <span class="kw-2">&amp;</span>QueryRequest,
-<a href=#201 id=201 data-nosnippet>201</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Query, CallToolResult&gt; {
-<a href=#202 id=202 data-nosnippet>202</a>        <span class="kw">if </span>language == <span class="string">"aql" </span>{
-<a href=#203 id=203 data-nosnippet>203</a>            <span class="self">self</span>.refuse_aql_params(req)<span class="question-mark">?</span>;
-<a href=#204 id=204 data-nosnippet>204</a>            <span class="kw">return </span><span class="kw">crate</span>::query::parse_query(<span class="kw-2">&amp;</span>req.query)
-<a href=#205 id=205 data-nosnippet>205</a>                .map_err(|e| <span class="self">self</span>.map_query_error(e, language));
-<a href=#206 id=206 data-nosnippet>206</a>        }
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="attr">#[cfg(feature = <span class="string">"cypher"</span>)]
-<a href=#208 id=208 data-nosnippet>208</a>        </span>{
-<a href=#209 id=209 data-nosnippet>209</a>            <span class="kw">let </span>plan = <span class="self">self</span>.plan_cypher_request(req)<span class="question-mark">?</span>;
-<a href=#210 id=210 data-nosnippet>210</a>            <span class="kw">if let </span><span class="kw">crate</span>::cypher::CypherExecution::Query(query) = plan {
-<a href=#211 id=211 data-nosnippet>211</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(query);
-<a href=#212 id=212 data-nosnippet>212</a>            }
-<a href=#213 id=213 data-nosnippet>213</a>            <span class="prelude-val">Err</span>(<span class="self">self</span>.query_error(
-<a href=#214 id=214 data-nosnippet>214</a>                <span class="string">"unsupported_construct"</span>,
-<a href=#215 id=215 data-nosnippet>215</a>                <span class="string">"Cursor paging supports a Cypher MATCH that binds and returns one node variable. \
-<a href=#216 id=216 data-nosnippet>216</a>                 Run this statement without use_cursor and narrow it with LIMIT, or write the \
-<a href=#217 id=217 data-nosnippet>217</a>                 MATCH in AQL, which can return several variables of one path."</span>,
-<a href=#218 id=218 data-nosnippet>218</a>                <span class="prelude-val">None</span>,
-<a href=#219 id=219 data-nosnippet>219</a>                <span class="prelude-val">Some</span>(language),
-<a href=#220 id=220 data-nosnippet>220</a>            ))
-<a href=#221 id=221 data-nosnippet>221</a>        }
-<a href=#222 id=222 data-nosnippet>222</a>        <span class="attr">#[cfg(not(feature = <span class="string">"cypher"</span>))]
-<a href=#223 id=223 data-nosnippet>223</a>        </span><span class="prelude-val">Err</span>(<span class="self">self</span>.cypher_unavailable())
-<a href=#224 id=224 data-nosnippet>224</a>    }
-<a href=#225 id=225 data-nosnippet>225</a>}
-<a href=#226 id=226 data-nosnippet>226</a>
-<a href=#227 id=227 data-nosnippet>227</a><span class="attr">#[cfg(test)]
-<a href=#228 id=228 data-nosnippet>228</a></span><span class="kw">mod </span>tests;
+<a href=#197 id=197 data-nosnippet>197</a>    </span><span class="kw">fn </span>parse_scan_query(<span class="kw-2">&amp;</span><span class="self">self</span>, language: <span class="kw-2">&amp;</span>str, req: <span class="kw-2">&amp;</span>QueryRequest) -&gt; ToolResult&lt;Query&gt; {
+<a href=#198 id=198 data-nosnippet>198</a>        <span class="kw">if </span>language == <span class="string">"aql" </span>{
+<a href=#199 id=199 data-nosnippet>199</a>            <span class="self">self</span>.refuse_aql_params(req)<span class="question-mark">?</span>;
+<a href=#200 id=200 data-nosnippet>200</a>            <span class="kw">return </span><span class="kw">crate</span>::query::parse_query(<span class="kw-2">&amp;</span>req.query)
+<a href=#201 id=201 data-nosnippet>201</a>                .map_err(|e| <span class="self">self</span>.map_query_error(e, language).into());
+<a href=#202 id=202 data-nosnippet>202</a>        }
+<a href=#203 id=203 data-nosnippet>203</a>        <span class="attr">#[cfg(feature = <span class="string">"cypher"</span>)]
+<a href=#204 id=204 data-nosnippet>204</a>        </span>{
+<a href=#205 id=205 data-nosnippet>205</a>            <span class="kw">let </span>plan = <span class="self">self</span>.plan_cypher_request(req)<span class="question-mark">?</span>;
+<a href=#206 id=206 data-nosnippet>206</a>            <span class="kw">if let </span><span class="kw">crate</span>::cypher::CypherExecution::Query(query) = plan {
+<a href=#207 id=207 data-nosnippet>207</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(query);
+<a href=#208 id=208 data-nosnippet>208</a>            }
+<a href=#209 id=209 data-nosnippet>209</a>            <span class="prelude-val">Err</span>(<span class="self">self
+<a href=#210 id=210 data-nosnippet>210</a>                </span>.query_error(
+<a href=#211 id=211 data-nosnippet>211</a>                    <span class="string">"unsupported_construct"</span>,
+<a href=#212 id=212 data-nosnippet>212</a>                    <span class="string">"Cursor paging supports a Cypher MATCH that binds and returns one node variable. \
+<a href=#213 id=213 data-nosnippet>213</a>                     Run this statement without use_cursor and narrow it with LIMIT, or write the \
+<a href=#214 id=214 data-nosnippet>214</a>                     MATCH in AQL, which can return several variables of one path."</span>,
+<a href=#215 id=215 data-nosnippet>215</a>                    <span class="prelude-val">None</span>,
+<a href=#216 id=216 data-nosnippet>216</a>                    <span class="prelude-val">Some</span>(language),
+<a href=#217 id=217 data-nosnippet>217</a>                )
+<a href=#218 id=218 data-nosnippet>218</a>                .into())
+<a href=#219 id=219 data-nosnippet>219</a>        }
+<a href=#220 id=220 data-nosnippet>220</a>        <span class="attr">#[cfg(not(feature = <span class="string">"cypher"</span>))]
+<a href=#221 id=221 data-nosnippet>221</a>        </span><span class="prelude-val">Err</span>(<span class="self">self</span>.cypher_unavailable().into())
+<a href=#222 id=222 data-nosnippet>222</a>    }
+<a href=#223 id=223 data-nosnippet>223</a>}
+<a href=#224 id=224 data-nosnippet>224</a>
+<a href=#225 id=225 data-nosnippet>225</a><span class="attr">#[cfg(test)]
+<a href=#226 id=226 data-nosnippet>226</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
