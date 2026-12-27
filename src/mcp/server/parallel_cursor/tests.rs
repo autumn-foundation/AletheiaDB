@@ -219,7 +219,7 @@ fn the_cursors_can_be_read_at_the_same_time_during_writes() {
 #[test]
 fn a_budget_cut_page_stays_in_its_range() {
     let Graph { server, _dir, .. } = graph(1_000);
-    let budget = json!({"max_response_bytes": 3_500});
+    let budget = json!({"max_response_bytes": 5_000});
     for (tool, args) in [("list_nodes", json!({"label": "P"})), ("query", aql(HOP))] {
         let expected = one_cursor(&server, tool, args.clone());
         let tokens = open(&server, tool, args, 2);
@@ -230,6 +230,35 @@ fn a_budget_cut_page_stays_in_its_range() {
             sections.contains("omitted_count"),
             "{tool}: not cut: {page}"
         );
+        let rows: Vec<String> = tokens
+            .iter()
+            .flat_map(|token| drain(&server, tool, token, &budget))
+            .collect();
+        assert_eq!(rows, expected, "{tool}");
+    }
+}
+
+/// A page with no room for a row is an error that names a budget with room for
+/// one. An empty page would carry the cursor it was read with.
+#[test]
+fn a_budget_with_no_room_for_a_row_is_refused() {
+    let Graph { server, _dir, .. } = graph(1_000);
+    for (tool, args) in [("list_nodes", json!({"label": "P"})), ("query", aql(HOP))] {
+        let expected = one_cursor(&server, tool, args.clone());
+        let tokens = open(&server, tool, args, 2);
+        let read = |bytes: u64| {
+            let args = json!({"cursor": tokens[0], "max_response_bytes": bytes});
+            call(&server, tool, args)
+        };
+        let refused = read(1_500);
+        assert_eq!(refused["error"]["code"], "INVALID_ARGUMENT", "{refused}");
+        let min = refused["error"]["details"]["min_viable_bytes"]
+            .as_u64()
+            .expect("min_viable_bytes");
+        assert!(!row_ids(&read(min)).is_empty(), "{tool}");
+
+        // Tokens, ids and times get longer along the scan.
+        let budget = json!({"max_response_bytes": min + 100});
         let rows: Vec<String> = tokens
             .iter()
             .flat_map(|token| drain(&server, tool, token, &budget))

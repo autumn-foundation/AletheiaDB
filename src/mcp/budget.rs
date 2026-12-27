@@ -914,6 +914,11 @@ impl<'a> RequestedPage<'a> {
 /// siblings so a paginating caller sees no gap and no duplicate (Issue #3353
 /// F1). Deterministic: elements are kept as a prefix (stable order) and only the
 /// tail is dropped.
+///
+/// A cursor page keeps at least one element, even when that does not fit: the
+/// cursor of an empty page is the one the caller sent, so a caller that follows
+/// it would never reach the end. [`shape_response`] then answers with the
+/// too-small error.
 fn truncate_arrays_to_fit(
     value: &mut Value,
     source: &PageSource<'_>,
@@ -928,6 +933,7 @@ fn truncate_arrays_to_fit(
     // Read before any cut, because a cut rewrites `next_offset`.
     let page = RequestedPage::new(map, source);
     let mut sections = base_sections.to_vec();
+    let min_len = usize::from(matches!(source.rows, PageRows::Cursor(_)));
 
     // Identify top-level fields that are arrays of entity objects, largest first
     // for deterministic, greatest-impact-first truncation.
@@ -956,7 +962,7 @@ fn truncate_arrays_to_fit(
 
         // Binary search the largest prefix length whose *assembled* candidate
         // (including the finalized budget block) stays within budget (F4).
-        let mut lo = 0usize;
+        let mut lo = min_len.min(original_len);
         let mut hi = original_len;
         while lo < hi {
             let mid = lo + (hi - lo).div_ceil(2);
