@@ -814,8 +814,8 @@ mod invalid_time_range {
     }
 
     proptest! {
-        /// The builder never panics. The plan fails with the same error as
-        /// `TimeRange::between`, on both time dimensions.
+        /// The builder never panics. A wrong range makes the plan fail with the
+        /// same error as `TimeRange::between`, on both time dimensions.
         #[test]
         fn test_range_error_matches_time_range(
             a in any::<i64>(),
@@ -833,7 +833,11 @@ mod invalid_time_range {
             .build();
 
             match (TimeRange::between(start, end), plan(query)) {
-                (Ok(_), Ok(_)) => {}
+                (Ok(_), Ok(_)) if valid_time => {}
+                // No operator reads a transaction-time range, so a correct
+                // one is refused (Issue #4149).
+                (Ok(_), Err(Error::Query(crate::QueryError::UnsupportedFeature { .. })))
+                    if !valid_time => {}
                 (Err(expected), Err(Error::Temporal(actual))) => {
                     prop_assert_eq!(actual, expected);
                 }

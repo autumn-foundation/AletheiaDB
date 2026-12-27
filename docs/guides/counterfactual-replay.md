@@ -60,8 +60,14 @@ dedicated `CounterfactualError` (e.g. `HistoryTooLarge` when the replay exceeds
 
 ## Semantics & caveats
 
-- **Exclusion replay:** survivors keep their exact `(valid, transaction)`
-  intervals. A later write by a surviving source that targets an entity with no
+- **Exclusion replay:** survivors keep their transaction time and the valid time
+  their writer gave. Where a value *ends* depends on the writes around it
+  ([ADR-0061](../adr/0061-append-only-valid-time-supersession.md)), so the view
+  works that out again from the survivors. A backdated update that ended where
+  an excluded value began is open-ended in the view, and a retraction ends the
+  last surviving value. A view that excludes nothing answers every read like the
+  real database.
+- **Orphaned updates:** a later write by a surviving source that targets an entity with no
   surviving prior version is *unappliable* — it is dropped and counted as an
   **orphaned update**, not promoted to a create (promoting it would
   re-introduce the excluded source's carried-forward properties).
@@ -71,8 +77,9 @@ dedicated `CounterfactualError` (e.g. `HistoryTooLarge` when the replay exceeds
   a real-DB handle — a type-level guarantee. The per-response-envelope
   `counterfactual: true` marker lands with the deferred MCP surface.
 - **Scope:** materialization sees **hot-tier** history only (cold-migrated
-  versions are omitted from the view, report, and version cap); the cap counts
-  *versions*, not bytes.
+  versions are omitted from the view, report, and version cap). A value that
+  still holds is in the view even if the version that first wrote it is cold.
+  The cap counts *versions*, not bytes.
 
 ## See also
 

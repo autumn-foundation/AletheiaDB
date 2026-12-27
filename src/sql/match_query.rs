@@ -13,7 +13,7 @@ use sqlparser::ast::{
     TableFactor, UnaryOperator, Value, ValueWithSpan,
 };
 
-use super::converter::SqlConverter;
+use super::converter::{SqlConverter, table_name};
 use super::error::SqlError;
 use super::match_parser::GraphPattern;
 use super::vector_parser::VectorOp;
@@ -108,7 +108,7 @@ impl MatchScope {
         let TableFactor::Table { name, alias, .. } = &table.relation else {
             return Ok(());
         };
-        let table_name = name.to_string();
+        let table_name = table_name(name);
         if table_name.eq_ignore_ascii_case("edges") {
             return Err(SqlError::UnsupportedFeature(
                 "MATCH over FROM edges. A pattern starts at a node: use FROM nodes".to_string(),

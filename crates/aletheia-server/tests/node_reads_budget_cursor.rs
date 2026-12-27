@@ -557,6 +557,79 @@ async fn find_nodes_at_time_cursor_paging_snapshot_anchored() {
     );
 }
 
+/// Call a scan route. `GET /nodes` takes its arguments in the URL.
+async fn scan(client: &TestClient, path: &str, args: &Value) -> (u16, Value) {
+    if path != "/nodes" {
+        return post(client, path, args, Some(READER_TOKEN)).await;
+    }
+    let query: Vec<String> = args
+        .as_object()
+        .expect("arguments")
+        .iter()
+        .map(|(name, value)| match value.as_str() {
+            Some(text) => format!("{name}={text}"),
+            None => format!("{name}={value}"),
+        })
+        .collect();
+    let uri = format!("{path}?{}", query.join("&"));
+    get(client, &uri, Some(READER_TOKEN)).await
+}
+
+/// `parallel` reaches the three scans over HTTP, and the cursors it opens
+/// return every row once.
+#[tokio::test]
+async fn parallel_cursors_cover_the_scan() {
+    let db = fresh_db();
+    let expected: std::collections::BTreeSet<u64> =
+        seed_people(&db, 7).iter().map(|n| n.as_u64()).collect();
+    let client = build_server_client(db.clone(), make_store(), AuthMode::Required);
+
+    for (path, body, rows) in [
+        ("/nodes", json!({ "label": "Person" }), "nodes"),
+        (
+            "/nodes/find_at_time",
+            json!({ "label": "Person", "valid_time": "2999-01-01T00:00:00Z" }),
+            "nodes",
+        ),
+        (
+            "/query",
+            json!({ "language": "aql", "query": "MATCH (n:Person) RETURN n" }),
+            "rows",
+        ),
+    ] {
+        let mut body = body;
+        body["parallel"] = json!(3);
+        body["limit"] = json!(2);
+        let (status, opened) = scan(&client, path, &body).await;
+        assert_eq!(status, 200, "{path}: {opened}");
+        assert_eq!(opened["paging"], "parallel_cursors", "{path}: {opened}");
+        let cursors = opened["cursors"].as_array().expect("cursors").clone();
+        assert_eq!(cursors.len(), 3, "{path}: {opened}");
+
+        let mut seen: Vec<u64> = Vec::new();
+        for mut cursor in cursors {
+            let mut pages = 0;
+            while cursor.is_string() {
+                let next = json!({ "cursor": cursor });
+                let (status, page) = scan(&client, path, &next).await;
+                assert_eq!(status, 200, "{path}: {page}");
+                for row in page[rows].as_array().expect("rows") {
+                    let id = row.get("id").or_else(|| row.pointer("/entity/id"));
+                    seen.push(id.and_then(serde_json::Value::as_u64).expect("node id"));
+                }
+                cursor = page["cursor"].clone();
+                pages += 1;
+                assert!(pages < 10, "{path}: the scan did not end");
+            }
+        }
+        assert_eq!(seen.len(), expected.len(), "{path}: every row once");
+        assert_eq!(
+            seen.into_iter().collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+    }
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // Default (no budget/cursor) parity: the retrofit must not change today's output.
 // ════════════════════════════════════════════════════════════════════════════

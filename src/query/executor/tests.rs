@@ -338,6 +338,56 @@ fn test_execute_hnsw_search_with_label() {
     assert_eq!(rows.len(), 2);
 }
 
+/// A label search finds `k` nodes of a label that is rare among the nearest
+/// nodes, also when only the index can compute the metric.
+#[test]
+fn a_labelled_hnsw_search_finds_a_rare_label() {
+    for metric in [
+        DistanceMetric::Cosine,
+        DistanceMetric::Euclidean,
+        DistanceMetric::Haversine,
+    ] {
+        let (current, historical) = create_test_storage();
+        current
+            .enable_vector_index("embedding", HnswConfig::new(2, metric))
+            .unwrap();
+        let add = |label: &str, v: [f32; 2]| {
+            let props = PropertyMapBuilder::new()
+                .insert_vector("embedding", &v)
+                .build();
+            current.create_node(label, props).unwrap()
+        };
+        for i in 0..200u8 {
+            add("RareLabelNoise", [1.0, f32::from(i) * 0.0005]);
+        }
+        let far = add("RareLabel", [0.6, 0.8]);
+        let near = add("RareLabel", [0.8, 0.6]);
+
+        let executor = QueryExecutor::new(current, historical);
+        let search = |label: &str, k| {
+            let plan = PhysicalPlan {
+                root: PhysicalOp::HnswSearch {
+                    embedding: vec![1.0f32, 0.0].into(),
+                    k,
+                    label_filter: Some(label.to_string()),
+                    property_key: None,
+                },
+                estimated_cost: Default::default(),
+                temporal_context: None,
+                parallel: false,
+                include_provenance: false,
+            };
+            let rows = executor.execute(plan).unwrap().collect_all().unwrap();
+            rows.iter()
+                .map(|row| row.entity.as_node().unwrap().id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(search("RareLabel", 1), [near], "{metric:?}");
+        assert_eq!(search("RareLabel", 3), [near, far], "{metric:?}");
+        assert!(search("RareLabelMissing", 3).is_empty(), "{metric:?}");
+    }
+}
+
 #[test]
 fn test_execute_indexed_traversal() {
     let (current, historical, alice, bob) = create_test_storage_with_data();

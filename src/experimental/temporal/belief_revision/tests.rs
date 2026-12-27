@@ -721,3 +721,23 @@ fn changes_are_sorted_by_key() {
         "changes must be sorted by key for determinism"
     );
 }
+
+// ---- Closed intervals: backfill or ending (Issue #4195) ------------------
+
+#[test]
+fn closed_interval_is_a_correction_only_up_to_a_later_value() {
+    // The latest valid start on record is 2000.
+    let pred = open_version(1, 2000, 100, status_props("a"), None);
+    let class = |from, to| {
+        let v = closed_version(2, from, to, 200, status_props("b"), None);
+        classify(&v, Some(&pred), Some(ts(2000)))
+    };
+    assert_eq!(class(1000, 2000), RevisionClass::Correction);
+    assert_eq!(class(1000, 1500), RevisionClass::Correction);
+    // Ends past every later value: nothing took over there.
+    assert_eq!(class(2000, 2500), RevisionClass::Retraction);
+    assert_eq!(class(1000, 2001), RevisionClass::Retraction);
+    // A tombstone is empty, wherever it is dated.
+    assert_eq!(class(1000, 1000), RevisionClass::Retraction);
+    assert_eq!(class(2000, 2000), RevisionClass::Retraction);
+}

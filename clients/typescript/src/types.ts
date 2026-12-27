@@ -164,6 +164,8 @@ export interface Completeness {
   sampled?: boolean;
   /** Opaque snapshot-anchored cursor token (#3360), present when `use_cursor`. */
   cursor?: string;
+  /** The cursors of a scan opened with `parallel`. Follow each one to its end. */
+  cursors?: string[];
   /** The snapshot valid time the cursor scan was pinned at (#3360). */
   snapshot_valid_time?: string;
   /** The snapshot transaction time the cursor scan was pinned at (#3360). */
@@ -268,6 +270,15 @@ export interface CursorOptions {
   cursor?: string;
 }
 
+/** Split one large scan into cursors that can be read at the same time. */
+export interface ParallelOption {
+  /**
+   * On the first call: return up to this many `cursors` and no rows. They share
+   * one snapshot, and together they return every row once.
+   */
+  parallel?: number;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Write request bodies (mirror the MCP request structs)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -363,7 +374,8 @@ export interface ListNodesOptions
   extends IncludeVectorsOption,
     BudgetOptions,
     OffsetPageOptions,
-    CursorOptions {
+    CursorOptions,
+    ParallelOption {
   label?: string;
   propertyKey?: string;
   propertyValue?: string;
@@ -407,7 +419,8 @@ export interface FindNodesAtTimeRequest
   extends IncludeVectorsOption,
     BudgetOptions,
     OffsetPageOptions,
-    CursorOptions {
+    CursorOptions,
+    ParallelOption {
   label?: string;
   propertyKey?: string;
   propertyValue?: JsonValue;
@@ -668,7 +681,7 @@ export interface QueryLimitsOverride {
 }
 
 /** `POST /query` request — a single read-only Cypher/AQL statement. */
-export interface QueryRequest extends BudgetOptions {
+export interface QueryRequest extends BudgetOptions, CursorOptions, ParallelOption {
   /** Query language. */
   language: 'cypher' | 'aql';
   /** The read-only statement to execute. */

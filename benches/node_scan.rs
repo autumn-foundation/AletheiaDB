@@ -167,7 +167,7 @@ fn bench_sparse_full_scan(c: &mut Criterion) {
 /// Label scans (Issue #3924). `labels` sets the match fraction (1/labels).
 fn bench_label_scan(c: &mut Criterion) {
     let mut group = c.benchmark_group("node_scan/label");
-    for labels in [10i64, 100] {
+    for labels in [1i64, 10, 100] {
         let current = CurrentStorage::new();
         for i in 0..100_000i64 {
             let label = format!("Label{}", i % labels);
@@ -181,14 +181,18 @@ fn bench_label_scan(c: &mut Criterion) {
                 )
                 .expect("create_node");
         }
+        let label = format!("Label{}", 3 % labels);
         group.bench_function(BenchmarkId::new("get_nodes_by_label", labels), |b| {
-            b.iter(|| black_box(current.get_nodes_by_label("Label3")));
+            b.iter(|| black_box(current.get_nodes_by_label(&label)));
+        });
+        group.bench_function(BenchmarkId::new("get_node_ids_by_label", labels), |b| {
+            b.iter(|| black_box(current.get_node_ids_by_label(&label)));
         });
         // Float value: not indexable, so this takes the scan fallback.
         group.bench_function(BenchmarkId::new("find_float", labels), |b| {
             b.iter(|| {
                 black_box(current.find_nodes_by_property(
-                    "Label3",
+                    &label,
                     "temp",
                     &aletheiadb::core::property::PropertyValue::Float(3.0),
                 ))

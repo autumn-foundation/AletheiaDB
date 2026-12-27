@@ -162,6 +162,22 @@ if (page1.has_more) {
 }
 ```
 
+`parallel` on `listNodes`, `findNodesAtTime` and `query` splits one large scan into several cursors on one snapshot. Read them at the same time; together they return every row once:
+
+```ts
+const { cursors = [] } = await db.listNodes({ label: 'Person', parallel: 4, limit: 1000 });
+await Promise.all(
+  cursors.map(async (first) => {
+    let cursor: string | undefined = first;
+    while (cursor) {
+      const page = await db.listNodes({ cursor });
+      handle(page.nodes);
+      cursor = page.cursor;
+    }
+  }),
+);
+```
+
 ## Coverage
 
 **Wrapped:**

@@ -36,10 +36,12 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
+use crate::core::changefeed::{ChangeCursor, ChangeRecord};
+use crate::core::changefeed_subscription::ChangefeedBroadcaster;
 use crate::core::constraint::ConstraintRegistry;
 use crate::core::error::Result;
 use crate::core::id::IdGenerator;
-use crate::core::temporal::Timestamp;
+use crate::core::temporal::{TIMESTAMP_MAX, TimeRange, Timestamp};
 use crate::index::temporal::TemporalIndexes;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
@@ -63,6 +65,7 @@ pub(crate) struct ReplicaStorageHandles {
     pub(crate) version_id_gen: Arc<IdGenerator>,
     pub(crate) constraint_registry: Arc<ConstraintRegistry>,
     pub(crate) current_timestamp: Arc<crate::core::commit_clock::CommitClock>,
+    pub(crate) changefeed: Arc<ChangefeedBroadcaster>,
     /// Index persistence, when configured on the replica database.
     pub(crate) persistence: Option<(Arc<IndexPersistenceManager>, Arc<PersistenceTracker>)>,
 }
@@ -108,6 +111,7 @@ pub(crate) fn apply_replica_batch(
     let entries_applied = (boundary_idx + 1) as u64;
     let boundary_lsn = pending[boundary_idx].lsn.0;
     let max_ts = max_applied_timestamp(&pending[..=boundary_idx]);
+    let newest_commit = newest_commit_timestamp(&pending[..=boundary_idx]);
 
     // Replay a CLONE of the complete prefix and only drain it out of
     // `pending` after replay succeeds. Draining first (the original shape)
@@ -218,11 +222,51 @@ pub(crate) fn apply_replica_batch(
         let _ = handles.current_timestamp.raise_to(ts);
     }
 
+    if let Some(ts) = newest_commit {
+        deliver_to_subscribers(handles, ts);
+    }
+
     Ok(Some(AppliedBatch {
         lsn: boundary_lsn,
         wallclock_micros: max_ts.map_or(0, |t| t.wallclock()),
         entries_applied,
     }))
+}
+
+/// Send the batch that was just applied to live changefeed subscribers, and
+/// raise the feed frontier to `newest_commit` (Issue #4184).
+///
+/// The records come from the scan behind `list_changes`, resumed from the old
+/// frontier, so the live and pull feeds agree. That scan also handles what the
+/// WAL entries do not tell: replay can record an operation under another
+/// version id, and it skips operations that the replica already holds. Entries
+/// that a restarted applier fetches again are below the frontier, so they are
+/// not sent twice.
+///
+/// Call it with no storage lock held, after the batch is visible to reads.
+fn deliver_to_subscribers(handles: &ReplicaStorageHandles, newest_commit: Timestamp) {
+    let mut frontier = handles.changefeed.lock_replica_frontier();
+    let delivered = frontier.unwrap_or_else(|| Timestamp::from(0));
+    if newest_commit <= delivered {
+        return;
+    }
+    if handles.changefeed.has_subscribers()
+        && let Ok(window) = TimeRange::new(delivered, TIMESTAMP_MAX)
+    {
+        let mut changes = handles.historical.read().collect_changes(
+            &window,
+            None,
+            None,
+            Some(ChangeCursor::max_at(delivered)),
+            usize::MAX,
+        );
+        changes.sort_unstable_by_key(|change| change.cursor);
+        let records: Vec<ChangeRecord> = changes.into_iter().map(|c| c.into_record()).collect();
+        // The ticket keeps the order with a local commit from before this node
+        // became a replica.
+        handles.changefeed.reserve_emit_ticket().submit(records);
+    }
+    *frontier = Some(newest_commit);
 }
 
 /// Find the index of the last entry in `entries` that completes a frame:
@@ -353,6 +397,42 @@ fn max_applied_timestamp(applied: &[WalEntry]) -> Option<Timestamp> {
         }
     }
     max_ts
+}
+
+/// The newest timestamp that `applied` can record a version at: the commit
+/// timestamp of a frame, or the own timestamp of a data op outside a frame.
+///
+/// Unlike [`max_applied_timestamp`], it ignores the append time of framed data
+/// ops and control ops. That time is not a commit, and it can be later than the
+/// next commit, which the changefeed would then skip.
+fn newest_commit_timestamp(applied: &[WalEntry]) -> Option<Timestamp> {
+    let mut in_frame = false;
+    let mut newest = None;
+    for entry in applied {
+        let recorded_at = match &entry.operation {
+            WalOperation::BeginTx { .. } => {
+                in_frame = true;
+                None
+            }
+            WalOperation::CommitTx {
+                commit_timestamp, ..
+            } => {
+                in_frame = false;
+                Some(*commit_timestamp)
+            }
+            WalOperation::Checkpoint { .. }
+            | WalOperation::DeclareUniqueConstraint { .. }
+            | WalOperation::DropUniqueConstraint { .. }
+            | WalOperation::AbortTx { .. } => {
+                in_frame = false;
+                None
+            }
+            _ if entry.framed && in_frame => None,
+            _ => Some(entry.timestamp),
+        };
+        newest = newest.max(recorded_at);
+    }
+    newest
 }
 
 #[cfg(test)]

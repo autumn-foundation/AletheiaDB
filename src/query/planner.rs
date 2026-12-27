@@ -75,7 +75,7 @@ use super::metric::{exact_metric, index_metric};
 use super::plan::{LogicalOp, LogicalPlan, OptionalStep, ScanOp, TemporalContext, UnaryOp};
 
 pub use cost::{Cost, CostModel};
-pub use physical::{PhysicalOp, PhysicalPlan};
+pub use physical::{PhysicalOp, PhysicalPlan, ReadTime};
 pub use rules::OptimizationRule;
 pub use stats::Statistics;
 
@@ -89,6 +89,46 @@ const DEFAULT_PROPERTY_SCAN_ROWS: usize = 100;
 
 /// Fallback maximum traversal depth when the query specifies unbounded (`Variable`) depth.
 const DEFAULT_MAX_TRAVERSAL_DEPTH: usize = 10;
+
+/// The point or valid-time range at which node lookups, label scans and
+/// traversals read history, or `None` for the current state.
+///
+/// `to_logical_plan` has already set a missing dimension to "now" (see
+/// `TemporalContext::pin_missing_to_now`).
+///
+/// # Errors
+///
+/// Returns `UnsupportedFeature` for a transaction-time range
+/// (`FOR SYSTEM_TIME BETWEEN`, reachable through the SQL:2011 parser and
+/// `QueryBuilder`). It has no lowering, and the current state would be a wrong
+/// answer.
+fn read_time(temporal: Option<&TemporalContext>) -> Result<Option<ReadTime>> {
+    let Some(ctx) = temporal else {
+        return Ok(None);
+    };
+    if let Some((valid_time, transaction_time)) = ctx.as_of_tuple() {
+        return Ok(Some(ReadTime::At {
+            valid_time,
+            transaction_time,
+        }));
+    }
+    if let Some(valid_range) = ctx.valid_time_between {
+        return Ok(Some(ReadTime::During {
+            valid_range,
+            transaction_time: ctx
+                .transaction_time_as_of
+                .unwrap_or_else(crate::core::temporal::time::now),
+        }));
+    }
+    if ctx.transaction_time_between.is_some() {
+        return Err(Error::Query(QueryError::UnsupportedFeature {
+            feature: "transaction-time range (FOR SYSTEM_TIME BETWEEN) is not supported; use \
+                      AS OF SYSTEM_TIME for a point-in-time transaction-time query"
+                .to_string(),
+        }));
+    }
+    Ok(None)
+}
 
 /// Resolve the effective maximum traversal depth for a [`TraversalDepth`],
 /// clamping the unbounded upper cases to [`DEFAULT_MAX_TRAVERSAL_DEPTH`].
@@ -297,7 +337,14 @@ impl QueryPlanner {
         }
 
         // Check if it is a source operation (starts a new pipeline)
-        if let Some(source_op) = self.apply_source_op(op)? {
+        if let Some(mut source_op) = self.apply_source_op(op)? {
+            // A vector search right after a label scan searches that label
+            // (Issue #4168).
+            if let LogicalOp::Scan(ScanOp::VectorSearch { label_filter, .. }) = &mut source_op
+                && let Some(LogicalOp::Scan(ScanOp::NodeScan { label, .. })) = current
+            {
+                *label_filter = label;
+            }
             return Ok(source_op);
         }
 
@@ -486,6 +533,21 @@ impl QueryPlanner {
                 input,
             )),
 
+            QueryOp::ScoreBySimilarity {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+            } => Ok(LogicalOp::unary(
+                UnaryOp::VectorScore {
+                    embedding: embedding.clone(),
+                    property_key: property_key.clone(),
+                    metric: *metric,
+                    score_alias: score_alias.clone(),
+                },
+                input,
+            )),
+
             // Filter operations
             QueryOp::Filter(predicate) => {
                 Ok(LogicalOp::unary(UnaryOp::Filter(predicate.clone()), input))
@@ -582,6 +644,7 @@ impl QueryPlanner {
             QueryOp::Variables(_) => "Variables",
             QueryOp::Sort { .. } => "Sort",
             QueryOp::RankBySimilarity { .. } => "RankBySimilarity",
+            QueryOp::ScoreBySimilarity { .. } => "ScoreBySimilarity",
             QueryOp::GetEdges { .. } => "GetEdges",
             _ => "Operation",
         };
@@ -763,15 +826,16 @@ impl QueryPlanner {
         })
     }
 
-    /// Lower a vector search whose metric the index does not have.
+    /// Lower a vector search that the index cannot answer: the index has
+    /// another metric, or the search is `AS OF` a time within one label.
     ///
     /// An HNSW index finds neighbors for its own metric only, so a re-score of
-    /// its candidates can miss the nearest ones. The search scans the nodes
-    /// and scores each one instead.
+    /// its candidates can miss the nearest ones. The temporal vector index does
+    /// not know labels. The search scans the nodes and scores each one instead.
     fn exact_vector_search(
         &self,
         scan: &ScanOp,
-        metric: DistanceMetric,
+        metric: Option<DistanceMetric>,
         config: &HnswConfig,
         property_key: String,
         temporal: &Option<TemporalContext>,
@@ -787,11 +851,12 @@ impl QueryPlanner {
                 message: "exact vector search needs a vector search".to_string(),
             }));
         };
-        let Some(metric) = exact_metric(metric) else {
+        let Some(metric) = metric.and_then(exact_metric) else {
+            let name = metric.map_or_else(|| "custom metric".to_string(), |m| format!("{m:?}"));
             return Err(Error::Query(QueryError::UnsupportedFeature {
                 feature: format!(
-                    "{metric:?} search on '{property_key}', whose vector index has another \
-                     metric; exact search supports cosine, euclidean and dot product"
+                    "{name} search on '{property_key}', which its vector index cannot answer; \
+                     exact search supports cosine, euclidean and dot product"
                 ),
             }));
         };
@@ -832,77 +897,61 @@ impl QueryPlanner {
         temporal: &Option<TemporalContext>,
     ) -> Result<PhysicalOp> {
         match scan {
-            ScanOp::NodeLookup(ids) => {
-                if let Some((valid_time, tx_time)) =
-                    temporal.as_ref().and_then(|ctx| ctx.as_of_tuple())
-                {
-                    let use_batch = self.cost_model.should_use_batch_temporal_lookup(ids.len());
-                    return Ok(PhysicalOp::TemporalNodeLookup {
-                        node_ids: ids.clone(),
-                        valid_time,
-                        transaction_time: tx_time,
-                        use_batch,
-                    });
-                }
-                Ok(PhysicalOp::NodeLookup {
+            ScanOp::NodeLookup(ids) => Ok(match read_time(temporal.as_ref())? {
+                None => PhysicalOp::NodeLookup {
                     node_ids: ids.clone(),
-                })
-            }
+                },
+                Some(ReadTime::At {
+                    valid_time,
+                    transaction_time,
+                }) => PhysicalOp::TemporalNodeLookup {
+                    node_ids: ids.clone(),
+                    valid_time,
+                    transaction_time,
+                    use_batch: self.cost_model.should_use_batch_temporal_lookup(ids.len()),
+                },
+                Some(ReadTime::During {
+                    valid_range,
+                    transaction_time,
+                }) => PhysicalOp::TemporalNodeRangeLookup {
+                    node_ids: ids.clone(),
+                    valid_range,
+                    transaction_time,
+                },
+            }),
 
+            // Bi-temporal label scans (Issues #550/#551/#552). A label scan
+            // under a temporal context must reconstruct history instead of
+            // reading current storage -- otherwise
+            // `MATCH (n:Label) AS OF T RETURN n` silently returns present-day
+            // data.
             ScanOp::NodeScan {
                 label,
                 estimated_rows,
-            } => {
-                // Bi-temporal label scans (Issues #550/#551/#552). When the query
-                // carries a temporal context the label scan must reconstruct
-                // history instead of reading current storage -- otherwise
-                // `MATCH (n:Label) AS OF T RETURN n` silently returns present-day
-                // data. When no temporal context is present the fast current-state
-                // path below is 100% unchanged.
-                if let Some(ctx) = temporal.as_ref() {
-                    // Point-in-time (`AS OF`). `to_logical_plan` has already
-                    // resolved a missing dimension to "now".
-                    if let Some((valid_time, transaction_time)) = ctx.as_of_tuple() {
-                        return Ok(PhysicalOp::TemporalNodeScan {
-                            label: label.clone(),
-                            valid_time,
-                            transaction_time,
-                        });
-                    }
-                    // Valid-time range (`BETWEEN ... AND ...`): every version whose
-                    // valid interval overlaps the range, observed at the current
-                    // transaction time (or an explicit system-time anchor).
-                    if let Some(range) = ctx.valid_time_between {
-                        let transaction_time = ctx
-                            .transaction_time_as_of
-                            .unwrap_or_else(crate::core::temporal::time::now);
-                        return Ok(PhysicalOp::TemporalNodeRangeScan {
-                            label: label.clone(),
-                            valid_from: range.start(),
-                            valid_to: range.end(),
-                            transaction_time,
-                        });
-                    }
-                    // A transaction-time RANGE (`FOR SYSTEM_TIME BETWEEN ...`,
-                    // reachable via the SQL:2011 parser / `QueryBuilder`) has no
-                    // label-scan lowering yet. Reject it with a structured error
-                    // rather than silently falling through to the current-state
-                    // `NodeScan` below (which would return present-day data -- the
-                    // exact bug class this PR fixes, for the tx-range dimension).
-                    if ctx.transaction_time_between.is_some() {
-                        return Err(Error::Query(QueryError::UnsupportedFeature {
-                            feature: "transaction-time range scan (FOR SYSTEM_TIME BETWEEN) on a \
-                                      label scan is not supported; use AS OF SYSTEM_TIME for a \
-                                      point-in-time transaction-time query"
-                                .to_string(),
-                        }));
-                    }
-                }
-                Ok(PhysicalOp::NodeScan {
+            } => Ok(match read_time(temporal.as_ref())? {
+                None => PhysicalOp::NodeScan {
                     label: label.clone(),
                     estimated_rows: estimated_rows.unwrap_or(DEFAULT_SCAN_ESTIMATED_ROWS),
-                })
-            }
+                },
+                Some(ReadTime::At {
+                    valid_time,
+                    transaction_time,
+                }) => PhysicalOp::TemporalNodeScan {
+                    label: label.clone(),
+                    valid_time,
+                    transaction_time,
+                },
+                // Every version whose valid interval overlaps the range.
+                Some(ReadTime::During {
+                    valid_range,
+                    transaction_time,
+                }) => PhysicalOp::TemporalNodeRangeScan {
+                    label: label.clone(),
+                    valid_from: valid_range.start(),
+                    valid_to: valid_range.end(),
+                    transaction_time,
+                },
+            }),
 
             ScanOp::EdgeScan {
                 edge_type,
@@ -926,6 +975,24 @@ impl QueryPlanner {
                     && let Some(config) = self.search_index_config(&property, as_of.is_some())
                     && index_metric(&config) != Some(metric)
                 {
+                    return self.exact_vector_search(
+                        scan,
+                        Some(metric),
+                        &config,
+                        property,
+                        temporal,
+                    );
+                }
+
+                // The temporal vector index would count nodes of other labels
+                // toward `k`.
+                if label_filter.is_some()
+                    && as_of.is_some()
+                    && let Some(config) = self
+                        .search_index_config(&property, true)
+                        .or_else(|| self.search_index_config(&property, false))
+                {
+                    let metric = metric.or_else(|| index_metric(&config));
                     return self.exact_vector_search(scan, metric, &config, property, temporal);
                 }
 
@@ -1083,8 +1150,7 @@ impl QueryPlanner {
                 labels,
                 depth,
             } => {
-                // Extract temporal context for edge filtering during traversal
-                let temporal_ctx = temporal.as_ref().and_then(|ctx| ctx.as_of_tuple());
+                let temporal_ctx = read_time(temporal.as_ref())?;
                 Ok(PhysicalOp::IndexedTraversal {
                     input: Box::new(input),
                     direction: *direction,
@@ -1128,6 +1194,19 @@ impl QueryPlanner {
                     score_alias: score_alias.clone(),
                 })
             }
+
+            UnaryOp::VectorScore {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+            } => Ok(PhysicalOp::VectorScore {
+                input: Box::new(input),
+                embedding: embedding.clone(),
+                property_key: property_key.clone(),
+                metric: *metric,
+                score_alias: score_alias.clone(),
+            }),
 
             // A lone Sort (not part of a chain intercepted by the fold in
             // `to_physical_op`) lowers to a single-key multi-key Sort.
@@ -1197,9 +1276,8 @@ impl QueryPlanner {
                     )?,
                     _ => input,
                 };
-                // Mirror UnaryOp::Traverse: extract the temporal context for
-                // edge filtering inside optional traversal steps.
-                let temporal_ctx = temporal.as_ref().and_then(|ctx| ctx.as_of_tuple());
+                // Optional hops read the same time as `UnaryOp::Traverse`.
+                let temporal_ctx = read_time(temporal.as_ref())?;
                 let physical_steps = steps
                     .iter()
                     .map(|step| match step {

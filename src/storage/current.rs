@@ -1617,7 +1617,6 @@ impl CurrentStorage {
     /// Such a predicate runs under the read lock of the index. A replica apply
     /// holds the gate while it writes to the index, so a gated read here could
     /// deadlock with it.
-    #[cfg(feature = "mcp-server")]
     #[inline]
     pub(crate) fn node_has_label_ungated(
         &self,
@@ -1738,8 +1737,8 @@ impl CurrentStorage {
         let stats = self.get_or_create_filter_stats(label);
         let multiplier = stats.get_adaptive_multiplier();
         let candidates = ((k as f64 * multiplier) as usize)
-            .max(k + MIN_ABSOLUTE_OVERFETCH)
-            .min(k + MAX_ABSOLUTE_OVERFETCH);
+            .max(k.saturating_add(MIN_ABSOLUTE_OVERFETCH))
+            .min(k.saturating_add(MAX_ABSOLUTE_OVERFETCH));
 
         (candidates, stats)
     }
@@ -2570,6 +2569,19 @@ impl CurrentStorage {
         Ok(())
     }
 
+    /// Make the vector snapshots that the anchors of the commit at
+    /// `commit_time` asked for (Issue #4227).
+    ///
+    /// Call it for every commit, also one with no vector, when all its writes
+    /// are applied. Hold the `historical` write guard, so that no vector of a
+    /// later commit gets into the snapshot.
+    pub(crate) fn create_requested_vector_snapshots(&self, commit_time: Timestamp) -> Result<()> {
+        for (_, index) in self.collect_temporal_vector_indexes() {
+            index.create_requested_snapshot(commit_time)?;
+        }
+        Ok(())
+    }
+
     /// Collect `(property_name, index)` pairs for all enabled temporal vector indexes.
     ///
     /// Snapshots the DashMap into a `Vec` so callers never invoke index operations
@@ -2776,16 +2788,16 @@ impl CurrentStorage {
     /// Returns the IDs of all nodes with the given label.
     /// This is more memory-efficient than `get_nodes_by_label` when only IDs are needed,
     /// as it avoids cloning the full node data.
+    ///
+    /// Cost is O(M), M = nodes with the label (label index). A node that was
+    /// deleted or relabelled before the call is never returned. The result is
+    /// not a point-in-time snapshot under concurrent writes.
     pub fn get_node_ids_by_label(&self, label: &str) -> Vec<NodeId> {
         let label_id = match crate::core::interning::GLOBAL_INTERNER.get_id(label) {
             Some(id) => id,
             None => return Vec::new(),
         };
-        self.indexes
-            .iter_nodes()
-            .filter(|n| n.label == label_id)
-            .map(|n| n.id)
-            .collect()
+        self.indexes.node_ids_by_label(label_id)
     }
 
     /// Collect one bounded page of live node ids for a chunked full scan

@@ -6,10 +6,21 @@ use crate::core::id::NodeId;
 use crate::core::temporal::Timestamp;
 use crate::db::AletheiaDB;
 use crate::query::builder::state::Initial;
-use crate::query::executor::ExecutionConfig;
+use crate::query::executor::{ExecutionConfig, PagePosition, QueryPage, is_splittable};
 use crate::query::limits::QueryResourceLimits;
+use crate::query::plan::TemporalContext;
 use crate::query::{Query, QueryBuilder, QueryExecutor, QueryPlanner, QueryResults};
 use std::sync::Arc;
+
+/// The snapshot of a split cursor scan, and the start-node ids of each part.
+pub(crate) type QueryScanSplit = ((Timestamp, Timestamp), Vec<std::ops::Range<u64>>);
+
+/// A planned cursor scan: what every page of it runs, and at which snapshot.
+struct QueryScanPlan {
+    snapshot: (Timestamp, Timestamp),
+    scope: crate::core::namespace::NamespaceScope,
+    plan: crate::query::planner::physical::PhysicalPlan,
+}
 
 impl AletheiaDB {
     /// Execute a Cypher-like AletheiaDB Query Language (AQL) string.
@@ -239,6 +250,118 @@ impl AletheiaDB {
         self.execute_query_with_resolved_limits(query, resolved_limits)
     }
 
+    /// Run one page of a cursor scan over `query`, up to `limit` rows.
+    ///
+    /// `start` is `None` for the first page. The first page pins the query to
+    /// its `AS OF` point, or to now, and the result carries that point. Each
+    /// later page gives it back in `start` with the position. `programmatic`
+    /// is the namespace scope of the call, reconciled with the query's own
+    /// clause as in [`execute_aql_reconciled`](Self::execute_aql_reconciled).
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedFeature` for a query that cannot resume at a node (see
+    /// [`QueryExecutor::execute_page`]) or that reads a time range. Otherwise
+    /// as [`execute_query`](Self::execute_query).
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn execute_query_page(
+        &self,
+        query: Query,
+        programmatic: Option<crate::core::namespace::NamespaceScope>,
+        start: Option<((Timestamp, Timestamp), PagePosition)>,
+        limit: usize,
+        limits: QueryResourceLimits,
+    ) -> Result<((Timestamp, Timestamp), QueryPage)> {
+        let (snapshot, position) = start.unzip();
+        let result = self
+            .plan_query_scan(query, programmatic, snapshot)
+            .and_then(|scan| {
+                let page = self
+                    .limited_executor(limits)
+                    .with_namespace_scope(scan.scope)
+                    .execute_page(scan.plan, position, limit)?;
+                Ok((scan.snapshot, page))
+            });
+        result.record_error_metric()
+    }
+
+    /// Split a cursor scan over `query` into at most `parts` scans that can
+    /// run in parallel, and return their snapshot and the ids of the start
+    /// nodes that each one covers. Together they give every row of the query
+    /// once. There is one range when the query starts at given nodes.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedFeature` for a query with `SKIP` or `LIMIT`. Otherwise as
+    /// [`execute_query_page`](Self::execute_query_page).
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn split_query_scan(
+        &self,
+        query: Query,
+        programmatic: Option<crate::core::namespace::NamespaceScope>,
+        parts: usize,
+    ) -> Result<QueryScanSplit> {
+        let result = self
+            .plan_query_scan(query, programmatic, None)
+            .and_then(|scan| {
+                let parts = if is_splittable(scan.plan.root)? {
+                    parts
+                } else {
+                    1
+                };
+                Ok((scan.snapshot, self.split_node_ids(parts)))
+            });
+        result.record_error_metric()
+    }
+
+    /// Plan a cursor scan at `snapshot`, or at the snapshot its first page
+    /// pins.
+    fn plan_query_scan(
+        &self,
+        mut query: Query,
+        programmatic: Option<crate::core::namespace::NamespaceScope>,
+        snapshot: Option<(Timestamp, Timestamp)>,
+    ) -> Result<QueryScanPlan> {
+        let scope =
+            crate::core::namespace::reconcile_namespace_scope(programmatic, query.scope.take())?;
+        self.validate_scope(&scope)?;
+
+        let snapshot = match snapshot {
+            Some(snapshot) => snapshot,
+            None => {
+                let context = query.temporal_context.clone().unwrap_or_default();
+                context.snapshot_point(self.stable_now()?).ok_or_else(|| {
+                    QueryError::UnsupportedFeature {
+                        feature: "cursor paging over a time range (BETWEEN); use AS OF, or run \
+                                  the query without use_cursor"
+                            .to_string(),
+                    }
+                })?
+            }
+        };
+        query.temporal_context = Some(TemporalContext::as_of(snapshot.0, snapshot.1));
+
+        let planner = QueryPlanner::new(Arc::clone(&self.stats), Arc::clone(&self.current));
+        Ok(QueryScanPlan {
+            snapshot,
+            scope,
+            plan: planner.plan(query)?,
+        })
+    }
+
+    /// An executor over this database's storage that enforces `limits`.
+    fn limited_executor(&self, limits: QueryResourceLimits) -> QueryExecutor {
+        QueryExecutor::with_config(
+            Arc::clone(&self.current),
+            Arc::clone(&self.historical),
+            ExecutionConfig {
+                limits,
+                counters: Some(Arc::clone(&self.limit_counters)),
+                ..ExecutionConfig::default()
+            },
+        )
+    }
+
     /// Plan and execute a query under already-resolved engine-lane resource
     /// limits (Issue #3368), skipping [`execute_query`](Self::execute_query)'s
     /// own DB-config-override resolution step.
@@ -286,15 +409,7 @@ impl AletheiaDB {
             let physical_plan = planner.plan(query)?;
 
             // Execute the plan
-            let mut executor = QueryExecutor::with_config(
-                Arc::clone(&self.current),
-                Arc::clone(&self.historical),
-                ExecutionConfig {
-                    limits,
-                    counters: Some(Arc::clone(&self.limit_counters)),
-                    ..ExecutionConfig::default()
-                },
-            );
+            let mut executor = self.limited_executor(limits);
             if let Some(scope) = scope {
                 executor = executor.with_namespace_scope(scope);
             }

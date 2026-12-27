@@ -2195,6 +2195,19 @@ fn test_get_node_ids_by_label() {
 
     let nonexistent_ids = storage.get_node_ids_by_label("Nonexistent");
     assert_eq!(nonexistent_ids.len(), 0);
+
+    // A relabelled node moves to its new label.
+    let mut node = storage.get_node(n2).unwrap();
+    node.label = GLOBAL_INTERNER.intern("Company").unwrap();
+    storage.update_node_direct(node, 5000.into()).unwrap();
+    assert_eq!(storage.get_node_ids_by_label("Person"), vec![n1]);
+    let mut company_ids = storage.get_node_ids_by_label("Company");
+    company_ids.sort();
+    assert_eq!(company_ids, vec![n2, n3]);
+
+    // A deleted node is gone.
+    storage.delete_node(n1).unwrap();
+    assert!(storage.get_node_ids_by_label("Person").is_empty());
 }
 
 /// Issue #450: the property-less `find_similar_in_range` must error when no

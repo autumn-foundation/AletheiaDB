@@ -451,6 +451,10 @@ impl CostModel {
                 self.estimate_temporal_lookup(stats.node_count().max(1), true, stats)
             }
 
+            PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
+                self.estimate_temporal_lookup(node_ids.len(), true, stats)
+            }
+
             PhysicalOp::TemporalVectorSearch { k, .. } => {
                 self.estimate_temporal_vector_search(*k, stats)
             }
@@ -503,6 +507,7 @@ impl CostModel {
 
             PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input }
             | PhysicalOp::Count { input }
@@ -565,6 +570,9 @@ impl CostModel {
             // scan can emit several rows per node, so nudge its estimate up.
             PhysicalOp::TemporalNodeScan { .. } => stats.node_count(),
             PhysicalOp::TemporalNodeRangeScan { .. } => stats.node_count().saturating_mul(2),
+            PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
+                node_ids.len().saturating_mul(2)
+            }
             PhysicalOp::TemporalVectorSearch { k, .. } => *k,
             PhysicalOp::IndexedTraversal { input, depth, .. } => {
                 let input_card = self.estimate_cardinality(input, stats);
@@ -589,6 +597,7 @@ impl CostModel {
             PhysicalOp::Sort { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. } => self.estimate_cardinality(input, stats),
             PhysicalOp::Distinct { input } => {
                 // Assume default distinct ratio
@@ -705,7 +714,7 @@ impl CostModel {
                 * self.operation_costs.hnsw_log_factor
                 * filter_overhead,
             io: 0.0,
-            memory: k * std::mem::size_of::<(u64, f32)>(),
+            memory: k.saturating_mul(std::mem::size_of::<(u64, f32)>()),
             network: 0.0,
         }
     }

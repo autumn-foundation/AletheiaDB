@@ -1091,3 +1091,179 @@ fn as_of_pinned_cache_is_stable_across_later_writes() {
         "an as_of-pinned report is immutable: later writes must not change it (cached or not)"
     );
 }
+
+// ---- Issue #4204: stating the same record again is not a change --------------
+
+/// The restated facts of these tests: `Paris` from `T0`, written again on each
+/// of the next five days, then read on day 35.
+fn restated_person(db: &AletheiaDB, clock: &mut SimulatedClock) -> NodeId {
+    let id = make_person(db, "Paris", T0);
+    for day in 1..=5 {
+        clock.jump_to(T0 + day * DAY_US);
+        set_city(db, id, "Paris", T0 + day * DAY_US);
+    }
+    clock.jump_to(T0 + 35 * DAY_US);
+    id
+}
+
+#[test]
+fn restating_a_record_does_not_end_its_lifespan() {
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let db = AletheiaDB::new().expect("db");
+    restated_person(&db, &mut clock);
+
+    let stats = db
+        .knowledge_half_life(
+            Cohort::NodeLabel("Person".into()),
+            &HalfLifeOptions::new().with_min_events(1),
+        )
+        .expect("stats");
+    assert_eq!((stats.event_count, stats.censored_count), (0, 1));
+    assert_eq!(stats.half_life, None);
+}
+
+#[test]
+fn restating_an_edge_does_not_end_its_lifespan() {
+    use aletheiadb::api::transaction::{WriteOps, WriteRequestOptions};
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let db = AletheiaDB::new().expect("db");
+    let a = make_person(&db, "Paris", T0);
+    let b = make_person(&db, "Lyon", T0);
+    let from = |day: i64| WriteRequestOptions::new().with_valid_from(ts(T0 + day * DAY_US));
+    let edge = db
+        .write(|tx| tx.create_edge_with_options(a, b, "KNOWS", props("Paris"), from(0)))
+        .expect("create edge");
+    clock.jump_to(T0 + DAY_US);
+    db.write(|tx| tx.update_edge_with_options(edge, props("Paris"), from(1)))
+        .expect("restate edge");
+    clock.jump_to(T0 + 4 * DAY_US);
+    db.write(|tx| tx.update_edge_with_options(edge, props("Lyon"), from(4)))
+        .expect("change edge");
+
+    let stats = db
+        .knowledge_half_life(
+            Cohort::EdgeType("KNOWS".into()),
+            &HalfLifeOptions::new().with_min_events(1),
+        )
+        .expect("stats");
+    assert_eq!((stats.event_count, stats.censored_count), (1, 1));
+    assert_eq!(stats.half_life, Some(days(4)));
+}
+
+#[test]
+fn a_change_after_restatements_ends_one_lifespan_from_the_first_statement() {
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let db = AletheiaDB::new().expect("db");
+    let id = restated_person(&db, &mut clock);
+    set_city(&db, id, "Lyon", T0 + 35 * DAY_US);
+
+    let stats = db
+        .knowledge_half_life(
+            Cohort::NodeLabel("Person".into()),
+            &HalfLifeOptions::new().with_min_events(1),
+        )
+        .expect("stats");
+    assert_eq!((stats.event_count, stats.censored_count), (1, 1));
+    assert_eq!(stats.half_life, Some(days(35)));
+}
+
+#[test]
+fn age_runs_from_when_the_fact_began_not_from_its_last_restatement() {
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let db = AletheiaDB::new().expect("db");
+    let id = restated_person(&db, &mut clock);
+
+    let options = HalfLifeOptions::default();
+    let score = db
+        .fact_freshness(EntityId::Node(id), &options)
+        .expect("freshness");
+    assert_eq!(score.age, days(35));
+
+    let ages = |cohort| {
+        let threshold = StalenessThreshold::AbsoluteAge(Duration::ZERO);
+        let page = db
+            .staleness_inventory(cohort, threshold, 0, 10, &options)
+            .expect("staleness");
+        page.entries.iter().map(|e| e.age).collect::<Vec<_>>()
+    };
+    let city = || Cohort::NodeProperty {
+        label: "Person".into(),
+        key: "city".into(),
+    };
+    assert_eq!(ages(Cohort::NodeLabel("Person".into())), [days(35)]);
+    assert_eq!(ages(city()), [days(35)]);
+
+    // A change to another property is a new record, but the same `city`.
+    let job = PropertyMapBuilder::new().insert("job", "baker").build();
+    db.update_node_with_valid_time(id, job, Some(ts(T0 + 30 * DAY_US)))
+        .expect("update job");
+    assert_eq!(ages(Cohort::NodeLabel("Person".into())), [days(5)]);
+    assert_eq!(ages(city()), [days(35)]);
+}
+
+fn days(n: u64) -> Duration {
+    Duration::from_secs(n * 86_400)
+}
+
+// ---- Backdated corrections (Issue #4195) -------------------------------------
+
+#[test]
+fn backdated_correction_does_not_end_the_current_fact() {
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let db = AletheiaDB::new().expect("db");
+
+    let id = make_person(&db, "Paris", T0);
+    clock.jump_to(T0 + 20 * DAY_US);
+    set_city(&db, id, "Lyon", T0 + 10 * DAY_US);
+    set_city(&db, id, "Paris-fixed", T0);
+    // A write that leaves `city` alone.
+    db.update_node_with_valid_time(
+        id,
+        PropertyMapBuilder::new().insert("job", "chef").build(),
+        Some(ts(T0 + 15 * DAY_US)),
+    )
+    .expect("update job");
+    // A key stated only for the past has no running lifespan.
+    db.update_node_with_valid_time(
+        id,
+        PropertyMapBuilder::new().insert("nick", "P").build(),
+        Some(ts(T0)),
+    )
+    .expect("backfill nick");
+
+    let counts = |cohort| {
+        let stats = db
+            .knowledge_half_life(cohort, &HalfLifeOptions::default())
+            .expect("stats");
+        (stats.event_count, stats.censored_count)
+    };
+    let property = |key: &str| Cohort::NodeProperty {
+        label: "Person".into(),
+        key: key.into(),
+    };
+    // Paris -> Lyon, then the job change; the last state is still open.
+    assert_eq!(counts(Cohort::NodeLabel("Person".into())), (2, 1));
+    assert_eq!(counts(property("city")), (1, 1));
+    assert_eq!(counts(property("nick")), (0, 0));
+
+    // The current fact dates from day 15, not from the backdated write.
+    let fresh = db
+        .fact_freshness(EntityId::Node(id), &HalfLifeOptions::default())
+        .expect("freshness");
+    assert_eq!(fresh.age, Duration::from_secs(5 * 86_400));
+    let page = db
+        .staleness_inventory(
+            Cohort::NodeLabel("Person".into()),
+            StalenessThreshold::AbsoluteAge(Duration::from_secs(6 * 86_400)),
+            0,
+            10,
+            &HalfLifeOptions::default(),
+        )
+        .expect("inventory");
+    assert_eq!(page.total_matching, 0);
+}

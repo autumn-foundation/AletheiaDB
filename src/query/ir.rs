@@ -138,6 +138,21 @@ pub enum QueryOp {
         score_alias: Option<String>,
     },
 
+    /// Give each row the similarity of its node to a vector. Unlike
+    /// [`RankBySimilarity`](Self::RankBySimilarity), it keeps every row and
+    /// their order: a row whose node has no usable vector gets a null score.
+    /// It needs no vector index.
+    ScoreBySimilarity {
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
+        /// Column that also gets the score, if any
+        score_alias: Option<String>,
+    },
+
     // === Temporal Operations ===
     /// Query at a specific point in time (bi-temporal)
     AsOf {

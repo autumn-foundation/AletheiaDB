@@ -268,8 +268,18 @@ pub(crate) fn replay_entries_into_storage_with_constraints(
         logged_ids,
         constraint_registry,
     );
-    for (operation, commit_timestamp) in resolved {
+    // On a replica the temporal vector indexes are live. The snapshot that an
+    // anchor asked for must hold the whole commit, so make it after the last
+    // operation with that commit time (Issue #4227).
+    let mut operations = resolved.into_iter().peekable();
+    while let Some((operation, commit_timestamp)) = operations.next() {
         replayer.apply(operation, commit_timestamp)?;
+        if operations
+            .peek()
+            .is_none_or(|(_, next)| *next != commit_timestamp)
+        {
+            current.create_requested_vector_snapshots(commit_timestamp)?;
+        }
     }
 
     let (max_node_id, max_edge_id, next_version_id) = replayer.finish();

@@ -205,6 +205,9 @@ pub struct ListNodesQuery {
     pub priority_properties: Option<Vec<String>>,
     /// #3360: request a snapshot-anchored cursor on the first page.
     pub use_cursor: Option<bool>,
+    /// Split the scan: the first call returns up to this many `cursors` that
+    /// can be read at the same time, and no rows.
+    pub parallel: Option<u64>,
     /// #3360: opaque continuation token from a prior page (passed back alone).
     pub cursor: Option<String>,
     /// #3349: namespace read scope — a single name, a comma-separated union
@@ -296,6 +299,7 @@ pub async fn list_nodes(
         opts.priority_properties,
     );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
+    insert_opt(&mut args, "parallel", opts.parallel.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
     insert_opt(
         &mut args,
@@ -523,6 +527,9 @@ pub struct FindNodesAtTimeQuery {
     pub priority_properties: Option<Vec<String>>,
     /// #3360: request a snapshot-anchored cursor on the first page.
     pub use_cursor: Option<bool>,
+    /// Split the scan: the first call returns up to this many `cursors` that
+    /// can be read at the same time, and no rows.
+    pub parallel: Option<u64>,
     /// #3360: opaque continuation token from a prior page (passed back alone).
     pub cursor: Option<String>,
     /// #3349: namespace read scope — a JSON string (single name or `all`) or an
@@ -591,6 +598,7 @@ pub async fn find_nodes_at_time(
         opts.priority_properties,
     );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
+    insert_opt(&mut args, "parallel", opts.parallel.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
     insert_opt(&mut args, "namespace", opts.namespace);
     tool_json(server.dispatch_tool_json("find_nodes_at_time", Value::Object(args)))

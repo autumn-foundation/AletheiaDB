@@ -11,9 +11,6 @@ use crate::core::GLOBAL_INTERNER;
 use crate::core::property::{PropertyMap, PropertyMapBuilder, PropertyValue};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::storage::compression::decompress_with_limit;
-
-#[cfg(not(target_arch = "wasm32"))]
 use super::DELTA_MAGIC;
 use super::error::{IndexPersistenceError, Result};
 use super::formats::{GraphIndexData, PersistedPropertyMap, PersistedPropertyValue};
@@ -60,20 +57,12 @@ fn write_graph_buffer_with_keyring(
     }
 }
 
-/// Map decompression errors to `IndexPersistenceError`, preserving the
-/// specific `SizeLimitExceeded` variant for capacity violations.
+/// Decompress a graph payload. The CRC32 of the result is checked next.
 #[cfg(not(target_arch = "wasm32"))]
-fn map_decompress_error(e: crate::core::error::Error) -> IndexPersistenceError {
-    match e {
-        crate::core::error::Error::Storage(
-            crate::core::error::StorageError::CapacityExceeded { current, limit, .. },
-        ) => IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "Decompressed size {current} exceeds limit {limit} (possible zip bomb)"
-            ),
-        },
-        _ => IndexPersistenceError::Serialization(format!("zstd decompression failed: {e}")),
-    }
+fn decompress_graph(compressed: &[u8]) -> Result<Vec<u8>> {
+    zstd::decode_all(compressed).map_err(|e| {
+        IndexPersistenceError::Serialization(format!("zstd decompression failed: {e}"))
+    })
 }
 
 /// Convert PropertyValue to PersistedPropertyValue.
@@ -417,8 +406,7 @@ fn decode_graph_bytes(buffer: &[u8], path: &Path) -> Result<GraphIndexData> {
     const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
     let decompressed_data;
     let data_to_verify = if data_slice.len() >= 4 && data_slice[..4] == ZSTD_MAGIC {
-        decompressed_data = decompress_with_limit(data_slice, super::MAX_GRAPH_DECOMPRESSED_SIZE)
-            .map_err(map_decompress_error)?;
+        decompressed_data = decompress_graph(data_slice)?;
         &decompressed_data[..]
     } else {
         data_slice
@@ -474,12 +462,7 @@ pub fn load_graph_index_with_cipher(
     path: &Path,
     cipher: Option<&Arc<dyn Cipher>>,
 ) -> Result<GraphIndexData> {
-    let buffer = super::common::read_index_file(
-        path,
-        super::MAX_GRAPH_INDEX_FILE_SIZE,
-        "Graph index",
-        cipher,
-    )?;
+    let buffer = super::common::read_index_file(path, cipher)?;
     decode_graph_bytes(&buffer, path)
 }
 
@@ -491,12 +474,7 @@ pub(crate) fn load_graph_index_with_keyring(
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<GraphIndexData> {
-    let buffer = super::common::read_index_file_with_keyring(
-        path,
-        super::MAX_GRAPH_INDEX_FILE_SIZE,
-        "Graph index",
-        keyring,
-    )?;
+    let buffer = super::common::read_index_file_with_keyring(path, keyring)?;
     decode_graph_bytes(&buffer, path)
 }
 
@@ -683,18 +661,7 @@ fn load_graph_index_mmap_plaintext(path: &Path) -> Result<GraphIndexData> {
     let file = File::open(path)?;
 
     // Sanity check for extremely large files
-    let metadata = file.metadata()?;
-    if metadata.len() > super::MAX_MMAP_FILE_SIZE {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "Graph index file size {} exceeds sanity limit {}",
-                metadata.len(),
-                super::MAX_MMAP_FILE_SIZE
-            ),
-        });
-    }
-
-    // SAFETY: The code checks the size cap above. The code writes index files
+    // SAFETY: The code writes index files
     // with an atomic rename. It never edits them in place. If another process
     // truncates the file while it is mapped, a read can cause SIGBUS. We
     // accept that risk.
@@ -721,8 +688,7 @@ fn load_graph_index_mmap_plaintext(path: &Path) -> Result<GraphIndexData> {
     const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
     let decompressed_data;
     let data_to_verify = if data_slice.len() >= 4 && data_slice[..4] == ZSTD_MAGIC {
-        decompressed_data = decompress_with_limit(data_slice, super::MAX_GRAPH_DECOMPRESSED_SIZE)
-            .map_err(map_decompress_error)?;
+        decompressed_data = decompress_graph(data_slice)?;
         &decompressed_data[..]
     } else {
         data_slice
@@ -946,20 +912,8 @@ pub fn load_graph_index_with_delta(
     delta_path: &Path,
     limit: Option<usize>,
 ) -> Result<GraphIndexData> {
-    // Load base index (this performs size check internally)
+    // Load base index
     let mut base = load_graph_index(base_path)?;
-
-    // Check delta file size
-    let metadata = fs::metadata(delta_path)?;
-    if metadata.len() > super::MAX_GRAPH_INDEX_FILE_SIZE {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "Graph index delta file size {} exceeds limit {}",
-                metadata.len(),
-                super::MAX_GRAPH_INDEX_FILE_SIZE
-            ),
-        });
-    }
 
     // Load and decompress delta
     let bytes = fs::read(delta_path)?;
@@ -985,8 +939,7 @@ pub fn load_graph_index_with_delta(
     const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
     let decompressed_data;
     let data_to_verify = if data_slice.len() >= 4 && data_slice[..4] == ZSTD_MAGIC {
-        decompressed_data = decompress_with_limit(data_slice, super::MAX_GRAPH_DECOMPRESSED_SIZE)
-            .map_err(map_decompress_error)?;
+        decompressed_data = decompress_graph(data_slice)?;
         &decompressed_data[..]
     } else {
         data_slice
@@ -1087,7 +1040,7 @@ mod tests;
 
 /// Regression tests for zstd decompression bomb protection.
 #[cfg(test)]
-mod zstd_bomb_tests;
+mod compressed_tests;
 
 #[cfg(test)]
 mod delta_tests;

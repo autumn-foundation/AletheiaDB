@@ -35,6 +35,8 @@ mod error;
 mod limits;
 mod page;
 pub mod proxy;
+mod read_point;
+mod resume;
 mod server;
 mod tool_error;
 mod tools;

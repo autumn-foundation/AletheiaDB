@@ -233,15 +233,34 @@ impl AletheiaDB {
                 // the LSN space of the replicated history. Never skip them.
                 self.wal.clear_lsn_holes();
 
+                // The applier does not seal what it applies. Seal it before
+                // the first local commit moves the chain head past it.
+                if let Some(chain) = &self.chain {
+                    self.rebuild_chain_tail(chain);
+                }
+
                 // Issue #4059: the applier writes nodes without reserving
                 // their unique values, and it does not write the local WAL.
                 // The node is still read-only here, so no commit can race
                 // the rebuild.
                 self.rebuild_unique_reservations();
-                if let Err(e) = self.log_replicated_constraints() {
-                    report.index_persist_error = Some(format!(
-                        "the replicated unique constraints were not written to the local WAL: {e}"
-                    ));
+                match self.log_replicated_constraints() {
+                    // The WAL holds the set now. A file that stays behind does
+                    // no harm: the WAL records are later than its `local_lsn`.
+                    Ok(()) => {
+                        if let Some(manager) = &self.persistence_manager {
+                            let _ = manager.remove_replicated_constraints();
+                        }
+                    }
+                    Err(e) => {
+                        report.index_persist_error = Some(format!(
+                            "the replicated unique constraints were not written to the local \
+                             WAL: {e}"
+                        ));
+                    }
+                }
+                if let Some(tracker) = &self.persistence_tracker {
+                    tracker.stop_following_primary();
                 }
 
                 if let (Some(manager), Some(tracker)) =

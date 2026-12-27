@@ -73,6 +73,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
+use crate::core::constraint::UniqueConstraintDescriptor;
 use crate::core::error::{Error, Result};
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::temporal::Timestamp;
@@ -137,10 +138,12 @@ pub struct PitrPlan {
     /// The earliest reachable coordinate (the base backup). PITR cannot stop
     /// before this.
     pub earliest: PitrCoord,
-    /// The latest reachable coordinate (the archived WAL tail).
+    /// The latest reachable coordinate: the last transaction or
+    /// unique-constraint change in the archived WAL, or `earliest` when none
+    /// follows the backup.
     pub latest: PitrCoord,
-    /// The coordinate replay would stop at for the given target, or `None`
-    /// when no target was supplied or the target resolves to base-only.
+    /// The coordinate replay would stop at for the given target (the tail when
+    /// no target was supplied), or `None` when it resolves to base-only.
     pub resolved_stop: Option<PitrCoord>,
     /// Number of post-backup transactions that would be applied.
     pub transactions_applied: u64,
@@ -158,7 +161,8 @@ struct FilteredBands {
     applied: u64,
     /// Number of complete transaction bands excluded (after the target).
     discarded: u64,
-    /// The coordinate of the last included transaction band, if any.
+    /// The coordinate of the last included transaction or constraint change,
+    /// if any.
     resolved_stop: Option<PitrCoord>,
 }
 
@@ -262,6 +266,17 @@ fn is_data_op(op: &WalOperation) -> bool {
             | WalOperation::DeleteEdge { .. }
             | WalOperation::RetractNode { .. }
             | WalOperation::RetractEdge { .. }
+    )
+}
+
+/// Is this a unique-constraint declaration or drop?
+///
+/// Such a record commits by itself, outside a transaction band, and changes
+/// what the restored database enforces. So it is a stop coordinate.
+fn is_constraint_op(op: &WalOperation) -> bool {
+    matches!(
+        op,
+        WalOperation::DeclareUniqueConstraint { .. } | WalOperation::DropUniqueConstraint { .. }
     )
 }
 
@@ -463,6 +478,10 @@ fn filter_bands(entries: Vec<WalEntry>, target: &PitrTarget, source_lsn: u64) ->
             let coord = PitrCoord::new(band.stop_lsn.0, band.stop_ts);
             if band.is_transaction {
                 applied += 1;
+            }
+            // A constraint change is a stop too, so that a restore to the
+            // reported coordinate keeps it (Issue #4192).
+            if band.is_transaction || band.entries.iter().any(|e| is_constraint_op(&e.operation)) {
                 resolved_stop = Some(coord);
             }
             out.extend(band.entries);
@@ -496,9 +515,10 @@ struct PitrWindow {
     /// Max commit timestamp of any transaction already in the base
     /// (`lsn < source_lsn`); `None` if the base is empty.
     base_ts: Option<Timestamp>,
-    /// The latest reachable transaction's LSN.
+    /// The LSN of the latest reachable transaction or constraint change, never
+    /// below `source_lsn`.
     latest_lsn: u64,
-    /// The latest reachable transaction's commit timestamp.
+    /// The timestamp at `latest_lsn` (`base_ts` for a base-only window).
     latest_ts: Timestamp,
 }
 
@@ -585,13 +605,23 @@ fn compute_window(all: &[WalEntry], source_lsn: u64) -> PitrWindow {
             }
             if !have_latest || lsn > latest_lsn {
                 latest_lsn = lsn;
-                latest_ts = ts;
+                latest_ts = latest_ts.max(ts);
                 have_latest = true;
             }
         }
+        // A constraint change after the last commit extends the window, or a
+        // restore to the tail loses it (Issue #4192). One below the replay
+        // floor does not: the window never ends before the base backup.
+        if is_constraint_op(&e.operation) && e.lsn.0 >= source_lsn {
+            latest_lsn = latest_lsn.max(e.lsn.0);
+            latest_ts = latest_ts.max(e.timestamp);
+            have_latest = true;
+        }
     }
 
-    if !have_latest {
+    // Issue #4193: the window starts at the backup, so it cannot end before it.
+    // With nothing after it, the only reachable state is the base.
+    if !have_latest || latest_lsn < source_lsn {
         latest_lsn = source_lsn;
         latest_ts = base_ts.unwrap_or_else(|| Timestamp::from(0));
     }
@@ -602,16 +632,6 @@ fn compute_window(all: &[WalEntry], source_lsn: u64) -> PitrWindow {
         latest_lsn,
         latest_ts,
     }
-}
-
-/// Count complete post-backup transaction bands in a full stream (for the
-/// no-target dry-run / to-latest full replay). Bands whose commit LSN is below
-/// `source_lsn` live in the base snapshot and are not counted.
-fn count_transactions(entries: &[WalEntry], source_lsn: u64) -> u64 {
-    parse_bands(entries.to_vec())
-        .iter()
-        .filter(|b| b.is_post_backup_transaction(source_lsn))
-        .count() as u64
 }
 
 /// Whether a raw entry's own coordinate is at-or-before the target (used to
@@ -713,20 +733,15 @@ impl AletheiaDB {
         let window = compute_window(&all, source_lsn);
         window.validate(&target)?;
 
-        // Net constraint state at the target from the FULL archive (including
-        // declarations that predate the backup, which the base snapshot does not
-        // carry — the differential replay would otherwise miss them). Only the
+        // Constraint changes at-or-before the target from the FULL archive
+        // (including declarations that predate the backup: an artifact older
+        // than format v6 carries no unique constraints, and the differential
+        // replay would miss them). Only the
         // constraint ops matter to `apply_constraint_declarations`; filtering to
         // them keeps this slice small even for large archives.
         let constraint_slice: Vec<WalEntry> = all
             .iter()
-            .filter(|e| {
-                matches!(
-                    e.operation,
-                    WalOperation::DeclareUniqueConstraint { .. }
-                        | WalOperation::DropUniqueConstraint { .. }
-                ) && entry_at_or_before(e, &target)
-            })
+            .filter(|e| is_constraint_op(&e.operation) && entry_at_or_before(e, &target))
             .cloned()
             .collect();
 
@@ -820,6 +835,7 @@ impl AletheiaDB {
         // Issue #3890: keep the vector index configs. Apply them after the
         // replay, so that the indexes include the replayed writes.
         let vector_indexes = payload.vector_indexes.clone();
+        let base_constraints = payload.unique_constraints.clone();
         drop(payload);
 
         // Everything past this point mutates the (now committed) base manifest.
@@ -838,6 +854,7 @@ impl AletheiaDB {
             config,
             &dir_lock,
             filtered,
+            &base_constraints,
             &constraint_slice,
             &vector_indexes,
         )?;
@@ -853,6 +870,7 @@ impl AletheiaDB {
         config: crate::config::AletheiaDBConfig,
         dir_lock: &std::sync::Arc<crate::storage::dir_lock::DirLock>,
         filtered: FilteredBands,
+        base_constraints: &[UniqueConstraintDescriptor],
         constraint_slice: &[WalEntry],
         vector_indexes: &crate::db::vector_backup::VectorIndexConfigs,
     ) -> Result<AletheiaDB> {
@@ -862,6 +880,15 @@ impl AletheiaDB {
         // replay, as `open()` does for its own replay.
         let replay_hold = db.current.hold_adjacency_maintenance();
 
+        // Start from the constraints in the backup: the archive can lack the
+        // segment that declared one, because only segments newer than the
+        // backup must be kept.
+        for d in base_constraints {
+            db.constraint_registry.declare(
+                GLOBAL_INTERNER.intern(&d.label)?,
+                GLOBAL_INTERNER.intern(&d.property)?,
+            );
+        }
         crate::storage::recovery::apply_constraint_declarations(
             constraint_slice,
             &db.constraint_registry,
@@ -964,29 +991,19 @@ impl AletheiaDB {
         let all = read_entries_from_dir_with_options(wal_archive, LSN::initial(), None, true)?;
         let window = compute_window(&all, source_lsn);
 
-        let (resolved_stop, applied, discarded) = match &target {
-            Some(t) => {
-                window.validate(t)?;
-                // Band selection is over the full stream with a `source_lsn`
-                // differential floor (F5); parsing whole bands is straddle-safe.
-                let f = filter_bands(all, t, source_lsn);
-                (f.resolved_stop, f.applied, f.discarded)
-            }
-            None => {
-                // No target: report the full window; a full replay to the tail
-                // applies every reachable post-backup transaction, discarding
-                // none.
-                let total = count_transactions(&all, source_lsn);
-                (Some(window.latest_coord()), total, 0)
-            }
-        };
+        // No target means "to the tail", which is what `--latest` restores to.
+        let target = target.unwrap_or(PitrTarget::Lsn(window.latest_lsn));
+        window.validate(&target)?;
+        // Band selection is over the full stream with a `source_lsn`
+        // differential floor (F5); parsing whole bands is straddle-safe.
+        let filtered = filter_bands(all, &target, source_lsn);
 
         Ok(PitrPlan {
             earliest: window.earliest_coord(),
             latest: window.latest_coord(),
-            resolved_stop,
-            transactions_applied: applied,
-            transactions_discarded: discarded,
+            resolved_stop: filtered.resolved_stop,
+            transactions_applied: filtered.applied,
+            transactions_discarded: filtered.discarded,
         })
     }
 }

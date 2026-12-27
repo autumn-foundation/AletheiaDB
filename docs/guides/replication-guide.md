@@ -75,6 +75,13 @@ Key properties:
   through the same `replay_entries_into_storage_with_constraints` used by
   crash recovery and PITR, with the same post-apply bookkeeping (id
   generator advancement, temporal-index rebuild, HLC-continuity seed).
+- **Unique constraints survive a replica restart.** The applier does not write
+  the replica's WAL. It records the constraint set in
+  `indexes/replicated_constraints.idx` before each index snapshot, and a restart
+  restores it (Issue #4160, ADR-0083). If the file is damaged, the open fails
+  and names it: bootstrap the replica again. A replica that restarted on a
+  version without this file has lost its streamed constraints, so bootstrap it
+  again too.
 - **Transport-agnostic core.** `ReplicationSource` (the trait a replica
   pulls from) has two implementations: `InProcessSource` (in-process, used
   by tests/chaos harnesses) and `TcpSource` (the real network transport).
@@ -156,6 +163,10 @@ This is the part to internalize before relying on a replica for anything:
   their versions, so a new replica works with an old primary and the reverse.
   Until both run the new build, a create can have another `version_id` on the
   replica than on the primary.
+- **The changefeed works on a replica** (Issue #4184). The applier delivers
+  replicated commits to live subscribers, and a resume token does not skip a
+  commit that arrives later. See
+  [On a read replica](reacting-to-change.md#on-a-read-replica).
 - **A paused/disconnected replica simply stops advancing** — it does not
   serve stale-but-moving data incorrectly, it serves a **frozen**,
   internally consistent snapshot at its last applied position until the
