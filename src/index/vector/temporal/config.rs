@@ -71,9 +71,9 @@ pub struct TemporalVectorConfig {
 
     /// Size of a snapshot group (default: 10)
     ///
-    /// An as-of search of a large snapshot builds one HNSW for each group of
-    /// this many snapshots, and searches the changes since the start of the
-    /// group in a small HNSW.
+    /// When enough as-of searches ask for a group of this many large
+    /// snapshots, one HNSW serves the group. A search looks for the changes
+    /// since the start of the group in a small HNSW.
     pub full_snapshot_interval: usize,
 
     /// Base HNSW configuration for all indexes (current + snapshots)
@@ -198,7 +198,9 @@ pub struct SnapshotTierConfig {
     /// An as-of search scans each vector of a snapshot with this many vectors
     /// or fewer, and builds no HNSW (default [`DEFAULT_EXACT_SEARCH_LIMIT`]).
     /// The scan applies to Cosine, Euclidean and DotProduct with `F32`
-    /// quantization. `0` always builds an HNSW.
+    /// quantization. A larger snapshot is scanned too, until its group (see
+    /// [`TemporalVectorConfig::full_snapshot_interval`]) has had 64 scans. The
+    /// next search builds an HNSW. `0` builds one at the first search.
     pub exact_search_limit: usize,
     /// Directory of the spill file. `None` uses a temporary directory. A
     /// database with persistence uses `{data_dir}/temporal_vector_spill`.

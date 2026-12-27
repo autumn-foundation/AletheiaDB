@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was a `FailedPrecondition` error. `PropertyIndexInfo` has a new field, `kind`.
 - A query on `n.p = value` without an index returns nodes by ascending id. The
   order was arbitrary, and so was the choice among ties under a `LIMIT`.
+- **A question about the past no longer builds an index to answer once.** On a
+  store with more than 4,096 vectors, the first as-of vector search near a past
+  time built an HNSW of that time. The search now scans the snapshot, with exact
+  results, and builds the HNSW after 64 searches of the same group of snapshots.
+  On 8,000 documents, 25 past-time searches run 98% fewer instructions. The top
+  10 can differ from before where the HNSW missed a hit.
+  `exact_search_limit = 0` still builds at the first search.
 - **AQL `WINDOW` queries walk each history once, not once per window.** For
   every window, the query searched all versions of every matched entity and
   looked each property up by name again, under the history read lock. It now

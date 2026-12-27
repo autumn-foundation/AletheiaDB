@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 
+use super::search::SCANS_PER_BUILD;
 use super::*;
 use crate::index::vector::HnswConfig;
 
@@ -551,4 +552,93 @@ proptest! {
             }
         }
     }
+}
+
+/// Snapshots 1 to `n`, one new node each, all over an exact limit of 1 from
+/// the second one on.
+fn large(n: i64, max_snapshots: usize) -> TemporalVectorIndex {
+    let index = index(max_snapshots, tiers(8).with_exact_search_limit(1));
+    for t in 1..=n {
+        commit(&index, t * 10, t as u64, t as u64);
+    }
+    index
+}
+
+#[test]
+fn a_large_snapshot_is_scanned_until_its_searches_pay_for_an_hnsw() {
+    let index = large(20, 1000);
+    let first = hits(&index, 155);
+    for _ in 1..SCANS_PER_BUILD {
+        assert_eq!(hits(&index, 155), first);
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 0);
+
+    // The next one builds: the anchor and the changes since it.
+    assert_eq!(rounded(&hits(&index, 155)), rounded(&first));
+    assert_eq!(index.tier_stats().hnsw_builds, 2);
+    for _ in 0..3 * SCANS_PER_BUILD {
+        assert_eq!(rounded(&hits(&index, 155)), rounded(&first));
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 2, "the cache keeps it");
+}
+
+#[test]
+fn searches_of_one_group_count_together() {
+    // Ids 12 to 15 are one group: snapshots at 130, 140, 150 and 160.
+    let index = large(20, 1000);
+    for i in 0..i64::from(SCANS_PER_BUILD) {
+        hits(&index, 130 + 10 * (i % 4));
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 0);
+    hits(&index, 170);
+    assert_eq!(index.tier_stats().hnsw_builds, 0, "another group");
+    hits(&index, 130);
+    assert_eq!(
+        index.tier_stats().hnsw_builds,
+        1,
+        "the anchor has no changes"
+    );
+}
+
+#[test]
+fn searches_at_many_moments_build_no_hnsw() {
+    let index = large(100, 1000);
+    for t in 1..=100 {
+        assert_eq!(ids(&hits(&index, t * 10)).len(), t as usize);
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 0);
+}
+
+#[test]
+fn a_range_search_scans_large_snapshots_and_counts_them() {
+    let index = large(20, 1000);
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let group = TimeRange::new(ts(130), ts(160)).unwrap();
+    let first = index.find_similar_in_range(&q, 100, group).unwrap();
+    assert_eq!(first.len(), 4);
+    for _ in 1..SCANS_PER_BUILD / 4 {
+        assert_eq!(index.find_similar_in_range(&q, 100, group).unwrap(), first);
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 0);
+    let indexed = index.find_similar_in_range(&q, 100, group).unwrap();
+    assert!(index.tier_stats().hnsw_builds >= 1);
+    for ((t, hits), (first_t, first_hits)) in indexed.iter().zip(&first) {
+        assert_eq!(t, first_t);
+        assert_eq!(rounded(hits), rounded(first_hits));
+    }
+}
+
+#[test]
+fn a_quantized_index_builds_at_the_first_search() {
+    let mut cfg = config(1000, 4);
+    let mut hnsw = HnswConfig::new(DIMS, DistanceMetric::Cosine);
+    hnsw.quantization = crate::index::vector::Quantization::F16;
+    cfg.hnsw_config = Some(hnsw);
+    let index = TemporalVectorIndex::with_tiers_at(cfg, tiers(8).with_exact_search_limit(1), ts(0))
+        .unwrap();
+    for t in 1..=4 {
+        commit(&index, t * 10, t as u64, t as u64);
+    }
+    assert_eq!(ids(&hits(&index, 40)), vec![1, 2, 3, 4]);
+    assert!(index.tier_stats().hnsw_builds >= 1);
 }

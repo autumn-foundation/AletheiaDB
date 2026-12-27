@@ -109,3 +109,42 @@ fn cache_is_lru_and_bounded() {
     cache.retain_from(None);
     assert_eq!(cache.len(), 0);
 }
+
+#[test]
+fn one_caller_builds_and_the_count_starts_again() {
+    let mut cache = SearchCache::new(1);
+    for _ in 0..SCANS_PER_BUILD {
+        assert!(matches!(cache.next_large_search(7), LargeSearch::Scan));
+    }
+    assert!(
+        !cache.take_scan(7),
+        "a range search must not take the build"
+    );
+    assert!(matches!(cache.next_large_search(7), LargeSearch::Build));
+    // Another search comes before the build is done.
+    assert!(matches!(cache.next_large_search(7), LargeSearch::Scan));
+
+    let config = HnswConfig::new(3, DistanceMetric::Cosine);
+    let anchor = || CacheValue::Anchor(Arc::new(build_hnsw(&config, &sample()).unwrap()));
+    cache.insert(CacheKey::Anchor(7), anchor());
+    assert!(!cache.take_scan(7));
+    assert!(matches!(cache.next_large_search(7), LargeSearch::Anchor(_)));
+
+    // The HNSW of another group takes its place.
+    cache.insert(CacheKey::Anchor(8), anchor());
+    assert!(matches!(cache.next_large_search(7), LargeSearch::Scan));
+}
+
+#[test]
+fn removed_snapshots_leave_no_scan_counts() {
+    let mut cache = SearchCache::new(1);
+    for anchor in [0, 4, 8] {
+        assert!(cache.take_scan(anchor));
+    }
+    cache.retain_from(Some(4));
+    let mut left: Vec<usize> = cache.scans.keys().copied().collect();
+    left.sort_unstable();
+    assert_eq!(left, vec![4, 8]);
+    cache.retain_from(None);
+    assert!(cache.scans.is_empty());
+}

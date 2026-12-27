@@ -226,7 +226,7 @@ detects and how the failures read.
 | `max_layer` | usize | 16 | Maximum HNSW layers |
 | `temporal_tiers.recent_window` | usize | 64 | Newest temporal vector snapshots kept in memory. Older ones go to a spill file |
 | `temporal_tiers.cache_capacity` | usize | 4 | Loaded snapshots (states or HNSWs) that the as-of search cache keeps |
-| `temporal_tiers.exact_search_limit` | usize | 4096 | An as-of search scans a snapshot of this many vectors or fewer, and builds no HNSW |
+| `temporal_tiers.exact_search_limit` | usize | 4096 | An as-of search scans a snapshot of this many vectors or fewer, and builds no HNSW. A larger snapshot gets an HNSW after 64 scans of its group. `0` builds one at the first search |
 | `temporal_tiers.spill_dir` | PathBuf | none | Spill directory. None: `{persistence.data_dir}/temporal_vector_spill`, or a temporary directory without persistence. A relative path starts at the working directory |
 
 The `[vector.temporal_tiers]` table needs the `config-toml` feature (on by
