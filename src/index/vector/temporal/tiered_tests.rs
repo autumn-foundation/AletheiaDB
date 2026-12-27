@@ -619,7 +619,10 @@ fn a_range_search_scans_large_snapshots_and_counts_them() {
     for _ in 1..SCANS_PER_BUILD / 4 {
         assert_eq!(index.find_similar_in_range(&q, 100, group).unwrap(), first);
     }
-    assert_eq!(index.tier_stats().hnsw_builds, 0);
+    let stats = index.tier_stats();
+    assert_eq!(stats.hnsw_builds, 0);
+    // It scans the state that it holds, and loads no snapshot a second time.
+    assert_eq!(stats.cache_entries, 0);
     let indexed = index.find_similar_in_range(&q, 100, group).unwrap();
     assert!(index.tier_stats().hnsw_builds >= 1);
     for ((t, hits), (first_t, first_hits)) in indexed.iter().zip(&first) {
