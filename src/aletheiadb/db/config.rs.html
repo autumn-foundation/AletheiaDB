@@ -883,76 +883,77 @@
 <a href=#883 id=883 data-nosnippet>883</a>                // engine default (enabled, generous ceilings — a no-op for
 <a href=#884 id=884 data-nosnippet>884</a>                // any query small enough to appear in a test suite).
 <a href=#885 id=885 data-nosnippet>885</a>                </span>query_limits: <span class="kw">crate</span>::query::limits::EngineQueryLimitsConfig::default(),
-<a href=#886 id=886 data-nosnippet>886</a>                limit_counters: Arc::new(<span class="kw">crate</span>::query::limits::LimitCounters::default()),
-<a href=#887 id=887 data-nosnippet>887</a>                <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#888 id=888 data-nosnippet>888</a>                </span>replication: Arc::new(std::sync::Mutex::new(<span class="prelude-val">None</span>)),
-<a href=#889 id=889 data-nosnippet>889</a>                <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#890 id=890 data-nosnippet>890</a>                </span>startup_manifest_lsn: Arc::new(std::sync::atomic::AtomicU64::new(<span class="number">0</span>)),
-<a href=#891 id=891 data-nosnippet>891</a>                <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#892 id=892 data-nosnippet>892</a>                </span>replication_server: <span class="prelude-val">None</span>,
-<a href=#893 id=893 data-nosnippet>893</a>                remove_dir_on_close: <span class="kw">crate</span>::db::close_dir::RemoveDirOnClose::default(),
-<a href=#894 id=894 data-nosnippet>894</a>                dir_lock,
-<a href=#895 id=895 data-nosnippet>895</a>                _tempdir: <span class="prelude-val">None</span>,
-<a href=#896 id=896 data-nosnippet>896</a>            };
-<a href=#897 id=897 data-nosnippet>897</a>            <span class="comment">// Recover what the WAL directory already holds, as the unified
-<a href=#898 id=898 data-nosnippet>898</a>            // open does for a WAL-only config. Without this, reopening a
-<a href=#899 id=899 data-nosnippet>899</a>            // directory through this constructor started empty, handed out
-<a href=#900 id=900 data-nosnippet>900</a>            // ids the WAL had already used, and the next recovering open
-<a href=#901 id=901 data-nosnippet>901</a>            // dropped the acknowledged writes that reused them.
-<a href=#902 id=902 data-nosnippet>902</a>            </span><span class="kw">let </span>entries = db.wal.read_from(<span class="kw">crate</span>::storage::wal::LSN::initial())<span class="question-mark">?</span>;
-<a href=#903 id=903 data-nosnippet>903</a>            <span class="kw">if </span>!entries.is_empty() {
-<a href=#904 id=904 data-nosnippet>904</a>                <span class="kw">let </span>recovery_hold = db.current.hold_adjacency_maintenance();
-<a href=#905 id=905 data-nosnippet>905</a>                db.replay_startup_entries(entries)<span class="question-mark">?</span>;
-<a href=#906 id=906 data-nosnippet>906</a>                db.current.settle_adjacency(
-<a href=#907 id=907 data-nosnippet>907</a>                    <span class="kw-2">&amp;</span><span class="kw">crate</span>::index::adjacency_maintenance::AdjacencyMaintenanceConfig::default(),
-<a href=#908 id=908 data-nosnippet>908</a>                );
-<a href=#909 id=909 data-nosnippet>909</a>                drop(recovery_hold);
-<a href=#910 id=910 data-nosnippet>910</a>            }
-<a href=#911 id=911 data-nosnippet>911</a>            seed_startup_current_timestamp(<span class="kw-2">&amp;</span>db)<span class="question-mark">?</span>;
-<a href=#912 id=912 data-nosnippet>912</a>            wire_temporal_indexes(<span class="kw-2">&amp;</span>db);
-<a href=#913 id=913 data-nosnippet>913</a>            reconcile_namespace_registry(<span class="kw-2">&amp;</span>db);
-<a href=#914 id=914 data-nosnippet>914</a>
-<a href=#915 id=915 data-nosnippet>915</a>            <span class="prelude-val">Ok</span>(db)
-<a href=#916 id=916 data-nosnippet>916</a>        })();
-<a href=#917 id=917 data-nosnippet>917</a>        result.record_error_metric()
-<a href=#918 id=918 data-nosnippet>918</a>    }
-<a href=#919 id=919 data-nosnippet>919</a>
-<a href=#920 id=920 data-nosnippet>920</a>    <span class="doccomment">/// Release the directory claim and run no `Drop`, as a killed process does.
-<a href=#921 id=921 data-nosnippet>921</a>    ///
-<a href=#922 id=922 data-nosnippet>922</a>    /// For crash tests in one process: `std::mem::forget` alone keeps the
-<a href=#923 id=923 data-nosnippet>923</a>    /// claim (Issue #4030), so the reopen after the "crash" would be refused.
-<a href=#924 id=924 data-nosnippet>924</a>    </span><span class="attr">#[doc(hidden)]
-<a href=#925 id=925 data-nosnippet>925</a>    </span><span class="kw">pub fn </span>simulate_crash(<span class="self">self</span>) {
-<a href=#926 id=926 data-nosnippet>926</a>        <span class="self">self</span>.release_dir_lock_for_crash_test();
-<a href=#927 id=927 data-nosnippet>927</a>        std::mem::forget(<span class="self">self</span>);
-<a href=#928 id=928 data-nosnippet>928</a>    }
-<a href=#929 id=929 data-nosnippet>929</a>
-<a href=#930 id=930 data-nosnippet>930</a>    <span class="doccomment">/// The first half of [`Self::simulate_crash`], for a crash test whose
-<a href=#931 id=931 data-nosnippet>931</a>    /// handle is in an `Arc`. The caller must leak the handle after it.
-<a href=#932 id=932 data-nosnippet>932</a>    </span><span class="attr">#[doc(hidden)]
-<a href=#933 id=933 data-nosnippet>933</a>    </span><span class="kw">pub fn </span>release_dir_lock_for_crash_test(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#934 id=934 data-nosnippet>934</a>        <span class="self">self</span>.dir_lock.release();
-<a href=#935 id=935 data-nosnippet>935</a>    }
-<a href=#936 id=936 data-nosnippet>936</a>
-<a href=#937 id=937 data-nosnippet>937</a>    <span class="doccomment">/// Get the default durability mode for this database.
-<a href=#938 id=938 data-nosnippet>938</a>    </span><span class="kw">pub fn </span>default_durability(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; DurabilityMode {
-<a href=#939 id=939 data-nosnippet>939</a>        <span class="self">self</span>.default_durability
-<a href=#940 id=940 data-nosnippet>940</a>    }
-<a href=#941 id=941 data-nosnippet>941</a>
-<a href=#942 id=942 data-nosnippet>942</a>    <span class="doccomment">/// Returns `true` if encryption at rest is enabled.
-<a href=#943 id=943 data-nosnippet>943</a>    </span><span class="kw">pub fn </span>is_encryption_enabled(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#944 id=944 data-nosnippet>944</a>        <span class="self">self</span>.encryption_manager.is_some()
-<a href=#945 id=945 data-nosnippet>945</a>    }
-<a href=#946 id=946 data-nosnippet>946</a>
-<a href=#947 id=947 data-nosnippet>947</a>    <span class="doccomment">/// Get a reference to the encryption manager, if encryption is enabled.
-<a href=#948 id=948 data-nosnippet>948</a>    </span><span class="kw">pub fn </span>encryption_manager(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">crate</span>::encryption::EncryptionManager&gt;&gt; {
-<a href=#949 id=949 data-nosnippet>949</a>        <span class="self">self</span>.encryption_manager.as_ref()
-<a href=#950 id=950 data-nosnippet>950</a>    }
-<a href=#951 id=951 data-nosnippet>951</a>}
-<a href=#952 id=952 data-nosnippet>952</a>
-<a href=#953 id=953 data-nosnippet>953</a><span class="attr">#[cfg(test)]
-<a href=#954 id=954 data-nosnippet>954</a></span><span class="kw">mod </span>ephemeral_tests;
-<a href=#955 id=955 data-nosnippet>955</a>
-<a href=#956 id=956 data-nosnippet>956</a><span class="attr">#[cfg(test)]
-<a href=#957 id=957 data-nosnippet>957</a></span><span class="kw">mod </span>wal_stall_bound_plumbing_tests;
+<a href=#886 id=886 data-nosnippet>886</a>                query_parallelism: <span class="kw">crate</span>::config::QueryParallelism::default(),
+<a href=#887 id=887 data-nosnippet>887</a>                limit_counters: Arc::new(<span class="kw">crate</span>::query::limits::LimitCounters::default()),
+<a href=#888 id=888 data-nosnippet>888</a>                <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#889 id=889 data-nosnippet>889</a>                </span>replication: Arc::new(std::sync::Mutex::new(<span class="prelude-val">None</span>)),
+<a href=#890 id=890 data-nosnippet>890</a>                <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#891 id=891 data-nosnippet>891</a>                </span>startup_manifest_lsn: Arc::new(std::sync::atomic::AtomicU64::new(<span class="number">0</span>)),
+<a href=#892 id=892 data-nosnippet>892</a>                <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#893 id=893 data-nosnippet>893</a>                </span>replication_server: <span class="prelude-val">None</span>,
+<a href=#894 id=894 data-nosnippet>894</a>                remove_dir_on_close: <span class="kw">crate</span>::db::close_dir::RemoveDirOnClose::default(),
+<a href=#895 id=895 data-nosnippet>895</a>                dir_lock,
+<a href=#896 id=896 data-nosnippet>896</a>                _tempdir: <span class="prelude-val">None</span>,
+<a href=#897 id=897 data-nosnippet>897</a>            };
+<a href=#898 id=898 data-nosnippet>898</a>            <span class="comment">// Recover what the WAL directory already holds, as the unified
+<a href=#899 id=899 data-nosnippet>899</a>            // open does for a WAL-only config. Without this, reopening a
+<a href=#900 id=900 data-nosnippet>900</a>            // directory through this constructor started empty, handed out
+<a href=#901 id=901 data-nosnippet>901</a>            // ids the WAL had already used, and the next recovering open
+<a href=#902 id=902 data-nosnippet>902</a>            // dropped the acknowledged writes that reused them.
+<a href=#903 id=903 data-nosnippet>903</a>            </span><span class="kw">let </span>entries = db.wal.read_from(<span class="kw">crate</span>::storage::wal::LSN::initial())<span class="question-mark">?</span>;
+<a href=#904 id=904 data-nosnippet>904</a>            <span class="kw">if </span>!entries.is_empty() {
+<a href=#905 id=905 data-nosnippet>905</a>                <span class="kw">let </span>recovery_hold = db.current.hold_adjacency_maintenance();
+<a href=#906 id=906 data-nosnippet>906</a>                db.replay_startup_entries(entries)<span class="question-mark">?</span>;
+<a href=#907 id=907 data-nosnippet>907</a>                db.current.settle_adjacency(
+<a href=#908 id=908 data-nosnippet>908</a>                    <span class="kw-2">&amp;</span><span class="kw">crate</span>::index::adjacency_maintenance::AdjacencyMaintenanceConfig::default(),
+<a href=#909 id=909 data-nosnippet>909</a>                );
+<a href=#910 id=910 data-nosnippet>910</a>                drop(recovery_hold);
+<a href=#911 id=911 data-nosnippet>911</a>            }
+<a href=#912 id=912 data-nosnippet>912</a>            seed_startup_current_timestamp(<span class="kw-2">&amp;</span>db)<span class="question-mark">?</span>;
+<a href=#913 id=913 data-nosnippet>913</a>            wire_temporal_indexes(<span class="kw-2">&amp;</span>db);
+<a href=#914 id=914 data-nosnippet>914</a>            reconcile_namespace_registry(<span class="kw-2">&amp;</span>db);
+<a href=#915 id=915 data-nosnippet>915</a>
+<a href=#916 id=916 data-nosnippet>916</a>            <span class="prelude-val">Ok</span>(db)
+<a href=#917 id=917 data-nosnippet>917</a>        })();
+<a href=#918 id=918 data-nosnippet>918</a>        result.record_error_metric()
+<a href=#919 id=919 data-nosnippet>919</a>    }
+<a href=#920 id=920 data-nosnippet>920</a>
+<a href=#921 id=921 data-nosnippet>921</a>    <span class="doccomment">/// Release the directory claim and run no `Drop`, as a killed process does.
+<a href=#922 id=922 data-nosnippet>922</a>    ///
+<a href=#923 id=923 data-nosnippet>923</a>    /// For crash tests in one process: `std::mem::forget` alone keeps the
+<a href=#924 id=924 data-nosnippet>924</a>    /// claim (Issue #4030), so the reopen after the "crash" would be refused.
+<a href=#925 id=925 data-nosnippet>925</a>    </span><span class="attr">#[doc(hidden)]
+<a href=#926 id=926 data-nosnippet>926</a>    </span><span class="kw">pub fn </span>simulate_crash(<span class="self">self</span>) {
+<a href=#927 id=927 data-nosnippet>927</a>        <span class="self">self</span>.release_dir_lock_for_crash_test();
+<a href=#928 id=928 data-nosnippet>928</a>        std::mem::forget(<span class="self">self</span>);
+<a href=#929 id=929 data-nosnippet>929</a>    }
+<a href=#930 id=930 data-nosnippet>930</a>
+<a href=#931 id=931 data-nosnippet>931</a>    <span class="doccomment">/// The first half of [`Self::simulate_crash`], for a crash test whose
+<a href=#932 id=932 data-nosnippet>932</a>    /// handle is in an `Arc`. The caller must leak the handle after it.
+<a href=#933 id=933 data-nosnippet>933</a>    </span><span class="attr">#[doc(hidden)]
+<a href=#934 id=934 data-nosnippet>934</a>    </span><span class="kw">pub fn </span>release_dir_lock_for_crash_test(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#935 id=935 data-nosnippet>935</a>        <span class="self">self</span>.dir_lock.release();
+<a href=#936 id=936 data-nosnippet>936</a>    }
+<a href=#937 id=937 data-nosnippet>937</a>
+<a href=#938 id=938 data-nosnippet>938</a>    <span class="doccomment">/// Get the default durability mode for this database.
+<a href=#939 id=939 data-nosnippet>939</a>    </span><span class="kw">pub fn </span>default_durability(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; DurabilityMode {
+<a href=#940 id=940 data-nosnippet>940</a>        <span class="self">self</span>.default_durability
+<a href=#941 id=941 data-nosnippet>941</a>    }
+<a href=#942 id=942 data-nosnippet>942</a>
+<a href=#943 id=943 data-nosnippet>943</a>    <span class="doccomment">/// Returns `true` if encryption at rest is enabled.
+<a href=#944 id=944 data-nosnippet>944</a>    </span><span class="kw">pub fn </span>is_encryption_enabled(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#945 id=945 data-nosnippet>945</a>        <span class="self">self</span>.encryption_manager.is_some()
+<a href=#946 id=946 data-nosnippet>946</a>    }
+<a href=#947 id=947 data-nosnippet>947</a>
+<a href=#948 id=948 data-nosnippet>948</a>    <span class="doccomment">/// Get a reference to the encryption manager, if encryption is enabled.
+<a href=#949 id=949 data-nosnippet>949</a>    </span><span class="kw">pub fn </span>encryption_manager(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">crate</span>::encryption::EncryptionManager&gt;&gt; {
+<a href=#950 id=950 data-nosnippet>950</a>        <span class="self">self</span>.encryption_manager.as_ref()
+<a href=#951 id=951 data-nosnippet>951</a>    }
+<a href=#952 id=952 data-nosnippet>952</a>}
+<a href=#953 id=953 data-nosnippet>953</a>
+<a href=#954 id=954 data-nosnippet>954</a><span class="attr">#[cfg(test)]
+<a href=#955 id=955 data-nosnippet>955</a></span><span class="kw">mod </span>ephemeral_tests;
+<a href=#956 id=956 data-nosnippet>956</a>
+<a href=#957 id=957 data-nosnippet>957</a><span class="attr">#[cfg(test)]
+<a href=#958 id=958 data-nosnippet>958</a></span><span class="kw">mod </span>wal_stall_bound_plumbing_tests;
 </code></pre></div></section></main></body></html>
