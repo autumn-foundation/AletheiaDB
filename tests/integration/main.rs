@@ -39,5 +39,7 @@ mod temporal_vector_anchor_snapshots;
 mod version_id_seed_reopen;
 mod wal_config_reopen;
 mod warden_chain_unsealed_state;
+#[cfg(feature = "audit-export")]
+mod warden_crypto_shred_writes;
 mod warden_read_interning;
 mod warden_window_limits;
