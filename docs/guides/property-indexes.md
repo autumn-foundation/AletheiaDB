@@ -42,6 +42,10 @@ MCP tools and daemon routes:
 | `drop_property_index` `{"label": "Person", "property": "age"}` | `POST /property/indexes/drop` | writer |
 | `list_property_indexes` | `GET /property/indexes` | reader |
 
+The Python SDK and the TypeScript client have no call for these yet. With Python,
+create the index from Rust or through a server on the same data directory: the
+database remembers it. With TypeScript, call the route.
+
 Rules:
 
 - To enable an index that exists does nothing, so an application can enable its

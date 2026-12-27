@@ -259,6 +259,7 @@ with transactions, look back in time. From here:
 
 - **Understand the model** → [Core Concepts](core-concepts.md)
 - **Persist data to disk** → [Persistence Guide](PERSISTENCE.md)
+- **Fast filters and sorts** → [Property Indexes](property-indexes.md)
 - **Deep vector search** → [Vector Search Integration](vector-search-integration.md)
 - **Complex hybrid queries** → [Hybrid Query Guide](hybrid-query-guide.md)
 - **Production observability** → [docs/OBSERVABILITY.md](../OBSERVABILITY.md)

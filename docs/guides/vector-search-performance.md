@@ -541,31 +541,36 @@ Example: 1M vectors, 384 dims, M=16
 - **SSD**: NVMe recommended for checkpoint I/O
 - **HDD**: Acceptable if index fits in memory
 
-**Note**: Current implementation uses in-memory index (Phase 2). Persistence coming in future phases.
+**Note**: The index is in memory. With index persistence, it is saved and loaded
+again at open. See the [Index Persistence Guide](index-persistence-guide.md).
 
 ## Advanced Topics
 
-### Hybrid Queries (Future: Phase 4)
+### Hybrid Queries
 
-Combining graph traversal with vector search:
-
-```rust
-// Coming in Phase 4:
-db.traverse(alice_id, "KNOWS")
-  .rank_by_similarity(bob_embedding, 10)
-```
-
-### Temporal Vector Search (Future: Phase 3)
-
-Time-travel queries on vector embeddings:
+Combine graph traversal with vector search:
 
 ```rust
-// Coming in Phase 3:
-db.as_of(timestamp_2023)
-  .find_similar(embedding, 10)
+db.traverse_and_rank(alice_id, "KNOWS", &bob_embedding, 10)?;
 ```
 
-See [VECTOR_SEARCH_DESIGN.md](../VECTOR_SEARCH_DESIGN.md) for roadmap.
+### Temporal Vector Search
+
+Time-travel queries on vector embeddings need a temporal vector index:
+
+```rust
+db.find_similar_as_of(&embedding, 10, timestamp_2023)?;
+```
+
+### Searches That Do Not Use the Index
+
+A search with another metric than the index has (`find_similar_with_metric`, AQL
+`USING`, SQL `<->` on a cosine index) scans and scores every node that has the
+vector. `EXPLAIN` shows `ExactVectorSearch`. Create the index with the metric
+that you query.
+
+See the [Hybrid Query Guide](hybrid-query-guide.md) and
+[VECTOR_SEARCH_DESIGN.md](../VECTOR_SEARCH_DESIGN.md).
 
 ## References
 

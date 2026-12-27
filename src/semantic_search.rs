@@ -13,7 +13,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! aletheiadb = { version = "0.5", features = ["semantic-search"] }
+//! aletheiadb = { version = "0.6", features = ["semantic-search"] }
 //! ```
 //!
 //! # Module Inventory
