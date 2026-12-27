@@ -9,6 +9,8 @@ pub(crate) mod iterators;
 // Only the MCP server pages queries.
 #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
 mod page;
+#[cfg(not(target_arch = "wasm32"))]
+mod parallel;
 mod profiling;
 mod results;
 
@@ -63,8 +65,9 @@ pub struct ExecutionConfig {
     /// Maximum number of results to buffer before backpressure is applied.
     /// Default is 10,000.
     pub max_buffer_size: usize,
-    /// Enable parallel execution of query operators (where applicable).
-    /// Default is false.
+    /// Run the row-by-row part of a large scan on several cores. The rows and
+    /// their order do not change. Default is false here; a database sets it
+    /// from [`AletheiaDBConfig::query_parallelism`](crate::config::AletheiaDBConfig::query_parallelism).
     pub parallel: bool,
     /// Execution timeout in milliseconds.
     /// 0 means no timeout. Default is 0.
@@ -169,6 +172,9 @@ pub struct QueryExecutor {
     /// Set for one page of a cursor scan: the node scan starts at the page's
     /// position and reports how far it got. See [`Self::execute_page`].
     page: Option<page::PageScan>,
+    /// Set for one chunk of a parallel scan: the only start nodes it reads.
+    #[cfg(not(target_arch = "wasm32"))]
+    start_ids: Option<parallel::StartIds>,
 }
 
 #[warn(clippy::too_many_lines)]
@@ -182,6 +188,8 @@ impl QueryExecutor {
             scope: None,
             resolved_scope: ResolvedScope::All,
             page: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            start_ids: None,
         }
     }
 
@@ -198,6 +206,8 @@ impl QueryExecutor {
             scope: None,
             resolved_scope: ResolvedScope::All,
             page: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            start_ids: None,
         }
     }
 
@@ -359,6 +369,10 @@ impl QueryExecutor {
     /// flag through the executor result is tracked as a follow-up. Callers with
     /// larger histories should raise `max_schema_as_of_entities`.
     fn temporal_scan_candidates(&self) -> Vec<crate::core::NodeId> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(parallel::StartIds::List(ids)) = &self.start_ids {
+            return ids.clone();
+        }
         let historical = self.historical.read();
         let mut ids = historical.versioned_node_ids();
         let cap = historical.max_schema_as_of_entities();
@@ -408,6 +422,14 @@ impl QueryExecutor {
             registry.push(Arc::clone(&h));
             h
         });
+
+        // `PROFILE` runs on one core, so its times add up.
+        #[cfg(not(target_arch = "wasm32"))]
+        if handle.is_none()
+            && let Some(iter) = self.build_parallel(op, needs)?
+        {
+            return Ok(iter);
+        }
 
         // A `WHERE` directly over a `BETWEEN` range scan runs inside the scan
         // (unprofiled plans only: `PROFILE` reports both operators). The
@@ -516,15 +538,23 @@ impl QueryExecutor {
     /// The caller sends every single-input operator to [`Self::build_pipe`],
     /// so an unsupported operator gets here before its input is built.
     fn build_source(&self, op: &PhysicalOp) -> Result<Box<dyn ResultIterator>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (
+            PhysicalOp::NodeLookup { .. } | PhysicalOp::PropertyScan { .. },
+            Some(parallel::StartIds::List(ids)),
+        ) = (op, &self.start_ids)
+        {
+            return Ok(Box::new(iterators::NodeLookupIterator::new(
+                ids.clone(),
+                Arc::clone(&self.current),
+            )));
+        }
         Ok(match op {
             PhysicalOp::NodeLookup { node_ids } => Box::new(iterators::NodeLookupIterator::new(
                 node_ids.clone(),
                 Arc::clone(&self.current),
             )),
-            PhysicalOp::NodeScan { label, .. } => Box::new(iterators::NodeScanIterator::new(
-                label.clone(),
-                Arc::clone(&self.current),
-            )),
+            PhysicalOp::NodeScan { label, .. } => Box::new(self.node_scan(label.clone())),
             // Full edge scan (SQL `FROM edges`). It yields `EntityResult::Edge`
             // rows. The node-only `collect_structured` / `collect_nodes`
             // helpers drop them (Issue #3626).
@@ -570,6 +600,17 @@ impl QueryExecutor {
             PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
             _ => return Err(unsupported_op_error(op)),
         })
+    }
+
+    /// A scan of the current nodes with `label`: all of them, or those of one
+    /// chunk of a parallel scan.
+    fn node_scan(&self, label: Option<String>) -> iterators::NodeScanIterator {
+        let current = Arc::clone(&self.current);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(parallel::StartIds::Range(ids)) = &self.start_ids {
+            return iterators::NodeScanIterator::over_ids(label, current, ids.clone());
+        }
+        iterators::NodeScanIterator::new(label, current)
     }
 
     /// A `TemporalNodeRangeScan` that applies `predicate` to each version
@@ -1251,6 +1292,9 @@ struct RowNeeds {
     /// The plan has more than one hop, so a hop must skip the edges that the
     /// earlier hops crossed (Issue #4100).
     crossed: bool,
+    /// The query asks to run on several cores, also when the database does
+    /// not.
+    parallel: bool,
 }
 
 impl RowNeeds {
@@ -1259,6 +1303,7 @@ impl RowNeeds {
             bind_edge: plan_needs_edge_binding(&plan.root),
             paths: plan.include_provenance || plan_reads_paths(&plan.root),
             crossed: plan_hop_count(&plan.root) > 1,
+            parallel: plan.parallel,
         }
     }
 }

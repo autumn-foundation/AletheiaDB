@@ -90,6 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked and released segment by segment. All of them stayed in memory while
   the snapshot loaded before.
 - `PropertyMapBuilder::build` keeps no unused capacity.
+- **A large query uses all cores.** A scan with its filters and hops, and the
+  count, aggregate, `DISTINCT`, `ORDER BY ... LIMIT` or vector ranking over it,
+  splits across the cores. On 4 cores a count over two hops from 100,000 nodes
+  takes 0.41 s, down from 1.33 s. The rows and their order do not change. Set
+  `query_parallelism = "off"` in the configuration to turn it off.
+  `QueryBuilder::parallel()`, which did nothing before, skips the cost check
+  (ADR-0087).
 - **Changefeed pages, snapshot reads and scoped finds do less work.** A
   changefeed page no longer resolves the namespace of a version it cannot
   hold (32% fewer instructions to drain a feed). An edge read at a past time

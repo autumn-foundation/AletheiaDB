@@ -390,6 +390,20 @@ pushdown (see the tiered-storage guide).
 | `prefetch_depth` | usize | 5 | Maximum versions prefetched along a version chain |
 | `cold_change_directory_max_entries` | usize | 1,000,000 | Memory budget (entry count) for the in-memory cold changefeed directory (each entry ≈ one `ChangeCursor`, ~5 machine words → ~40-50 MB at the default); `0` disables it so every cold `list_changes` scan degrades to the full scan (Issue #3677) |
 
+### Query Parallelism
+
+A large query runs on all cores. The rows and their order do not change. Set it
+to `off` to keep each query on one core, for example on a server where small
+requests must stay fast while a large query runs.
+
+```toml
+query_parallelism = "off"  # default: "auto"
+```
+
+In Rust: `AletheiaDBConfig::builder().query_parallelism(QueryParallelism::Off)`.
+A query built with `QueryBuilder::parallel()` still uses all cores. See
+[ADR-0087](adr/0087-one-query-uses-several-cores.md).
+
 ### Crypto Profile
 
 `crypto_profile` (top level, `AletheiaDBConfigBuilder::crypto_profile`)

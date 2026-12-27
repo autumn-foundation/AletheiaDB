@@ -867,3 +867,24 @@ fn test_vector_config_max_layer_too_large() {
     assert!(result.is_err());
     assert!(matches!(result.unwrap_err(), ConfigError::InvalidValue(_)));
 }
+
+#[test]
+fn queries_use_all_cores_unless_the_config_says_no() {
+    let config = AletheiaDBConfig::default();
+    assert_eq!(config.query_parallelism, QueryParallelism::Auto);
+    let config = AletheiaDBConfig::builder()
+        .query_parallelism(QueryParallelism::Off)
+        .build();
+    assert_eq!(config.query_parallelism, QueryParallelism::Off);
+
+    #[cfg(feature = "config-toml")]
+    {
+        let text = config.to_toml_string().unwrap();
+        assert!(text.contains("query_parallelism = \"off\""), "{text}");
+        let parsed = AletheiaDBConfig::from_toml_str(&text).unwrap();
+        assert_eq!(parsed.query_parallelism, QueryParallelism::Off);
+        let older = text.replace("query_parallelism = \"off\"\n", "");
+        let parsed = AletheiaDBConfig::from_toml_str(&older).unwrap();
+        assert_eq!(parsed.query_parallelism, QueryParallelism::Auto);
+    }
+}

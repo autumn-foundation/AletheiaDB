@@ -211,7 +211,7 @@ Fine-tune execution:
 ```rust
 .limit(10)              // Maximum results
 .skip(20)               // Skip first N
-.parallel()             // Enable parallel execution
+.parallel()             // Use all cores without the cost check
 .with_provenance()      // Include metadata (paths, timestamps)
 .with_hint(IndexHint::UseVectorIndex)  // Optimizer hint
 ```
@@ -557,13 +557,23 @@ db.query()
 
 ### Parallel Execution
 
+A large query runs on all cores without any change to it. The rows and their
+order stay the same. The executor times the query and stays on one core when
+passing rows between cores would cost more than it saves.
+
+`.parallel()` skips that check. It also works when the database has
+`query_parallelism = "off"`:
+
 ```rust
 db.query()
     .start_from(many_nodes)
     .traverse("RELATED")
-    .parallel()  // Enable parallel processing
+    .parallel()  // Do not wait for the check
     .execute(&db)?
 ```
+
+Cursor pages, `PROFILE` and queries that start from an index stay on one core.
+See [ADR-0087](../adr/0087-one-query-uses-several-cores.md).
 
 ## Troubleshooting
 
