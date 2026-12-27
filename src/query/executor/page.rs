@@ -9,6 +9,7 @@
 //! The scan must read a fixed point in time. Otherwise a write between two
 //! pages changes how many rows a node gives.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock};
@@ -17,7 +18,7 @@ use super::iterators::{ResultIterator, TemporalNodeScanIterator, is_missing_at_t
 use super::{QueryExecutor, QueryRow};
 use crate::core::error::{Error, QueryError, Result};
 use crate::query::planner::physical::{OptionalPhysicalStep, PhysicalOp, PhysicalPlan};
-use crate::storage::historical::{HistoricalStorage, NodeCandidates};
+use crate::storage::historical::{HistoricalStorage, NO_END, NodeCandidates};
 
 /// How many candidate ids a paged scan looks up at a time.
 const CANDIDATE_CHUNK: usize = 256;
@@ -27,6 +28,8 @@ const CANDIDATE_CHUNK: usize = 256;
 pub(crate) struct PagePosition {
     /// The id the node scan starts at.
     pub(crate) from: u64,
+    /// The id the node scan ends before.
+    pub(crate) until: u64,
     /// Rows to drop first: those of node `from` that earlier pages returned.
     /// A query that starts at given nodes has no scan, so this counts all its
     /// earlier rows.
@@ -60,11 +63,11 @@ struct ScanProgress {
 
 /// The start of a paged node scan, and its progress.
 pub(super) struct PageScan {
-    from: u64,
+    ids: Range<u64>,
     progress: Arc<Mutex<ScanProgress>>,
 }
 
-/// A point-in-time node scan from one id on.
+/// A point-in-time node scan over a range of ids.
 pub(super) struct PageScanIterator {
     /// Reads and filters one candidate. It has no candidates of its own.
     scan: TemporalNodeScanIterator,
@@ -79,7 +82,7 @@ impl PageScanIterator {
         historical: Arc<RwLock<HistoricalStorage>>,
         page: &PageScan,
     ) -> Self {
-        let candidates = NodeCandidates::starting_at(page.from, &historical.read());
+        let candidates = NodeCandidates::within(page.ids.clone(), &historical.read());
         Self {
             scan,
             candidates,
@@ -127,6 +130,7 @@ impl QueryExecutor {
         let (root, window) = split_limit(plan.root)?;
         let mut at = start.unwrap_or(PagePosition {
             from: 0,
+            until: NO_END,
             skip: 0,
             offset: window.offset,
             remaining: window.count,
@@ -136,7 +140,7 @@ impl QueryExecutor {
             resume_from: None,
         }));
         self.page = Some(PageScan {
-            from: at.from,
+            ids: at.from..at.until,
             progress: Arc::clone(&progress),
         });
         let mut results = self.execute(PhysicalPlan { root, ..plan })?;
@@ -191,11 +195,46 @@ impl QueryExecutor {
     }
 }
 
+/// Whether several scans can share the plan `root`, each over its own range of start
+/// nodes. `false` for a plan that starts at given nodes, which has no scan to
+/// split.
+///
+/// # Errors
+///
+/// `UnsupportedFeature` for a plan that cannot be paged (see [`split_limit`])
+/// or that has a `SKIP` or `LIMIT`, which counts rows over the whole result.
+pub(crate) fn is_splittable(root: PhysicalOp) -> Result<bool> {
+    let (root, window) = split_limit(root)?;
+    if window != RowWindow::ALL {
+        return Err(Error::Query(QueryError::UnsupportedFeature {
+            feature: "parallel cursors over a query with SKIP or LIMIT; the cursors cannot count \
+                      rows together. Remove SKIP and LIMIT, or use one cursor"
+                .to_string(),
+        }));
+    }
+    check_resumable(&root).map(|start| start == ScanStart::AnyNode)
+}
+
+/// Where the rows of a plan start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanStart {
+    AnyNode,
+    GivenNodes,
+}
+
 /// The `SKIP` and `LIMIT` of a query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RowWindow {
     offset: usize,
     count: usize,
+}
+
+impl RowWindow {
+    /// No `SKIP` and no `LIMIT`.
+    const ALL: Self = Self {
+        offset: 0,
+        count: usize::MAX,
+    };
 }
 
 /// Take the `SKIP` / `LIMIT` operators off a plan that can be paged.
@@ -210,10 +249,7 @@ struct RowWindow {
 /// remembers earlier rows (`ORDER BY`, `DISTINCT`, aggregates, vector
 /// search), and for a `LIMIT` in the middle of a query.
 fn split_limit(root: PhysicalOp) -> Result<(PhysicalOp, RowWindow)> {
-    let mut window = RowWindow {
-        offset: 0,
-        count: usize::MAX,
-    };
+    let mut window = RowWindow::ALL;
     let root = take_limits(root, &mut window)?;
     Ok((root, window))
 }
@@ -249,12 +285,11 @@ fn take_limits(op: PhysicalOp, window: &mut RowWindow) -> Result<PhysicalOp> {
     })
 }
 
-/// Check that each row of `op` comes from one scanned node, in scan order.
-fn check_resumable(op: &PhysicalOp) -> Result<()> {
+/// Check that each row of `op` comes from one start node, in scan order.
+fn check_resumable(op: &PhysicalOp) -> Result<ScanStart> {
     let reason = match op {
-        PhysicalOp::TemporalNodeScan { .. } | PhysicalOp::TemporalNodeLookup { .. } => {
-            return Ok(());
-        }
+        PhysicalOp::TemporalNodeScan { .. } => return Ok(ScanStart::AnyNode),
+        PhysicalOp::TemporalNodeLookup { .. } => return Ok(ScanStart::GivenNodes),
         PhysicalOp::Filter { input, .. }
         | PhysicalOp::IndexedTraversal { input, .. }
         | PhysicalOp::Project { input, .. }

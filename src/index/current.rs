@@ -1069,6 +1069,16 @@ impl CurrentIndexes {
             .collect()
     }
 
+    /// Return the ids of all nodes with `label`, using the label index.
+    ///
+    /// Cost is O(matches). Race behavior is the same as
+    /// [`nodes_by_label`](Self::nodes_by_label) (Issue #4112).
+    pub fn node_ids_by_label(&self, label: InternedString) -> Vec<NodeId> {
+        self.filter_nodes_by_label(label)
+            .filter(|id| self.with_node(*id, |n| n.label == label).unwrap_or(false))
+            .collect()
+    }
+
     /// Return ids of nodes with `label` whose `key` property equals `value`.
     ///
     /// Cost is O(matches). Race behavior is the same as

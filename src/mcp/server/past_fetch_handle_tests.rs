@@ -234,11 +234,8 @@ fn a_handle_of_a_past_read_returns_the_past_version() {
         let at = instant();
         graph.write(later);
         for (tool, args) in past_reads(&graph, &at) {
-            // After the delete, two of the reads have no row: the one whose
-            // valid time is now, and the scoped `traverse`, which looks for
-            // past edges among the current ones.
-            let no_row = args.to_string().contains("SYSTEM_TIME") || args["namespace"].is_array();
-            if matches!(later, Later::Delete) && no_row {
+            // After the delete, the read whose valid time is now has no row.
+            if matches!(later, Later::Delete) && args.to_string().contains("SYSTEM_TIME") {
                 continue;
             }
             let texts = graph.follow_handles(tool, args.clone());

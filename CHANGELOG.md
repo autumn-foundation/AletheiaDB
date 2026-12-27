@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
   import --mode history` with no database configured is refused like the other
   verbs.
+- Nowcast (experimental, `semantic-temporal`):
+  `AletheiaDB::nowcast(&NowcastQuery)` answers "how many facts began last week,
+  counting those nobody has recorded yet?". It learns how late a kind of fact is
+  recorded from the gap between valid and transaction time, corrects a recent
+  count for the facts still on their way, and tells when the window will have
+  settled. An as-of time in the past gives the answer as it read then.
+  Read-only.
 - Recheck schedule (experimental, `semantic-temporal`):
   `AletheiaDB::recheck_schedule(&RecheckQuery)` answers "which facts should I
   check again, and when?". Each fact of a cohort is dated by when the
@@ -105,6 +112,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   point-in-time find workload (`find_nodes_at_time`,
   `find_nodes_by_property_at`, `schema_as_of`), the reads make 97% fewer
   allocations and run 16% fewer instructions.
+- **`CurrentStorage::get_node_ids_by_label` reads the label index.** It walked
+  every node in the store. Its cost now depends on the number of nodes with
+  the label (Issue #4112).
 ### Added
 
 - **Ordered property indexes.**
@@ -139,6 +149,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   costs about as much as an early one. `list_nodes` and `find_nodes_at_time`
   cursors also continue past the 50,000-candidate cap; a page that reaches it
   can be short and still carry a `cursor` (Issue #3360).
+- `parallel: N` on the MCP and HTTP tools `query`, `list_nodes` and
+  `find_nodes_at_time` splits one large scan into up to 64 cursors that clients
+  read at the same time. They share one snapshot and together return every row
+  exactly once. The TypeScript client has the option too (ADR-0086).
+- A cursor scan frees its slot under the live-cursor cap when its last page is
+  answered. It kept the slot until the cursor expired, five minutes later.
 ### Fixed
 
 - **Security (provenance hash chain):** `verify_chain` now fails when the files
@@ -499,6 +515,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the range or more. The same holds for `OPTIONAL MATCH` hops and
   variable-length patterns. A single hop gives one row for each state of each
   edge and target node in the range.
+- A namespace-scoped `traverse` with `as_of_*` now follows an edge that
+  existed at the requested time and was deleted later (#4235). It looked for
+  past edges among the current ones, so it missed the edge and reported no
+  error. This also fixes `traverse_scoped_as_of` and
+  `traverse_scoped_as_of_directed`.
 - A lookup by node id under `BETWEEN` now reads the range (#4149). It returned
   the current node, whatever the range.
 - `BETWEEN` with an explicit transaction time (`QueryBuilder`) kept only the

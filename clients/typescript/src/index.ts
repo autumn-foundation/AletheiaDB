@@ -81,6 +81,7 @@ export type {
   BudgetOptions,
   OffsetPageOptions,
   CursorOptions,
+  ParallelOption,
   LineageRef,
   CreateNodeRequest,
   UpdateNodeRequest,

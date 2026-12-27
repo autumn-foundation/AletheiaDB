@@ -149,3 +149,28 @@ fn expired_cursors_are_reclaimed_and_do_not_pin_the_cap() {
     }
     assert_eq!(mgr.live_count(), 0, "expired cursors reclaimed");
 }
+
+/// A set of parallel cursors opens whole or not at all.
+#[test]
+fn a_set_of_cursors_that_passes_the_cap_opens_none() {
+    let mgr = CursorManager::with_config(Duration::from_secs(60), 3);
+    let set = |n| vec![seed("list_nodes"); n];
+    mgr.issue_new(set(1)).expect("room for one");
+    let error = mgr.issue_new(set(3)).expect_err("only two slots left");
+    assert_eq!(error.code(), McpErrorCode::FailedPrecondition);
+    assert_eq!(mgr.live_count(), 1);
+
+    let tokens = mgr.issue_new(set(2)).expect("room for two");
+    assert_eq!(mgr.live_count(), 3);
+    let cid = |token: &String| mgr.decode(token, "list_nodes").expect("live").cid;
+    assert_ne!(cid(&tokens[0]), cid(&tokens[1]));
+
+    let mut long = seed("query");
+    long.filters = serde_json::json!("x".repeat(9_000));
+    let mgr = CursorManager::new();
+    let error = mgr
+        .issue_new(vec![seed("query"), long])
+        .expect_err("too long");
+    assert_eq!(error.code(), McpErrorCode::InvalidArgument);
+    assert_eq!(mgr.live_count(), 0);
+}

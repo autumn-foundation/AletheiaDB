@@ -744,7 +744,9 @@ remains unchanged for backward compatibility. `query` pages unsorted results
 only: `ORDER BY`, `DISTINCT`, aggregates and vector ranking return a structured
 `unsupported_construct` error (no silent fallback);
 `list_edges` is not cursorable (it does not enumerate edges — use the
-adjacency tools). See
+adjacency tools). `parallel: N` on the first call of `list_nodes`,
+`find_nodes_at_time` or `query` opens up to `N` cursors on one snapshot that
+clients read at the same time; together they return every row once (ADR-0086). See
 [docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#paging-large-results-cursor-continuation).
 
 **Authentication & RBAC (Issue #3350)**: both server surfaces (MCP and
@@ -1093,6 +1095,13 @@ when?". It joins knowledge half-life and version history: each fact is dated by
 when the probability that it is still true, given when it was last confirmed,
 falls to a floor. Writing a value again confirms it and moves its date. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#recheck-schedule-which-facts-should-i-check-again-and-when).
+
+**Nowcast (experimental, `semantic-temporal`):**
+`nowcast(&NowcastQuery)` answers "how many facts began last week, counting those
+nobody has recorded yet?". It learns from valid and transaction time how late this
+kind of fact is recorded, corrects a recent count for it, and tells when the window
+will have settled. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#nowcast-how-much-of-last-week-have-i-not-heard-about-yet).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
