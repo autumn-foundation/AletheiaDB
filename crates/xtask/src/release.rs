@@ -204,30 +204,20 @@ pub fn build_asset(root: &Path, target: &str, name: &str) -> Result<()> {
     gha::set_output("archive", &archive)
 }
 
-/// The message for an empty crates.io token. It names the secret, because
-/// `cargo publish --token ""` fails with a clap usage error that does not.
-pub const EMPTY_TOKEN: &str = "The CARGO_REGISTRY_TOKEN repository secret is empty or unset. \
-     Add it under Settings -> Secrets and variables -> Actions. \
-     (An EXPIRED token fails differently: the upload is rejected with a 401 \
-     after packaging, not an empty-argument error before it.)";
-
-/// Check `token` is present.
-///
-/// # Errors
-///
-/// Returns [`EMPTY_TOKEN`] when it is empty or unset.
-pub fn check_token(token: Option<&str>) -> Result<()> {
+fn check_token(token: Option<&str>) -> Result<()> {
     if token.is_none_or(|t| t.trim().is_empty()) {
-        bail!(EMPTY_TOKEN);
+        bail!(
+            "Trusted Publishing did not supply a CARGO_REGISTRY_TOKEN. Check the crates.io authentication step."
+        );
     }
     Ok(())
 }
 
-/// Publish the crate with the committed lockfile. The token travels in the
-/// environment, never on the command line.
+/// Publish the crate with the committed lockfile and the token that the
+/// release workflow obtains from crates.io. Require the environment token
+/// so Cargo cannot fall back to a saved credential.
 ///
 /// # Errors
-///
 /// Returns an error when the token is missing or `cargo publish` fails.
 pub fn publish(root: &Path) -> Result<()> {
     check_token(std::env::var("CARGO_REGISTRY_TOKEN").ok().as_deref())?;

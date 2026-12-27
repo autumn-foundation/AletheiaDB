@@ -14,7 +14,7 @@ use crate::db::query::QueryScanSplit;
 use crate::mcp::error::{McpError, McpErrorCode};
 use crate::mcp::limits::EffectiveQueryLimits;
 use crate::mcp::resume::{CursorRows, QueryRowStart};
-use crate::mcp::tool_error::ToolResultExt;
+use crate::mcp::tool_error::{ToolResult, ToolResultExt};
 use crate::mcp::tools::QueryRequest;
 use crate::query::Query;
 use crate::query::executor::PagePosition;
@@ -35,7 +35,7 @@ pub(super) struct QueryScan {
 impl AletheiaMcpServer {
     /// The scan that the first call of a `query` cursor opens. `None` when it
     /// asks for no cursor.
-    pub(super) fn query_scan_arg(&self, args: &Value) -> Result<Option<QueryScan>, CallToolResult> {
+    pub(super) fn query_scan_arg(&self, args: &Value) -> ToolResult<Option<QueryScan>> {
         let parallel = Self::parallel_arg(args).map_err(|e| Self::query_cursor_error(&e))?;
         Ok(Self::cursor_requested(args).then(|| QueryScan {
             parallel,
@@ -105,7 +105,7 @@ impl AletheiaMcpServer {
         let limit = limit.max(1);
         let query = match self.parse_scan_query(language, req) {
             Ok(query) => query,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         if let Some(parts) = scan.parallel {
             return match self.db.split_query_scan(query, scope.clone(), parts) {
@@ -194,15 +194,11 @@ impl AletheiaMcpServer {
     }
 
     /// Parse the statement of a cursor scan into a plannable query.
-    fn parse_scan_query(
-        &self,
-        language: &str,
-        req: &QueryRequest,
-    ) -> Result<Query, CallToolResult> {
+    fn parse_scan_query(&self, language: &str, req: &QueryRequest) -> ToolResult<Query> {
         if language == "aql" {
             self.refuse_aql_params(req)?;
             return crate::query::parse_query(&req.query)
-                .map_err(|e| self.map_query_error(e, language));
+                .map_err(|e| self.map_query_error(e, language).into());
         }
         #[cfg(feature = "cypher")]
         {
@@ -210,17 +206,19 @@ impl AletheiaMcpServer {
             if let crate::cypher::CypherExecution::Query(query) = plan {
                 return Ok(query);
             }
-            Err(self.query_error(
-                "unsupported_construct",
-                "Cursor paging supports a Cypher MATCH that binds and returns one node variable. \
-                 Run this statement without use_cursor and narrow it with LIMIT, or write the \
-                 MATCH in AQL, which can return several variables of one path.",
-                None,
-                Some(language),
-            ))
+            Err(self
+                .query_error(
+                    "unsupported_construct",
+                    "Cursor paging supports a Cypher MATCH that binds and returns one node variable. \
+                     Run this statement without use_cursor and narrow it with LIMIT, or write the \
+                     MATCH in AQL, which can return several variables of one path.",
+                    None,
+                    Some(language),
+                )
+                .into())
         }
         #[cfg(not(feature = "cypher"))]
-        Err(self.cypher_unavailable())
+        Err(self.cypher_unavailable().into())
     }
 }
 
