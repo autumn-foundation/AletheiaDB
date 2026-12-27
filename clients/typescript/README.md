@@ -6,7 +6,7 @@ The official **TypeScript SDK** for [AletheiaDB](https://github.com/autumn-found
 - **ESM + CJS** dual build with full type declarations.
 - **0 `any`** in the published type surface (lint-enforced).
 
-> **Status:** wraps the full autumn-server HTTP surface — node/edge/traverse/temporal + admin/health **and** the vector/hybrid/query/schema/stats/batch/lineage tools (all 46 tools, Issue #3627). See [Coverage](#coverage) and [`COMPATIBILITY.md`](./COMPATIBILITY.md).
+> **Status:** wraps the autumn-server HTTP surface — node/edge/traverse/temporal + admin/health **and** the vector/hybrid/query/schema/stats/batch/lineage tools (46 tools, Issue #3627). See [Coverage](#coverage) and [`COMPATIBILITY.md`](./COMPATIBILITY.md).
 
 ## Install
 
@@ -162,7 +162,7 @@ if (page1.has_more) {
 }
 ```
 
-`parallel` on `listNodes`, `findNodesAtTime` and `query` splits one large scan into several cursors on one snapshot. Read them at the same time; together they return every row once:
+With a server of version 0.6.0 or later, `parallel` on `listNodes`, `findNodesAtTime` and `query` splits one large scan into several cursors on one snapshot. Read them at the same time; together they return every row once:
 
 ```ts
 const { cursors = [] } = await db.listNodes({ label: 'Person', parallel: 4, limit: 1000 });
@@ -191,7 +191,7 @@ await Promise.all(
 - **Batch / lineage:** `applyBatch`, `lineageUpstream`, `lineageDownstream`
 - **Admin / health:** `status`, `createKey`, `listKeys`, `revokeKey`
 
-All 46 tools are now live on the autumn HTTP surface (Issue #3627). `NotImplementedError` is retained as an exported type for backward compatibility but is no longer thrown by any client method.
+The client wraps 46 tools of the HTTP surface (Issue #3627). It does not wrap the property index routes that server 0.6.0 added; see [`COMPATIBILITY.md`](./COMPATIBILITY.md). `NotImplementedError` is retained as an exported type for backward compatibility but is no longer thrown by any client method.
 
 ## Development
 

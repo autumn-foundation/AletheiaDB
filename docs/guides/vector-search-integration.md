@@ -20,7 +20,7 @@ Add AletheiaDB to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aletheiadb = "0.5"
+aletheiadb = "0.6"
 ```
 
 ## Quick Start
@@ -237,6 +237,13 @@ let by_title = db.similarity_search(
         .k(10),
 )?;
 ```
+
+For duplicate detection (`semantic-search` feature),
+`HighlanderDetector::find_duplicates_in` takes the property too. In Python,
+`find_similar` and `find_similar_by_vector` take `property=`.
+
+AQL, SQL, Cypher and `db.query()` read `embedding` when a query names no
+property.
 
 The MCP tools `find_similar`, `semantic_search`, and `find_duplicate_candidates`
 search the index of their `property_name` argument, and `hybrid_query` searches

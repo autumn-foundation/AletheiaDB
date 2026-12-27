@@ -23,6 +23,13 @@ The SDK targets the **HTTP surface** described by `tests/parity/inventory.json` 
 
 **Package name:** the SDK is published as `@aletheiadatabase/client`. 0.2.1 changes only the documented name (0.2.0 docs said `@aletheiadb/client`, which does not exist on npm).
 
+**Server 0.6.0:** the `0.2.x` SDK works unchanged against an AletheiaDB 0.6.0 server. No route was removed and no envelope changed. New on the server:
+
+- `parallel` on `listNodes`, `findNodesAtTime` and `query`. The SDK wraps it in the first release after 0.2.1. A server before 0.6.0 does not know the option.
+- The property index routes (`enable_property_index`, `drop_property_index`, `list_property_indexes`). The SDK does not wrap them yet. Call the HTTP routes directly.
+
+Some calls that used to succeed now fail with `INVALID_ARGUMENT`: `hybridQuery` with an argument that has no effect (such as `topK` without a query embedding), a route that takes no `as_of_*` time but gets one, and a query with an `ORDER BY` name that is neither an alias nor a variable. Query results can differ: an integer and a float compare by value, a single hop gives one row per edge, every label of a pattern applies, and SQL labels keep their case (see the [0.5 → 0.6 migration guide](../../docs/guides/migration-0.5-to-0.6.md)).
+
 **Server 0.5.0:** the `0.2.x` SDK works unchanged against an AletheiaDB 0.5.0 server. No route or envelope changed. Some calls that used to succeed now fail: a write with a JSON object as a property value is refused with `INVALID_ARGUMENT` instead of silently dropping the value, `find_node` refuses an array or object property filter with `400 INVALID_ARGUMENT`, the read-only `query` call refuses a Cypher write for a `reader` key, and `aletheia-daemon` refuses write and admin routes on a replica with `FAILED_PRECONDITION`. Query results can differ: float `=`, `<>` and `IN` in `WHERE` are exact (IEEE 754), AQL `WHERE`, `RETURN` and `ORDER BY` read the variable they name, a one-dimension `AS OF` applies to relationships, and the daemon applies the provenance filter that it used to ignore. A computed query row has its values under `columns` or `bindings`, not `{"null": true}`. `lineageUpstream` and `lineageDownstream` cap `limit` and `offset` at 10,000 (see the [0.4 → 0.5 migration guide](../../docs/guides/migration-0.4-to-0.5.md)).
 
 **Server 0.4.0:** the `0.2.x` SDK works unchanged against an AletheiaDB 0.4.0 server. No route or envelope changed. Query results can differ: `WHERE` in AQL, single-pattern Cypher and SQL now follows openCypher null rules, so `<>`, `NOT =` and `NOT IN` no longer match a missing property (see the [0.3 → 0.4 migration guide](../../docs/guides/migration-0.3-to-0.4.md)).

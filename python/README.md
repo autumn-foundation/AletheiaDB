@@ -89,6 +89,11 @@ results = find_similar(db, query_node_id=doc1, k=10, label="Document")
 # -> [(node_id, score), ...] sorted by similarity desc
 ```
 
+With more than one vector index, name the one to search:
+`find_similar(db, doc1, property="embedding")`. `find_similar_by_vector` takes
+`property=` too. Without it, the search uses the alphabetically first indexed
+property.
+
 ## Cypher queries
 
 ```python

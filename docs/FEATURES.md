@@ -1587,7 +1587,7 @@ exact signatures (`get_node_at_time`, `find_nodes_at_time`, `get_node_history`,
 ### Query Language
 
 - ✅ Cypher-like temporal extensions (implemented)
-- ✅ SQL:2011 temporal syntax (implemented, behind the `sql` feature — `parse_sql`, `FOR SYSTEM_TIME AS OF` / `FOR VALID_TIME AS OF`; see `src/sql/`)
+- ✅ SQL:2011 temporal syntax (implemented, behind the `sql` feature; see [SQL Queries](guides/sql-queries.md))
 - ✅ Time-aware pattern matching (implemented)
 
 ### Advanced Features

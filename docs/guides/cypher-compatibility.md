@@ -95,7 +95,7 @@ correctly.
 | Unlabeled node scan | `MATCH (n) RETURN n` | scans all nodes |
 | Inline property match | `MATCH (n:Person {name:'Alice'}) RETURN n` | |
 | Multiple inline props | `MATCH (n:Person {dept:'Eng'}) RETURN n` | |
-| `WHERE` comparisons | `WHERE n.age > 30` | `= <> > >= < <=` |
+| `WHERE` comparisons | `WHERE n.age > 30` | `= <> > >= < <=`. An integer and a float compare by exact value: `30.0` matches `= 30` (#4068). A [property index](property-indexes.md) can answer `=` and ranges |
 | `WHERE` boolean logic | `WHERE n.age > 30 AND n.dept = 'Sales'` | `AND` / `OR` / `NOT`, openCypher three-valued logic: a comparison on a missing or null property is null, so `n.k <> 1` and `NOT n.k = 1` skip a node without `k`. Single- and multi-pattern `MATCH` agree. |
 | `WHERE ... IN` | `WHERE n.dept IN ['Eng','Sales']` | list membership |
 | `STARTS WITH` / `ENDS WITH` / `CONTAINS` | `WHERE n.name STARTS WITH 'A'` | case-sensitive |
