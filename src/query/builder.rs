@@ -815,7 +815,12 @@ impl<S: QueryState> QueryBuilder<S> {
         self
     }
 
-    /// Enable parallel execution
+    /// Run on all cores.
+    ///
+    /// A large query does this by default, when it is worth it. This skips that
+    /// check, and also works on a database with
+    /// [`QueryParallelism::Off`](crate::config::QueryParallelism::Off). The rows
+    /// and their order do not change.
     #[must_use]
     pub fn parallel(mut self) -> Self {
         self.hints.parallel = true;

@@ -14,7 +14,7 @@ use tracing;
 use crate::core::error::Result;
 use crate::core::graph::Node;
 use crate::core::interning::GLOBAL_INTERNER;
-use crate::core::namespace::{NamespaceScope, ResolvedScope};
+use crate::core::namespace::{NAMESPACE_KEY, NamespaceScope, ResolvedScope};
 use crate::core::property::numeric::cmp_int_float;
 use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
@@ -345,6 +345,38 @@ impl NodeScanIterator {
             mode,
             page_size,
             work_units: 0,
+        }
+    }
+
+    /// Scan only the ids in `ids`, with a sweep.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn over_ids(
+        label: Option<String>,
+        current: Arc<CurrentStorage>,
+        ids: std::ops::Range<u64>,
+    ) -> Self {
+        let mut scan = Self::with_strategy(
+            label,
+            current,
+            ScanStrategy::ForceSweep,
+            DEFAULT_NODE_SCAN_PAGE_SIZE,
+        );
+        if !matches!(scan.filter, ScanFilter::None) {
+            scan.mode = ScanMode::Sweep {
+                current_id: ids.start,
+                max_id: ids.end,
+            };
+        }
+        scan
+    }
+
+    /// The ids this scan still sweeps. `None` for the paged strategy, which
+    /// does not know them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn id_range(&self) -> Option<std::ops::Range<u64>> {
+        match self.mode {
+            ScanMode::Sweep { current_id, max_id } => Some(current_id..max_id),
+            ScanMode::Paged { .. } => None,
         }
     }
 
@@ -3378,16 +3410,19 @@ impl ResultIterator for OptionalApplyIterator {
 }
 
 /// Helper struct for maintaining query rows with similarity scores in a heap.
-/// Ordered by score (higher is better) via Ord implementation.
+/// Ordered by score (higher is better) via Ord implementation. Of two equal
+/// scores, the row that came first is better.
 #[derive(Clone)]
 struct ScoredRow {
     row: QueryRow,
     score: f32,
+    /// The input position of the row.
+    seq: usize,
 }
 
 impl PartialEq for ScoredRow {
     fn eq(&self, other: &Self) -> bool {
-        self.score.to_bits() == other.score.to_bits()
+        self.cmp(other).is_eq()
     }
 }
 impl Eq for ScoredRow {}
@@ -3405,6 +3440,7 @@ impl Ord for ScoredRow {
         self.score
             .partial_cmp(&other.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| other.seq.cmp(&self.seq))
     }
 }
 
@@ -3586,7 +3622,9 @@ impl ResultIterator for VectorRerankIterator {
             // so cap the *pre-allocation* while leaving the logical bound intact.
             let mut heap = BinaryHeap::with_capacity(self.k.min(1024));
 
+            let mut seq = 0;
             while let Some(result) = input.next() {
+                seq += 1;
                 match result {
                     Ok(row) => {
                         // Get vector from node and compute similarity. A
@@ -3601,6 +3639,7 @@ impl ResultIterator for VectorRerankIterator {
                             heap.push(Reverse(ScoredRow {
                                 row,
                                 score: similarity,
+                                seq,
                             }));
                         } else {
                             #[allow(clippy::collapsible_if)]
@@ -3610,6 +3649,7 @@ impl ResultIterator for VectorRerankIterator {
                                     heap.push(Reverse(ScoredRow {
                                         row,
                                         score: similarity,
+                                        seq,
                                     }));
                                 }
                             }
@@ -4091,7 +4131,7 @@ impl ResultIterator for DeadlinePollIterator {
 
 /// Whether `e` is a resource-limit breach that a [`DeadlinePollIterator`] or
 /// [`ResourceGuardIterator`] already recorded.
-fn is_resource_exhausted(e: &crate::core::error::Error) -> bool {
+pub(super) fn is_resource_exhausted(e: &crate::core::error::Error) -> bool {
     matches!(
         e,
         crate::core::error::Error::Query(crate::core::error::QueryError::ResourceExhausted { .. })
@@ -4135,7 +4175,11 @@ impl ProjectedKey {
 
 impl ProjectIterator {
     /// Create a new ProjectIterator that projects specific properties from the results.
+    ///
+    /// The namespace of a node is stored among its properties, so it is kept
+    /// too: without it, the projected node would say it is in `default`.
     pub fn new(input: Box<dyn ResultIterator>, mut properties: Vec<String>) -> Self {
+        properties.push(NAMESPACE_KEY.to_string());
         // Deduplicate properties to prevent errors when projecting same property multiple times
         properties.sort();
         properties.dedup();
@@ -4231,17 +4275,18 @@ impl PropertyScanIterator {
         }
     }
 
+    /// The nodes of the scan, in the order it reads them.
+    pub(super) fn matching_ids(&self) -> Vec<NodeId> {
+        self.current
+            .find_nodes_by_query_eq(&self.label, &self.property_key, &self.property_value)
+    }
+
     fn initialize(&mut self) {
         if self.initialized {
             return;
         }
         self.initialized = true;
-        let ids = self.current.find_nodes_by_query_eq(
-            &self.label,
-            &self.property_key,
-            &self.property_value,
-        );
-        self.node_ids = Some(ids.into_iter());
+        self.node_ids = Some(self.matching_ids().into_iter());
     }
 }
 
@@ -4309,6 +4354,11 @@ struct AggAccumulator {
     min: Option<PropertyValue>,
     max: Option<PropertyValue>,
     collected: Vec<PropertyValue>,
+    /// Set in a partial result: the values to fold later, in input order, for
+    /// a function whose result depends on that order (a float sum rounds
+    /// after each addition) or that must see the values of all parts
+    /// (`DISTINCT`).
+    deferred: Option<Vec<PropertyValue>>,
 }
 
 impl AggAccumulator {
@@ -4325,6 +4375,31 @@ impl AggAccumulator {
             min: None,
             max: None,
             collected: Vec::new(),
+            deferred: None,
+        }
+    }
+
+    /// An accumulator for a part of the input, to be [merged](Self::merge).
+    fn partial(spec: &AggregateSpec) -> Self {
+        let defers = spec.distinct
+            || matches!(
+                spec.func,
+                AggregateFunc::Sum | AggregateFunc::Avg | AggregateFunc::Collect
+            );
+        AggAccumulator {
+            deferred: defers.then(Vec::new),
+            ..Self::new(spec)
+        }
+    }
+
+    /// Fold the partial result of the rows that follow the ones folded so far.
+    fn merge(&mut self, part: Self) {
+        self.count += part.count;
+        for value in part.min.iter().chain(&part.max) {
+            self.update(AggInput::Value(Some(value)));
+        }
+        for value in part.deferred.iter().flatten() {
+            self.update(AggInput::Value(Some(value)));
         }
     }
 
@@ -4357,6 +4432,11 @@ impl AggAccumulator {
             if !self.seen.insert(key) {
                 return;
             }
+        }
+
+        if let Some(deferred) = &mut self.deferred {
+            deferred.push(v.clone());
+            return;
         }
 
         match self.func {
@@ -4435,44 +4515,74 @@ struct AggGroup {
     accumulators: Vec<AggAccumulator>,
 }
 
-/// Grouped aggregation iterator (openCypher implicit grouping).
-///
-/// Eagerly drains its input on the first `next()`, hash-groups rows by the
-/// group-key tuple, folds each aggregate per group, and then emits exactly one
-/// computed-column [`QueryRow`] per group (via [`QueryRow::from_columns`]) in
-/// group-discovery order. A global aggregation (no group keys) always emits one
-/// row even over empty input; a grouped aggregation over empty input emits no
-/// rows.
-pub struct AggregateIterator {
-    input: Option<Box<dyn ResultIterator>>,
+/// The group keys and the aggregate functions of a query.
+#[derive(Clone)]
+pub(super) struct Aggregation {
     group_keys: Vec<AggregateGroupKey>,
     aggregates: Vec<AggregateSpec>,
-    output: std::vec::IntoIter<QueryRow>,
-    drained: bool,
 }
 
-impl AggregateIterator {
-    /// Create a new aggregation iterator.
-    pub fn new(
-        input: Box<dyn ResultIterator>,
-        group_keys: Vec<AggregateGroupKey>,
-        aggregates: Vec<AggregateSpec>,
-    ) -> Self {
-        AggregateIterator {
-            input: Some(input),
+/// The groups of an [`Aggregation`], in discovery order.
+pub(super) struct AggGroups {
+    groups: Vec<AggGroup>,
+    /// The position in `groups` of each key tuple.
+    positions: HashMap<Vec<ValueKey>, usize>,
+    /// How to make the accumulator of a new group.
+    accumulator: fn(&AggregateSpec) -> AggAccumulator,
+}
+
+impl Aggregation {
+    pub(super) fn new(group_keys: Vec<AggregateGroupKey>, aggregates: Vec<AggregateSpec>) -> Self {
+        Self {
             group_keys,
             aggregates,
-            output: Vec::new().into_iter(),
-            drained: false,
         }
     }
 
-    fn drain(&mut self) -> Result<()> {
-        let mut input = match self.input.take() {
-            Some(i) => i,
-            None => return Ok(()),
-        };
+    /// The groups before the first row.
+    pub(super) fn groups(&self) -> AggGroups {
+        self.empty(AggAccumulator::new)
+    }
 
+    /// Aggregate a part of the input, for [`Self::merge`].
+    pub(super) fn part(&self, input: &mut dyn ResultIterator) -> Result<AggGroups> {
+        let mut groups = self.empty(AggAccumulator::partial);
+        self.fold(&mut groups, input)?;
+        Ok(groups)
+    }
+
+    fn empty(&self, accumulator: fn(&AggregateSpec) -> AggAccumulator) -> AggGroups {
+        let mut groups = AggGroups {
+            groups: Vec::new(),
+            positions: HashMap::new(),
+            accumulator,
+        };
+        // A global aggregation always yields exactly one row, even over empty
+        // input: seed the single (empty-key) group up front.
+        if self.group_keys.is_empty() {
+            self.add_group(&mut groups, Vec::new(), Vec::new());
+        }
+        groups
+    }
+
+    /// Add a group and return its position.
+    fn add_group(
+        &self,
+        groups: &mut AggGroups,
+        key: Vec<ValueKey>,
+        key_values: Vec<PropertyValue>,
+    ) -> usize {
+        let position = groups.groups.len();
+        groups.positions.insert(key, position);
+        groups.groups.push(AggGroup {
+            key_values,
+            accumulators: self.aggregates.iter().map(groups.accumulator).collect(),
+        });
+        position
+    }
+
+    /// Fold every row of `input` into `groups`.
+    fn fold(&self, groups: &mut AggGroups, input: &mut dyn ResultIterator) -> Result<()> {
         // Every key this query reads, resolved once instead of once per row.
         let mut keys = ResolvedKeys::default();
         for gk in &self.group_keys {
@@ -4482,21 +4592,6 @@ impl AggregateIterator {
             if let AggregateArg::Property(k) = &spec.arg {
                 keys.insert(k);
             }
-        }
-
-        // Groups in discovery order, and each key tuple's position in it.
-        let mut groups: Vec<AggGroup> = Vec::new();
-        let mut positions: HashMap<Vec<ValueKey>, usize> = HashMap::new();
-        let new_accumulators = || self.aggregates.iter().map(AggAccumulator::new).collect();
-
-        // A global aggregation always yields exactly one row, even over empty
-        // input: seed the single (empty-key) group up front.
-        if self.group_keys.is_empty() {
-            positions.insert(Vec::new(), 0);
-            groups.push(AggGroup {
-                key_values: Vec::new(),
-                accumulators: new_accumulators(),
-            });
         }
 
         // One buffer for the current row's key. Only a new group keeps it.
@@ -4514,7 +4609,7 @@ impl AggregateIterator {
                     .map(|gk| ValueKey::from_property(value_of(&gk.property_key))),
             );
 
-            let position = match positions.get(key.as_slice()) {
+            let position = match groups.positions.get(key.as_slice()) {
                 Some(position) => *position,
                 None => {
                     let key_values = self
@@ -4527,16 +4622,11 @@ impl AggregateIterator {
                         })
                         .collect();
                     let next_key = Vec::with_capacity(self.group_keys.len());
-                    positions.insert(std::mem::replace(&mut key, next_key), groups.len());
-                    groups.push(AggGroup {
-                        key_values,
-                        accumulators: new_accumulators(),
-                    });
-                    groups.len() - 1
+                    self.add_group(groups, std::mem::replace(&mut key, next_key), key_values)
                 }
             };
 
-            let group = &mut groups[position];
+            let group = &mut groups.groups[position];
             for (spec, acc) in self.aggregates.iter().zip(group.accumulators.iter_mut()) {
                 let input = match &spec.arg {
                     AggregateArg::Star => AggInput::Star,
@@ -4548,9 +4638,29 @@ impl AggregateIterator {
                 acc.update(input);
             }
         }
+        Ok(())
+    }
 
-        let mut rows = Vec::with_capacity(groups.len());
-        for group in groups {
+    /// Fold `part`, the groups of the rows that follow the ones folded so far.
+    pub(super) fn merge(&self, groups: &mut AggGroups, part: AggGroups) {
+        let mut keys: Vec<_> = part.positions.into_iter().collect();
+        keys.sort_unstable_by_key(|(_, position)| *position);
+        for ((key, _), group) in keys.into_iter().zip(part.groups) {
+            let position = match groups.positions.get(&key) {
+                Some(position) => *position,
+                None => self.add_group(groups, key, group.key_values),
+            };
+            let accumulators = &mut groups.groups[position].accumulators;
+            for (acc, part) in accumulators.iter_mut().zip(group.accumulators) {
+                acc.merge(part);
+            }
+        }
+    }
+
+    /// One row per group.
+    pub(super) fn into_rows(self, groups: AggGroups) -> std::vec::IntoIter<QueryRow> {
+        let mut rows = Vec::with_capacity(groups.groups.len());
+        for group in groups.groups {
             let mut columns: Vec<(String, PropertyValue)> =
                 Vec::with_capacity(self.group_keys.len() + self.aggregates.len());
             for (gk, val) in self.group_keys.iter().zip(group.key_values) {
@@ -4561,18 +4671,46 @@ impl AggregateIterator {
             }
             rows.push(QueryRow::from_columns(columns));
         }
-        self.output = rows.into_iter();
-        Ok(())
+        rows.into_iter()
+    }
+}
+
+/// Grouped aggregation iterator (openCypher implicit grouping).
+///
+/// Eagerly drains its input on the first `next()`, hash-groups rows by the
+/// group-key tuple, folds each aggregate per group, and then emits exactly one
+/// computed-column [`QueryRow`] per group (via [`QueryRow::from_columns`]) in
+/// group-discovery order. A global aggregation (no group keys) always emits one
+/// row even over empty input; a grouped aggregation over empty input emits no
+/// rows.
+pub struct AggregateIterator {
+    /// The input and what to compute over it, until the first `next()`.
+    pending: Option<(Box<dyn ResultIterator>, Aggregation)>,
+    output: std::vec::IntoIter<QueryRow>,
+}
+
+impl AggregateIterator {
+    /// Create a new aggregation iterator.
+    pub fn new(
+        input: Box<dyn ResultIterator>,
+        group_keys: Vec<AggregateGroupKey>,
+        aggregates: Vec<AggregateSpec>,
+    ) -> Self {
+        AggregateIterator {
+            pending: Some((input, Aggregation::new(group_keys, aggregates))),
+            output: Vec::new().into_iter(),
+        }
     }
 }
 
 impl ResultIterator for AggregateIterator {
     fn next(&mut self) -> Option<Result<QueryRow>> {
-        if !self.drained {
-            self.drained = true;
-            if let Err(e) = self.drain() {
+        if let Some((mut input, aggregation)) = self.pending.take() {
+            let mut groups = aggregation.groups();
+            if let Err(e) = aggregation.fold(&mut groups, input.as_mut()) {
                 return Some(Err(e));
             }
+            self.output = aggregation.into_rows(groups);
         }
         self.output.next().map(Ok)
     }
@@ -6048,6 +6186,21 @@ impl ResultIterator for ProvenanceProjectIterator {
     }
 }
 
+/// Drain `input` and count its rows.
+pub(super) fn count_rows(input: &mut dyn ResultIterator) -> Result<i64> {
+    let mut count = 0;
+    while let Some(row) = input.next() {
+        row?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// The result row of a [`CountIterator`].
+pub(super) fn count_row(count: i64) -> QueryRow {
+    QueryRow::from_columns(vec![("count".to_string(), PropertyValue::Int(count))])
+}
+
 /// `Count` aggregate iterator: drains the input and yields a single computed
 /// row with the total row count under the column name `count`.
 pub struct CountIterator {
@@ -6072,17 +6225,7 @@ impl ResultIterator for CountIterator {
         }
         self.done = true;
         let mut input = self.input.take()?;
-        let mut count: i64 = 0;
-        while let Some(row) = input.next() {
-            if let Err(e) = row {
-                return Some(Err(e));
-            }
-            count += 1;
-        }
-        Some(Ok(QueryRow::from_columns(vec![(
-            "count".to_string(),
-            PropertyValue::Int(count),
-        )])))
+        Some(count_rows(input.as_mut()).map(count_row))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

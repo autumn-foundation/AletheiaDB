@@ -96,6 +96,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked and released segment by segment. All of them stayed in memory while
   the snapshot loaded before.
 - `PropertyMapBuilder::build` keeps no unused capacity.
+- **A large query uses all cores.** A scan with its filters and hops, and the
+  count, aggregate, `DISTINCT`, `ORDER BY ... LIMIT` or vector ranking over it,
+  splits across the cores. On 4 cores a count over two hops from 100,000 nodes
+  takes 0.41 s, down from 1.33 s. The rows and their order do not change. Set
+  `query_parallelism = "off"` in the configuration to turn it off.
+  `QueryBuilder::parallel()`, which did nothing before, skips the cost check
+  (ADR-0087).
+- **Changefeed pages, snapshot reads and scoped finds do less work.** A
+  changefeed page no longer resolves the namespace of a version it cannot
+  hold (32% fewer instructions to drain a feed). An edge read at a past time
+  or through a named snapshot removes duplicates with a cheaper hash (23%
+  fewer on a snapshot read workload). `find_nodes_by_property_scoped` without
+  an index probes the nodes of the scope when they are fewer than the nodes
+  with the label (19% fewer with 32 agents). Results are unchanged.
 - **AQL temporal joins read a shared entity's history once per query.** An
   `ALIGN` query rebuilt the history of every participant for every matched
   row, so a customer with 300 orders was read 300 times, under the history
@@ -201,6 +215,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_edge`, so after a later write it returned the current version, or
   `NOT_FOUND` after a delete. This affected `find_nodes_at_time`, `traverse`,
   `hybrid_query` and `query` at a past time, and cursor pages. (#4224)
+- MCP token budgets: the fetch handle of an entity outside the `default`
+  namespace returns the entity. It answered `NOT_FOUND`, because the handle did
+  not say to read other namespaces. `query` rows, `get_node_history` and
+  `get_edge_history` now show a `namespace` other than `default`, as the other
+  reads do. A node or edge that an AQL `RETURN n.bio` reduces to some of its
+  properties keeps its namespace; it said `default` before. (#4234)
 ### Changed
 
 - **Breaking (Rust API):** `query::ir::Predicate` has two new variants,

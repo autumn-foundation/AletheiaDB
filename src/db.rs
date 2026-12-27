@@ -471,6 +471,8 @@ pub struct AletheiaDB {
     /// from the query's own [`QueryLimitsOverride`](crate::query::limits::QueryLimitsOverride)
     /// (if any). Entirely off the write path (read-only, consulted per query).
     pub(crate) query_limits: crate::query::limits::EngineQueryLimitsConfig,
+    /// Whether a large query runs on several cores.
+    pub(crate) query_parallelism: crate::config::QueryParallelism,
     /// Shared per-dimension counters of engine-lane resource-limit terminations
     /// and rejected overrides (Issue #3368 observability), surfaced via
     /// [`AletheiaDB::query_limit_counters`] and folded into

@@ -327,3 +327,40 @@ fn back_compat_default_scope_matches_unscoped() {
         db.get_node(n2).unwrap().id
     );
 }
+
+/// A scoped property lookup gives the same ids however it is answered: from the
+/// members of a small scope, from the nodes with the label, or from an index.
+#[test]
+fn scoped_property_find_is_the_same_by_member_label_or_index() {
+    let db = AletheiaDB::new().unwrap();
+    let create = |label: &str, name: &str, namespace: &str| {
+        db.create_node_in_namespace(label, props(name), namespace)
+            .unwrap()
+    };
+    let alice_a = create("Person", "Alice", "agent:a");
+    create("Person", "Bob", "agent:a");
+    create("Robot", "Alice", "agent:a");
+    let alice_b = create("Person", "Alice", "agent:b");
+    for _ in 0..8 {
+        create("Person", "Alice", "kb");
+    }
+    // More members than "City" nodes, so this scope reads the label instead.
+    let paris = create("City", "Paris", "agent:a");
+
+    let scope_a = NamespaceScope::single(ns("agent:a"));
+    let both = NamespaceScope::list(vec![ns("agent:a"), ns("agent:b"), ns("agent:a")]).unwrap();
+    let find = |label: &str, name: &str, scope: &NamespaceScope| {
+        db.find_nodes_by_property_scoped(label, "name", &PropertyValue::from(name), scope)
+            .unwrap()
+    };
+    let check = || {
+        assert_eq!(find("Person", "Alice", &scope_a), vec![alice_a]);
+        assert_eq!(find("Person", "Alice", &both), vec![alice_a, alice_b]);
+        assert_eq!(find("City", "Paris", &scope_a), vec![paris]);
+        assert!(find("NeverUsedLabel", "Alice", &scope_a).is_empty());
+        assert_eq!(find("Person", "Alice", &NamespaceScope::All).len(), 10);
+    };
+    check();
+    db.property_index("Person", "name").enable().unwrap();
+    check();
+}

@@ -1039,6 +1039,11 @@ impl CurrentIndexes {
         ids.into_iter()
     }
 
+    /// How many node ids the label index holds for `label`, without collecting them.
+    pub(crate) fn label_node_count(&self, label: InternedString) -> usize {
+        self.label_nodes.get(&label).map_or(0, |set| set.len())
+    }
+
     /// Clone every node with `label`, using the label index.
     ///
     /// Cost is O(matches). The node map is the source of truth. The function

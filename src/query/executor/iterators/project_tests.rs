@@ -296,3 +296,34 @@ fn too_deep_value_still_fails_after_key_was_seen() {
     assert_eq!(*last.entity.as_node().unwrap(), want);
     assert!(project.next().is_none());
 }
+
+/// The namespace is stored among the properties, and is not one that a query
+/// can name.
+#[test]
+fn a_projected_node_keeps_its_namespace() {
+    let props = PropertyMapBuilder::new()
+        .insert(EARLY_KEYS[0], 1_i64)
+        .insert(EARLY_KEYS[1], 2_i64)
+        .insert(NAMESPACE_KEY, "agent")
+        .build();
+    let node = Node::new(
+        NodeId::new(1).unwrap(),
+        GLOBAL_INTERNER.intern("N").unwrap(),
+        props,
+        VersionId::new(1).unwrap(),
+    );
+    let input = std::iter::once(Ok(QueryRow::from_entity(EntityResult::Node(node))));
+    let mut rows = ProjectIterator::new(Box::new(Once(input)), vec![EARLY_KEYS[0].to_string()]);
+    let row = rows.next().unwrap().unwrap();
+    let projected = row.entity.as_node().unwrap();
+    assert_eq!(projected.namespace().as_str(), "agent");
+    assert_eq!(projected.user_properties().len(), 1);
+}
+
+struct Once(std::iter::Once<Result<QueryRow>>);
+
+impl ResultIterator for Once {
+    fn next(&mut self) -> Option<Result<QueryRow>> {
+        self.0.next()
+    }
+}
