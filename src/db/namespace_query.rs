@@ -24,6 +24,7 @@
 use crate::core::error::{Error, Result, StorageError};
 use crate::core::graph::{Edge, Node};
 use crate::core::id::{EdgeId, NodeId};
+use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{Namespace, NamespaceError, NamespaceScope, ResolvedScope};
 use crate::core::temporal::Timestamp;
 use crate::db::AletheiaDB;
@@ -658,10 +659,9 @@ impl AletheiaDB {
     /// `scope`. Node/edge state (including namespace, which is immutable) reflects
     /// that coordinate, so a past query is unaffected by later writes.
     ///
-    /// Candidate edges come from the current adjacency index and are then
-    /// filtered by point-in-time visibility (mirroring the executor's AS OF
-    /// traversal, #3225): recalling a since-deleted edge requires anchoring both
-    /// dimensions before its deletion.
+    /// An edge or a node that was deleted after the coordinate is still followed.
+    /// To recall a deleted edge, both `valid_time` and `transaction_time` must be
+    /// before the delete, as for the executor's AS OF traversal (#3225).
     ///
     /// # Errors
     ///
@@ -730,19 +730,13 @@ impl AletheiaDB {
             if depth >= max_depth {
                 continue;
             }
-            let mut candidate_edges: Vec<EdgeId> = Vec::new();
-            if direction.follows_outgoing() {
-                candidate_edges.extend(match edge_label {
-                    Some(label) => self.get_outgoing_edges_with_label(node, label),
-                    None => self.get_outgoing_edges(node),
-                });
-            }
-            if direction.follows_incoming() {
-                candidate_edges.extend(match edge_label {
-                    Some(label) => self.get_incoming_edges_with_label(node, label),
-                    None => self.get_incoming_edges(node),
-                });
-            }
+            let candidate_edges = self.candidate_edges_at_time(
+                node,
+                edge_label,
+                direction,
+                valid_time,
+                transaction_time,
+            );
             for edge_id in candidate_edges {
                 // Point-in-time edge reconstruction: an edge not visible at the
                 // coordinate is skipped, exactly like the AS OF executor.
@@ -776,6 +770,78 @@ impl AletheiaDB {
         }
         seen.remove(&start);
         Ok(seen.into_iter().collect())
+    }
+
+    /// The edges of `node` that a hop at `(valid_time, transaction_time)` can
+    /// cross, in ascending id order without duplicates.
+    ///
+    /// The candidates are the edges in the temporal adjacency index and the
+    /// edges in the current adjacency (Issue #4235). The index finds an edge
+    /// that was deleted after the coordinate. The current adjacency finds an
+    /// edge that has no index entry (no index, or a full node), so it can also
+    /// give an edge that is not visible at the coordinate. The caller checks
+    /// each edge there.
+    fn candidate_edges_at_time(
+        &self,
+        node: NodeId,
+        edge_label: Option<&str>,
+        direction: TraverseDirection,
+        valid_time: Timestamp,
+        transaction_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        let mut edges = Vec::new();
+        match edge_label {
+            Some(name) => {
+                // A label that is not interned matches no edge.
+                let Some(label) = GLOBAL_INTERNER.get_id(name) else {
+                    return edges;
+                };
+                if direction.follows_outgoing() {
+                    edges.extend(self.current.get_outgoing_edges_with_label_iter(node, name));
+                }
+                if direction.follows_incoming() {
+                    edges.extend(self.current.get_incoming_edges_with_label_iter(node, name));
+                }
+                let historical = self.historical.read();
+                if direction.follows_outgoing() {
+                    edges.extend(historical.get_outgoing_edges_with_label_at_time(
+                        node,
+                        label,
+                        valid_time,
+                        transaction_time,
+                    ));
+                }
+                if direction.follows_incoming() {
+                    edges.extend(historical.get_incoming_edges_with_label_at_time(
+                        node,
+                        label,
+                        valid_time,
+                        transaction_time,
+                    ));
+                }
+            }
+            None => {
+                if direction.follows_outgoing() {
+                    edges.extend(self.current.get_outgoing_edges_iter(node));
+                    edges.extend(self.get_outgoing_edges_at_time(
+                        node,
+                        valid_time,
+                        transaction_time,
+                    ));
+                }
+                if direction.follows_incoming() {
+                    edges.extend(self.current.get_incoming_edges_iter(node));
+                    edges.extend(self.get_incoming_edges_at_time(
+                        node,
+                        valid_time,
+                        transaction_time,
+                    ));
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        edges
     }
 
     /// Per-namespace current node/edge counts (Issue #3349, design §8).
