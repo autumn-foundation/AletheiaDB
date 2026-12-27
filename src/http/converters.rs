@@ -1,62 +1,14 @@
 //! Type conversion utilities for the HTTP API.
 //!
-//! This module provides functions to convert between AletheiaDB's internal types
-//! (like [`PropertyMap`] and [`PropertyValue`]) and JSON values used in the HTTP API.
-//!
-//! # Safety Limits
-//!
-//! To prevent stack overflow attacks via deeply nested JSON structures, recursive
-//! conversion functions enforce a maximum recursion depth of 100 levels.
+//! This module converts the JSON values of a request to AletheiaDB's internal
+//! types. `query_data.rs` prints the data of a response.
 
-use crate::core::property::MAX_RECURSION_DEPTH as MAX_JSON_RECURSION_DEPTH;
 pub(crate) use crate::core::property::json::json_to_property_map;
-use crate::core::{GLOBAL_INTERNER, PropertyMap, PropertyValue};
+use crate::http::query_data::NodeJson;
 use crate::query::converter::ParameterValue;
-use crate::query::executor::{EntityId, EntityResult, QueryRow};
 use crate::query::ir::PredicateValue;
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// Resolves an interned string to its string representation.
-///
-/// # Arguments
-///
-/// * `interned` - The interned string handle to resolve.
-///
-/// # Returns
-///
-/// The string value if resolution succeeds, or a placeholder `<unknown:ID>` if
-/// the interned string cannot be found (which should not happen in normal operation).
-pub fn interned_to_string(interned: crate::core::InternedString) -> String {
-    GLOBAL_INTERNER
-        .resolve_with(interned, |s| s.to_string())
-        .unwrap_or_else(|| format!("<unknown:{}>", interned.as_u32()))
-}
-
-/// Converts a [`PropertyMap`] to a JSON object (HashMap).
-///
-/// Keys are resolved from interned strings to standard strings.
-/// Values are recursively converted using [`property_value_to_json`].
-///
-/// # Arguments
-///
-/// * `props` - The property map to convert.
-///
-/// # Returns
-///
-/// * `Ok(HashMap)` - The JSON object representation.
-/// * `Err(String)` - If a value conversion fails (e.g., recursion depth exceeded).
-pub fn property_map_to_json(
-    props: &PropertyMap,
-) -> Result<HashMap<String, serde_json::Value>, String> {
-    let mut result = HashMap::new();
-    for (key, value) in props.iter() {
-        let key_str = interned_to_string(*key);
-        result.insert(key_str, property_value_to_json(value)?);
-    }
-    Ok(result)
-}
 
 /// Serialize a [`Node`](crate::core::Node) to the exact `{id, label, properties}`
 /// JSON object the `POST /query` `GetNode` operation returns.
@@ -69,77 +21,10 @@ pub fn property_map_to_json(
 ///
 /// # Errors
 ///
-/// Returns an error string if a property value is too deeply nested (exceeds
-/// the recursion cap in [`property_map_to_json`]).
+/// Returns an error string if a property value is too deeply nested (100
+/// arrays or more, one in the other).
 pub fn node_to_query_json(node: &crate::core::Node) -> Result<serde_json::Value, String> {
-    let props_json = property_map_to_json(&node.properties)?;
-    Ok(json!({
-        "id": node.id.as_u64(),
-        "label": interned_to_string(node.label),
-        "properties": props_json,
-    }))
-}
-
-/// Converts a [`PropertyValue`] to a serde JSON Value.
-///
-/// # Mappings
-///
-/// | AletheiaDB Type | JSON Type | Notes |
-/// |------------------|-----------|-------|
-/// | `Null` | `null` | |
-/// | `Bool` | `boolean` | |
-/// | `Int` | `number` | |
-/// | `Float` | `number` | |
-/// | `String` | `string` | |
-/// | `Bytes` | `array` | Array of integers (byte values) |
-/// | `Array` | `array` | Recursive conversion |
-/// | `Vector` | `array` | Array of floats |
-/// | `SparseVector` | `object` | `{"indices": [...], "values": [...]}` |
-///
-/// # Errors
-///
-/// Returns an error if the structure is too deeply nested (exceeds 100 levels).
-pub fn property_value_to_json(value: &PropertyValue) -> Result<serde_json::Value, String> {
-    property_value_to_json_recursive(value, 0)
-}
-
-fn property_value_to_json_recursive(
-    value: &PropertyValue,
-    depth: usize,
-) -> Result<serde_json::Value, String> {
-    if depth >= MAX_JSON_RECURSION_DEPTH {
-        return Err(format!(
-            "Recursion limit exceeded (max {MAX_JSON_RECURSION_DEPTH})"
-        ));
-    }
-
-    match value {
-        PropertyValue::Null => Ok(serde_json::Value::Null),
-        PropertyValue::Bool(b) => Ok(serde_json::Value::Bool(*b)),
-        PropertyValue::Int(i) => Ok(json!(*i)),
-        PropertyValue::Float(f) => Ok(json!(*f)),
-        PropertyValue::String(s) => Ok(serde_json::Value::String(s.to_string())),
-        PropertyValue::Bytes(b) => {
-            // Encode bytes as array of integers since base64 is not in http-server features
-            Ok(serde_json::Value::Array(
-                b.iter().map(|byte| json!(*byte)).collect(),
-            ))
-        }
-        PropertyValue::Array(arr) => {
-            let items: Result<Vec<_>, String> = arr
-                .iter()
-                .map(|v| property_value_to_json_recursive(v, depth + 1))
-                .collect();
-            Ok(serde_json::Value::Array(items?))
-        }
-        PropertyValue::Vector(v) => Ok(serde_json::Value::Array(
-            v.iter().map(|f| json!(*f)).collect(),
-        )),
-        PropertyValue::SparseVector(sv) => Ok(json!({
-            "indices": sv.indices(),
-            "values": sv.values()
-        })),
-    }
+    serde_json::to_value(NodeJson(node)).map_err(|e| e.to_string())
 }
 
 /// Converts a JSON parameter map to AletheiaDB parameter values.
@@ -234,99 +119,6 @@ pub fn json_to_parameter_value(value: &serde_json::Value) -> Result<ParameterVal
             Err("Objects are not supported as parameter values".to_string())
         }
     }
-}
-
-/// Converts a QueryRow to a JSON object.
-pub fn query_row_to_json(row: QueryRow) -> Result<serde_json::Value, String> {
-    let mut obj = serde_json::Map::new();
-
-    // A row that RETURN computes has no entity of its own: `bindings` holds
-    // each returned variable and `columns` each computed value (Issue #4001).
-    let is_computed = row.bindings.is_some() || row.columns.is_some();
-    if !(is_computed && row.entity.is_null()) {
-        insert_entity(&mut obj, row.entity)?;
-    }
-    if let Some(bindings) = row.bindings {
-        let mut bound = serde_json::Map::with_capacity(bindings.len());
-        for (name, entity) in bindings {
-            let mut value = serde_json::Map::new();
-            insert_entity(&mut value, entity)?;
-            bound.insert(name, serde_json::Value::Object(value));
-        }
-        obj.insert("bindings".to_string(), serde_json::Value::Object(bound));
-    }
-    if let Some(columns) = row.columns {
-        let mut values = serde_json::Map::with_capacity(columns.len());
-        for (name, value) in columns {
-            values.insert(name, property_value_to_json(&value)?);
-        }
-        obj.insert("columns".to_string(), serde_json::Value::Object(values));
-    }
-
-    // Add metadata
-    if let Some(score) = row.score {
-        obj.insert("score".to_string(), json!(score));
-    }
-
-    if let Some(path) = row.path {
-        let path_json: Vec<serde_json::Value> = path
-            .iter()
-            .map(|id| match id {
-                EntityId::Node(nid) => json!({"type": "node", "id": nid.as_u64()}),
-                EntityId::Edge(eid) => json!({"type": "edge", "id": eid.as_u64()}),
-            })
-            .collect();
-        obj.insert("path".to_string(), serde_json::Value::Array(path_json));
-    }
-
-    if let Some(ts) = row.timestamp {
-        obj.insert("timestamp".to_string(), json!(ts.wallclock()));
-    }
-
-    Ok(serde_json::Value::Object(obj))
-}
-
-/// Add `entity` to `obj` under the key that names its kind.
-fn insert_entity(
-    obj: &mut serde_json::Map<String, serde_json::Value>,
-    entity: EntityResult,
-) -> Result<(), String> {
-    match entity {
-        EntityResult::Node(node) => {
-            obj.insert(
-                "node".to_string(),
-                json!({
-                    "id": node.id.as_u64(),
-                    "label": interned_to_string(node.label),
-                    "properties": property_map_to_json(&node.properties)?
-                }),
-            );
-        }
-        EntityResult::Edge(edge) => {
-            obj.insert(
-                "edge".to_string(),
-                json!({
-                    "id": edge.id.as_u64(),
-                    "label": interned_to_string(edge.label),
-                    "source": edge.source.as_u64(),
-                    "target": edge.target.as_u64(),
-                    "properties": property_map_to_json(&edge.properties)?
-                }),
-            );
-        }
-        EntityResult::NodeId(id) => {
-            obj.insert("node_id".to_string(), json!(id.as_u64()));
-        }
-        EntityResult::EdgeId(id) => {
-            obj.insert("edge_id".to_string(), json!(id.as_u64()));
-        }
-        EntityResult::Null => {
-            // Null binding from an unmatched OPTIONAL MATCH: the row is
-            // preserved but carries no entity payload.
-            obj.insert("null".to_string(), json!(true));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -327,7 +327,11 @@ let result = planner.plan(query);
 2. **Add LIMIT** to avoid scanning entire dataset
 3. **Use labels** in MATCH patterns to filter early
 4. **Avoid variable-length paths** (`*`) without bounds
-5. **Place selective predicates first** in WHERE clauses
+5. **Create a [property index](property-indexes.md)** for a property that you
+   filter or sort on with a `LIMIT`. `EXPLAIN` shows if a query uses it
+6. **Leave `query_parallelism` on `auto`**: a large scan then runs on all cores,
+   with the same rows in the same order
+   ([Configuration](../CONFIGURATION.md#query-parallelism))
 
 ## Complete Example
 
@@ -385,4 +389,6 @@ fn search_similar_documents(
 
 - [Query Language Design](../query-language-design.md) - Full grammar specification
 - [Vector Search Guide](vector-search-integration.md) - Detailed vector search documentation
+- [Property Indexes](property-indexes.md) - Which queries use an index
+- [SQL Queries](sql-queries.md) - The SQL front end of the same pipeline
 - [Hybrid Query Guide](hybrid-query-guide.md) - Graph + Vector hybrid queries
