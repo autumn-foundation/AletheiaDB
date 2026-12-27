@@ -16,7 +16,7 @@ env:
   RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
 
 permissions:
-  contents: write
+  contents: read
 
 
 jobs:
@@ -24,10 +24,7 @@ jobs:
   # correct: the tag must agree with Cargo.toml, and release notes must exist.
   # A mismatch here would publish the wrong version, which cannot be undone.
   #
-  # Deliberately NOT checked here: the crates.io token. 0.1.0 and 0.1.1 were
-  # both published by hand shortly BEFORE their tags were pushed, so the
-  # publish job is not on the critical path and a missing token must not
-  # abort the GitHub release and binary assets, which do work today.
+  # The crate job authenticates after the GitHub release and assets are ready.
   preflight:
     name: Preflight
     runs-on: ubuntu-latest
@@ -74,6 +71,8 @@ jobs:
     name: Create Release
     needs: generate-changelog
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       upload_url: ${{ steps.create_release.outputs.upload_url }}
     steps:
@@ -93,6 +92,8 @@ jobs:
     name: Build Release Assets
     needs: create-release
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       matrix:
         include:
@@ -137,37 +138,29 @@ jobs:
   publish-crate:
     name: Publish to crates.io
     needs: build-release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      # Distinguish the two failure modes up front, because they look nothing
-      # alike and need different fixes:
-      #
-      #   * secret absent/empty  -> `cargo publish --token "$EMPTY"` dies
-      #     instantly with the clap usage error "a value is required for
-      #     '--token <TOKEN>' but none was supplied". This is what both the
-      #     v0.1.0 and v0.1.1 runs hit (0-second failures, before packaging).
-      #   * secret present but expired/revoked -> cargo packages and verifies
-      #     the crate (minutes), then the upload is rejected with a 401/403
-      #     from crates.io.
-      #
-      # Naming the empty case explicitly means a future run never has to be
-      # re-diagnosed from a clap error that says nothing about secrets.
-      - name: Check for the crates.io token
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo xtask release check-token
+      - name: Verify the release checkout
+        run: cargo xtask release preflight
 
-      # The token travels in the environment, never as `--token <expansion>`:
-      # an unset secret expands to an empty argument and a misleading usage
-      # error, and the environment keeps it off the command line. The step
-      # runs `cargo publish --locked`.
+      - name: Authenticate to crates.io with OIDC
+        id: crates-io-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
         run: cargo xtask release publish

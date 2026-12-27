@@ -41,64 +41,64 @@ fn release_workflow_does_not_mask_publish_failure() {
     );
 }
 
-/// Both prior releases (v0.1.0, v0.1.1) failed at `cargo publish` with
-/// "a value is required for '--token <TOKEN>'" — the secret expanded to an
-/// empty argument. The token must therefore travel via the environment, and
-/// the empty case must be named explicitly so it is never re-diagnosed from a
-/// clap error that says nothing about secrets.
 #[test]
-fn release_workflow_diagnoses_a_missing_crates_io_token() {
+fn release_workflow_uses_only_trusted_publishing() {
     let workflow = fs::read_to_string(".github/workflows/release.yml")
         .expect("release workflow should be readable");
+    let (_, publish_job) = workflow
+        .split_once("\n  publish-crate:\n")
+        .expect("release workflow should define a publish-crate job");
+    let (authenticate, upload) = publish_job
+        .split_once("      - name: Publish to crates.io\n")
+        .expect("the publish job should have an upload step");
 
     assert!(
-        !workflow.contains("--token ${{ secrets.CARGO_REGISTRY_TOKEN }}"),
-        "an unset secret expands to an empty --token argument, which fails \
-         with a clap usage error that never mentions the missing secret; \
-         pass CARGO_REGISTRY_TOKEN through the environment instead"
+        !workflow.contains("secrets.CARGO_REGISTRY_TOKEN"),
+        "the release must not use a stored Cargo token"
     );
-    assert!(
-        workflow.contains("CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}"),
-        "the publish step should receive the token via the environment"
-    );
-    assert!(
-        workflow.contains("Check for the crates.io token"),
-        "the publish job should name the empty-secret case explicitly"
+    let auth_commit = authenticate
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("uses: rust-lang/crates-io-auth-action@")
+        })
+        .and_then(|reference| reference.split_whitespace().next())
+        .expect("authenticate with the official crates.io action");
+    assert_eq!(auth_commit.len(), 40, "pin the auth action to its commit");
+    assert!(auth_commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(authenticate.contains("id: crates-io-auth"));
+    assert!(!authenticate.contains("CARGO_REGISTRY_TOKEN:"));
+    assert!(upload.contains("CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}"));
+    assert!(upload.contains("run: cargo xtask release publish"));
+    assert_eq!(
+        workflow.matches("CARGO_REGISTRY_TOKEN:").count(),
+        1,
+        "only the upload step should receive the short-lived credential"
     );
 }
 
-/// 0.1.0 and 0.1.1 were both published by hand shortly BEFORE their tags were
-/// pushed, so crates.io publishing is not on the release critical path. A
-/// missing or expired token must therefore fail only the publish job — it must
-/// not gate the GitHub release and binary assets, which do work today.
 #[test]
-fn missing_token_does_not_gate_the_github_release() {
+fn only_the_tagged_crate_job_can_request_oidc() {
     let workflow = fs::read_to_string(".github/workflows/release.yml")
         .expect("release workflow should be readable");
-
-    let preflight = workflow
-        .find("  preflight:")
-        .expect("release workflow should define a preflight job");
-    let publish = workflow
-        .find("  publish-crate:")
+    let (other_jobs, publish_job) = workflow
+        .split_once("\n  publish-crate:\n")
         .expect("release workflow should define a publish-crate job");
 
-    // The token check must live in publish-crate, not in the gating preflight.
-    let token_check = workflow
-        .find("Check for the crates.io token")
-        .expect("the token check should exist");
+    assert!(!other_jobs.contains("id-token: write"));
+    assert!(!other_jobs.contains("crates-io-auth-action"));
+    assert_eq!(workflow.matches("id-token: write").count(), 1);
+    assert!(publish_job.contains("environment: crates-io"));
+    assert!(publish_job.contains("needs: build-release"));
     assert!(
-        token_check > publish,
-        "the crates.io token check belongs in publish-crate; in preflight it \
-         would abort the whole pipeline — including the GitHub release and \
-         binary assets — on every tag whenever the secret is absent"
+        publish_job
+            .contains("if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"),
+        "a workflow dispatch must not publish a crate"
     );
-
-    let preflight_block = &workflow[preflight..publish];
-    assert!(
-        !preflight_block.contains("CARGO_REGISTRY_TOKEN"),
-        "preflight must not reference CARGO_REGISTRY_TOKEN"
-    );
+    assert!(publish_job.contains("contents: read"));
+    assert!(publish_job.contains("id-token: write"));
+    assert!(!publish_job.contains("contents: write"));
+    assert!(publish_job.contains("persist-credentials: false"));
 }
 
 /// The preflight checks that remain must precede the public release.
