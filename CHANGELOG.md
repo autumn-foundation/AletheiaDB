@@ -81,6 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes through the versions once and reads a property once per version. On the
   window workload (monthly, weekly and daily windows over 2,000 accounts), the
   queries run 38% fewer instructions. Results are unchanged.
+- **`POST /query` answers with half the work.** Every node read and every query
+  row was copied into a JSON tree on one thread, then printed and dropped on
+  another. The response now prints straight from what the database returned. An
+  application session of seven requests runs 52% fewer instructions and makes
+  75% fewer allocations. The responses are unchanged.
 - **The MCP `query` tool answers with less than half the work.** Each row of a
   Cypher or AQL result was copied through up to three JSON trees and printed
   twice, once only to measure it. The rows now print once, straight from the

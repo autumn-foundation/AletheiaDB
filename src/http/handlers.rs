@@ -17,16 +17,14 @@
 
 use crate::api::transaction::WriteOps;
 use crate::auth::AccessClass;
-use crate::core::NodeId;
+use crate::core::{Node, NodeId};
 use crate::http::auth::AuthContext;
 use crate::http::config::{
     EffectiveQueryLimits, LimitDimension, QueryLimitsOverride, RowOverflowPolicy,
 };
-use crate::http::converters::{
-    interned_to_string, json_to_parameter_map, json_to_property_map, property_map_to_json,
-    query_row_to_json,
-};
+use crate::http::converters::{json_to_parameter_map, json_to_property_map};
 use crate::http::error::{AletheiaHttpError, ResourceLimitExceeded};
+use crate::http::query_data::{CapRows, QueryData, StatementRows};
 use crate::http::state::{AppState, InFlightCounter};
 use crate::http::trace::HttpTrace;
 use crate::query::QueryBuilder;
@@ -209,7 +207,7 @@ pub struct ExecuteQueryInput {
 pub struct ApiResponse {
     success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<Value>,
+    data: Option<QueryData>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     /// `truncated` is additive (Issue #3368): present and `true` only when a
@@ -230,7 +228,7 @@ impl ApiResponse {
     pub fn success(data: Value) -> Self {
         Self {
             success: true,
-            data: Some(data),
+            data: Some(data.into()),
             error: None,
             truncated: None,
         }
@@ -238,10 +236,10 @@ impl ApiResponse {
 
     /// Success response that flags `truncated: true` when the row cap dropped
     /// rows (Issue #3368). When `truncated` is `false`, the field is omitted.
-    pub(crate) fn success_with_truncation(data: Value, truncated: bool) -> Self {
+    pub(crate) fn success_with_truncation(data: impl Into<QueryData>, truncated: bool) -> Self {
         Self {
             success: true,
-            data: Some(data),
+            data: Some(data.into()),
             error: None,
             truncated: truncated.then_some(true),
         }
@@ -342,7 +340,7 @@ async fn handle_create_node(
     label: String,
     properties: Option<HashMap<String, Value>>,
     principal: Option<String>,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     let props = match properties {
         // A property-KEY interner capacity breach must render as `412
         // FAILED_PRECONDITION` (configurable interner cap); a bad value stays
@@ -361,13 +359,7 @@ async fn handle_create_node(
         let node = db
             .get_node(node_id)
             .map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
-        let props_json =
-            property_map_to_json(&node.properties).map_err(AletheiaHttpError::Internal)?;
-        Ok(json!({
-            "id": node.id.as_u64(),
-            "label": interned_to_string(node.label),
-            "properties": props_json,
-        }))
+        Ok(QueryData::Node(node))
     })
     .await
 }
@@ -390,7 +382,7 @@ async fn handle_get_node(
     db: Arc<crate::AletheiaDB>,
     node_id: u64,
     provenance_filter: ProvenanceFilterParams,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     let nid = NodeId::new(node_id).map_err(|e| AletheiaHttpError::BadRequest(e.to_string()))?;
     // Issue #3348: validate the filter up front (400 on bad input, AC5).
     let prov_filter = provenance_filter.into_filter()?;
@@ -408,9 +400,9 @@ async fn handle_get_node(
                 "Node {node_id} not found"
             )));
         }
-        // Issue #3524: reuse the shared serializer so the migration-spike's
-        // `GET /nodes/{id}` produces byte-identical output. Behavior unchanged.
-        crate::http::converters::node_to_query_json(&node).map_err(AletheiaHttpError::Internal)
+        // Issue #3524: `node_to_query_json` uses the same serializer, so the
+        // migration-spike's `GET /nodes/{id}` produces byte-identical output.
+        Ok(QueryData::Node(node))
     })
     .await
 }
@@ -422,7 +414,7 @@ async fn handle_find_node(
     limit: Option<usize>,
     offset: Option<usize>,
     provenance_filter: ProvenanceFilterParams,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     let limit_val = limit.unwrap_or(100);
     let offset_val = offset.unwrap_or(0);
     // Issue #3348: validate the filter up front (400 on bad input, AC5).
@@ -489,19 +481,13 @@ async fn handle_find_node(
                 {
                     continue;
                 }
-                let props_json =
-                    property_map_to_json(&node.properties).map_err(AletheiaHttpError::Internal)?;
-                nodes.push(json!({
-                    "id": node.id.as_u64(),
-                    "label": interned_to_string(node.label),
-                    "properties": props_json,
-                }));
+                nodes.push(node);
                 if nodes.len() >= limit_val {
                     break;
                 }
             }
         }
-        Ok(Value::Array(nodes))
+        Ok(QueryData::Nodes(nodes))
     })
     .await
 }
@@ -512,7 +498,7 @@ async fn handle_find_neighbors(
     limit: Option<usize>,
     offset: Option<usize>,
     provenance_filter: ProvenanceFilterParams,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     let nid = NodeId::new(node_id).map_err(|e| AletheiaHttpError::BadRequest(e.to_string()))?;
 
     let limit_val = limit.unwrap_or(100).min(MAX_NEIGHBOR_LIMIT);
@@ -572,18 +558,12 @@ async fn handle_find_neighbors(
             {
                 continue;
             }
-            let props_json =
-                property_map_to_json(&node.properties).map_err(AletheiaHttpError::Internal)?;
-            neighbors.push(json!({
-                "id": node.id.as_u64(),
-                "label": interned_to_string(node.label),
-                "properties": props_json,
-            }));
+            neighbors.push(node);
             if neighbors.len() >= limit_val {
                 break;
             }
         }
-        Ok(Value::Array(neighbors))
+        Ok(QueryData::Nodes(neighbors))
     })
     .await
 }
@@ -592,7 +572,7 @@ async fn handle_execute_query(
     db: Arc<crate::AletheiaDB>,
     query: String,
     parameters: Option<HashMap<String, Value>>,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     blocking(move || {
         let parsed_query = if let Some(params_json) = parameters {
             let params =
@@ -610,24 +590,22 @@ async fn handle_execute_query(
 
         let rows = results
             .take(MAX_EXEC_RESULTS)
-            .map(|row_result| {
-                let row = row_result.map_err(|e| AletheiaHttpError::from_query_error(&e))?;
-                query_row_to_json(row).map_err(AletheiaHttpError::Internal)
-            })
-            .collect::<Result<Vec<_>, AletheiaHttpError>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
 
-        Ok(Value::Array(rows))
+        Ok(QueryData::Rows(rows))
     })
     .await
 }
 
-fn convert_node_for_response(node: crate::core::graph::Node) -> Result<Value, AletheiaHttpError> {
-    let props_json = property_map_to_json(&node.properties).map_err(AletheiaHttpError::Internal)?;
-    Ok(json!({
-        "id": node.id.as_u64(),
-        "label": interned_to_string(node.label),
-        "properties": props_json,
-    }))
+/// Read back the nodes that a bulk write committed.
+fn load_nodes(db: &crate::AletheiaDB, ids: Vec<NodeId>) -> Result<Vec<Node>, AletheiaHttpError> {
+    ids.into_iter()
+        .map(|id| {
+            db.get_node(id)
+                .map_err(|e| AletheiaHttpError::Internal(e.to_string()))
+        })
+        .collect()
 }
 
 fn validate_bulk_size<T>(items: &[T], name: &str) -> Result<(), AletheiaHttpError> {
@@ -648,7 +626,7 @@ async fn handle_bulk_create_nodes(
     db: Arc<crate::AletheiaDB>,
     nodes: Vec<CreateNodeInput>,
     principal: Option<String>,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     validate_bulk_size(&nodes, "nodes")?;
     blocking(move || {
         let created_ids = db
@@ -674,14 +652,7 @@ async fn handle_bulk_create_nodes(
             // Issue #3378: forward schema-constraint details on the bulk path too.
             .map_err(|e| AletheiaHttpError::from_db_error(&e))?;
 
-        let mut created = Vec::with_capacity(created_ids.len());
-        for id in created_ids {
-            let node = db
-                .get_node(id)
-                .map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
-            created.push(convert_node_for_response(node)?);
-        }
-        Ok(Value::Array(created))
+        Ok(QueryData::Nodes(load_nodes(&db, created_ids)?))
     })
     .await
 }
@@ -689,7 +660,7 @@ async fn handle_bulk_create_nodes(
 async fn handle_bulk_get_nodes(
     db: Arc<crate::AletheiaDB>,
     node_ids: Vec<u64>,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     validate_bulk_size(&node_ids, "node_ids")?;
     blocking(move || {
         let mut found = Vec::with_capacity(node_ids.len());
@@ -699,15 +670,15 @@ async fn handle_bulk_get_nodes(
             let nid =
                 NodeId::new(node_id).map_err(|e| AletheiaHttpError::BadRequest(e.to_string()))?;
             match db.get_node(nid) {
-                Ok(node) => found.push(convert_node_for_response(node)?),
+                Ok(node) => found.push(node),
                 Err(_) => missing.push(node_id),
             }
         }
 
-        Ok(json!({
-            "nodes": found,
-            "missing_node_ids": missing,
-        }))
+        Ok(QueryData::FoundNodes {
+            nodes: found,
+            missing_node_ids: missing,
+        })
     })
     .await
 }
@@ -716,7 +687,7 @@ async fn handle_bulk_update_nodes(
     db: Arc<crate::AletheiaDB>,
     updates: Vec<UpdateNodeInput>,
     principal: Option<String>,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     validate_bulk_size(&updates, "updates")?;
     blocking(move || {
         let updated_ids = db
@@ -744,14 +715,7 @@ async fn handle_bulk_update_nodes(
             // Issue #3378: forward schema-constraint details on the bulk path too.
             .map_err(|e| AletheiaHttpError::from_db_error(&e))?;
 
-        let mut updated = Vec::with_capacity(updated_ids.len());
-        for id in updated_ids {
-            let node = db
-                .get_node(id)
-                .map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
-            updated.push(convert_node_for_response(node)?);
-        }
-        Ok(Value::Array(updated))
+        Ok(QueryData::Nodes(load_nodes(&db, updated_ids)?))
     })
     .await
 }
@@ -761,7 +725,7 @@ async fn handle_bulk_delete_nodes(
     node_ids: Vec<u64>,
     cascade: bool,
     principal: Option<String>,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     validate_bulk_size(&node_ids, "node_ids")?;
     blocking(move || {
         let deleted_count = db
@@ -787,10 +751,10 @@ async fn handle_bulk_delete_nodes(
             // BadRequest fallback.
             .map_err(|e| AletheiaHttpError::from_db_error(&e))?;
 
-        Ok(json!({
+        Ok(QueryData::Json(json!({
             "deleted_count": deleted_count,
             "cascade": cascade,
-        }))
+        })))
     })
     .await
 }
@@ -798,7 +762,7 @@ async fn handle_bulk_delete_nodes(
 async fn handle_bulk_execute_query(
     db: Arc<crate::AletheiaDB>,
     queries: Vec<ExecuteQueryInput>,
-) -> Result<Value, AletheiaHttpError> {
+) -> Result<QueryData, AletheiaHttpError> {
     validate_bulk_size(&queries, "queries")?;
     blocking(move || {
         let mut all_results = Vec::with_capacity(queries.len());
@@ -818,11 +782,8 @@ async fn handle_bulk_execute_query(
                 .execute_query(parsed_query)
                 .map_err(|e| AletheiaHttpError::from_query_error(&e))?
                 .take(MAX_EXEC_RESULTS)
-                .map(|row_result| {
-                    let row = row_result.map_err(|e| AletheiaHttpError::from_query_error(&e))?;
-                    query_row_to_json(row).map_err(AletheiaHttpError::Internal)
-                })
-                .collect::<Result<Vec<_>, AletheiaHttpError>>()?;
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
 
             total_rows = total_rows.saturating_add(rows.len());
             if total_rows > MAX_BULK_EXEC_TOTAL_ROWS {
@@ -834,12 +795,12 @@ async fn handle_bulk_execute_query(
                 )));
             }
 
-            all_results.push(json!({
-                "query": query_item.query,
-                "rows": rows,
-            }));
+            all_results.push(StatementRows {
+                query: query_item.query,
+                rows,
+            });
         }
-        Ok(Value::Array(all_results))
+        Ok(QueryData::Statements(all_results))
     })
     .await
 }
@@ -899,7 +860,7 @@ pub struct QueryEnvelope {
     limits: Option<QueryLimitsOverride>,
 }
 
-/// Apply the effective row cap to a result `Value` (Issue #3368).
+/// Apply the effective row cap to a result (Issue #3368).
 ///
 /// Caps the **top-level array length only**: row limits apply to
 /// array-shaped results (list-like reads); a single-entity object result is
@@ -911,32 +872,27 @@ pub struct QueryEnvelope {
 ///
 /// Only ever invoked for read-class operations (Issue #3368 review MUST-FIX 1):
 /// a committed write's acknowledgement is never truncated or rejected here.
-fn apply_row_cap(
-    data: Value,
+fn apply_row_cap<T: CapRows>(
+    mut data: T,
     limits: &EffectiveQueryLimits,
-) -> Result<(Value, bool), AletheiaHttpError> {
-    if limits.max_result_rows == 0 {
-        return Ok((data, false));
-    }
-    match data {
-        Value::Array(mut rows) if rows.len() > limits.max_result_rows => {
-            let consumed = rows.len();
-            match limits.row_overflow {
-                RowOverflowPolicy::Truncate => {
-                    rows.truncate(limits.max_result_rows);
-                    Ok((Value::Array(rows), true))
-                }
-                RowOverflowPolicy::Reject => Err(AletheiaHttpError::ResourceLimitExceeded(
-                    ResourceLimitExceeded {
-                        dimension: LimitDimension::ResultRows,
-                        limit: limits.max_result_rows as u64,
-                        consumed: Some(consumed as u64),
-                        retriable: false,
-                    },
-                )),
+) -> Result<(T, bool), AletheiaHttpError> {
+    let cap = limits.max_result_rows;
+    match data.row_count() {
+        Some(consumed) if cap > 0 && consumed > cap => match limits.row_overflow {
+            RowOverflowPolicy::Truncate => {
+                data.truncate_rows(cap);
+                Ok((data, true))
             }
-        }
-        other => Ok((other, false)),
+            RowOverflowPolicy::Reject => Err(AletheiaHttpError::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    dimension: LimitDimension::ResultRows,
+                    limit: cap as u64,
+                    consumed: Some(consumed as u64),
+                    retriable: false,
+                },
+            )),
+        },
+        _ => Ok((data, false)),
     }
 }
 
@@ -977,15 +933,16 @@ fn apply_row_cap(
 ///
 /// A dimension whose effective value is `0` is unlimited and skipped. Returns
 /// the (possibly truncated) result plus a `truncated` flag.
-async fn enforce_query_limits<F>(
+async fn enforce_query_limits<T, F>(
     in_flight: InFlightCounter,
     cap: usize,
     limits: &EffectiveQueryLimits,
     is_write: bool,
     op: F,
-) -> Result<(Value, bool), AletheiaHttpError>
+) -> Result<(T, bool), AletheiaHttpError>
 where
-    F: Future<Output = Result<Value, AletheiaHttpError>> + Send + 'static,
+    T: CapRows + Send + 'static,
+    F: Future<Output = Result<T, AletheiaHttpError>> + Send + 'static,
 {
     // 1. Wall-clock timeout (all ops — it bounds the client's wait).
     let data = if limits.timeout_ms > 0 {
@@ -1203,7 +1160,9 @@ pub async fn handle_query(
 
         let (data, truncated) =
             enforce_query_limits(in_flight, in_flight_cap, &effective, is_write, op).await?;
-        Ok::<(Value, bool, EffectiveQueryLimits), AletheiaHttpError>((data, truncated, effective))
+        Ok::<(QueryData, bool, EffectiveQueryLimits), AletheiaHttpError>((
+            data, truncated, effective,
+        ))
     };
 
     #[cfg(feature = "observability")]
@@ -1302,14 +1261,10 @@ fn operation_name(req: &QueryRequest) -> &'static str {
 /// Result-count attribute for a response payload: array length, `nodes` array
 /// length for the bulk-get shape, otherwise `1` for a single entity.
 #[cfg(feature = "observability")]
-fn result_count(data: &Value) -> usize {
+fn result_count(data: &QueryData) -> usize {
     match data {
-        Value::Array(items) => items.len(),
-        Value::Object(map) => map
-            .get("nodes")
-            .and_then(Value::as_array)
-            .map_or(1, Vec::len),
-        _ => 1,
+        QueryData::FoundNodes { nodes, .. } => nodes.len(),
+        data => data.row_count().unwrap_or(1),
     }
 }
 

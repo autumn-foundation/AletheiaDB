@@ -1,7 +1,17 @@
 use super::*;
-use crate::core::NodeId;
 use crate::core::property::json::json_to_property_value;
+use crate::core::{GLOBAL_INTERNER, NodeId, PropertyValue};
+use crate::http::query_data::{RowJson, ValueJson};
+use crate::query::executor::{EntityResult, QueryRow};
 use serde_json::json;
+
+fn query_row_to_json(row: QueryRow) -> Result<serde_json::Value, String> {
+    serde_json::to_value(RowJson(&row)).map_err(|e| e.to_string())
+}
+
+fn property_value_to_json(value: &PropertyValue) -> Result<serde_json::Value, String> {
+    serde_json::to_value(ValueJson { value, depth: 0 }).map_err(|e| e.to_string())
+}
 
 #[test]
 fn test_json_recursion_limit() {
