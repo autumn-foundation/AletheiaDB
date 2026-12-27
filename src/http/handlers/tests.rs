@@ -505,3 +505,30 @@ fn envelope_byte_cap_measures_the_wire_body() {
     // A generous cap does not trip.
     assert!(bytes.len() < 4096);
 }
+
+/// The span attribute counts the items of a list and of a bulk read, and one
+/// for any other answer.
+#[cfg(feature = "observability")]
+#[test]
+fn result_count_counts_lists_and_bulk_reads() {
+    let nodes = |count: u64| -> Vec<Node> {
+        let db = crate::AletheiaDB::new().expect("db init");
+        (0..count)
+            .map(|_| {
+                let id = db
+                    .create_node("Person", crate::core::PropertyMap::new())
+                    .expect("create node");
+                db.get_node(id).expect("read node")
+            })
+            .collect()
+    };
+    assert_eq!(result_count(&QueryData::Nodes(nodes(3))), 3);
+    assert_eq!(result_count(&QueryData::Rows(Vec::new())), 0);
+    let found = QueryData::FoundNodes {
+        nodes: nodes(2),
+        missing_node_ids: vec![9],
+    };
+    assert_eq!(result_count(&found), 2);
+    let deleted = QueryData::Json(json!({"deleted_count": 5}));
+    assert_eq!(result_count(&deleted), 1);
+}

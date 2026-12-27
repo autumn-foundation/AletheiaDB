@@ -232,9 +232,29 @@ pub fn metrics() -> MetricsSnapshot {
     METRICS.snapshot()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The errors that [`record_error`] recorded on this thread, in order.
+    static ERRORS_ON_THIS_THREAD: std::cell::RefCell<Vec<ErrorCategory>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The errors that `action` records on the calling thread.
+///
+/// A test that counts errors uses this and not [`METRICS`]: other tests add to
+/// that process-wide count at the same time.
+#[cfg(test)]
+pub(crate) fn errors_recorded_by(action: impl FnOnce()) -> Vec<ErrorCategory> {
+    ERRORS_ON_THIS_THREAD.with_borrow_mut(Vec::clear);
+    action();
+    ERRORS_ON_THIS_THREAD.take()
+}
+
 /// Record an error against both the atomic mirror and an installed recorder.
 pub fn record_error(category: ErrorCategory) {
     METRICS.record_error(category);
+    #[cfg(test)]
+    ERRORS_ON_THIS_THREAD.with_borrow_mut(|errors| errors.push(category));
     with_installed_recorder(|recorder| recorder.record_error(category));
 }
 
