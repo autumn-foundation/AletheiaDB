@@ -1849,6 +1849,45 @@ their own. `limit` is the page size.
 - A statement with parameters so long that the token would pass 8 KiB returns
   `INVALID_ARGUMENT`.
 
+### Parallel cursors
+
+One cursor is read page by page, so one client reads a scan at the speed of one
+request at a time. `parallel: N` on the first call of `list_nodes`,
+`find_nodes_at_time` or `query` splits the scan into up to `N` cursors (1 to
+64) that can be read at the same time. `use_cursor` is not needed with it.
+
+```jsonc
+// tools/call -> "query"
+{ "language": "aql", "query": "MATCH (n:Person)-[:KNOWS]->(m) RETURN m",
+  "parallel": 4, "limit": 1000 }
+// -> { "rows": [], "row_count": 0, "paging": "parallel_cursors", "has_more": true,
+//      "cursors": [ "aletheiadb.cursor.v1.…", … 4 tokens … ],
+//      "snapshot_valid_time": "…", "snapshot_transaction_time": "…", ... }
+
+// Each worker follows one token to its end, as with any cursor.
+{ "cursor": "aletheiadb.cursor.v1.…" }
+```
+
+- The first call returns no rows. The cursors together return every row of the
+  scan exactly once, at one snapshot, whatever is written while they are read.
+- Each cursor covers its own range of start-node ids. The ranges hold about the
+  same number of nodes, counted over all labels, so a label whose nodes were
+  written together can end up in a few of the cursors. Ask for more cursors
+  than workers if that matters, and let a free worker take the next one.
+- There can be fewer than `N` cursors: a small database has fewer ranges, and a
+  `query` that starts at given node ids has one cursor.
+- On the node tools, `total_matching` counts the part of that cursor. Add them
+  up for the whole scan.
+- Each cursor has its own expiry and its own slot under the live-cursor cap
+  until its scan ends. The set opens as a whole or not at all: past the cap the
+  call returns `FAILED_PRECONDITION` and opens nothing.
+- `query` refuses what a cursor refuses, and also `SKIP` and `LIMIT`, because
+  parallel readers cannot share one count. `traverse` and the adjacency tools
+  read from one start node and return `INVALID_ARGUMENT` for `parallel`.
+
+The gain depends on free cores and on the server's memory allocator; see
+[ADR-0086](../adr/0086-parallel-cursors-split-the-id-range.md) for numbers.
+
 ### Token, lifecycle, and error contract
 
 - **Opaque and LLM-safe.** The token is a printable, bounded-length,
@@ -1865,7 +1904,8 @@ their own. `limit` is the page size.
   timeout between successive fetches). Expired cursors pin no storage.
 - **Live-cursor cap.** A configurable per-connection cap (default 128) bounds
   concurrently open scans; continuation pages of one scan reuse its slot, so a
-  thousand-page scan holds exactly one.
+  thousand-page scan holds exactly one. The slot is free again when the last
+  page is answered, or when the cursor expires.
 - **Cross-restart.** Cursors do **not** survive a server restart (the signing
   secret is per-process); a stale token simply fails verification and the
   caller re-issues the query.

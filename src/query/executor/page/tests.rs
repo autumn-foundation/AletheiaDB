@@ -99,3 +99,19 @@ fn an_operator_that_needs_earlier_rows_is_refused() {
         assert!(error.contains(reason), "{reason}: {error}");
     }
 }
+
+#[test]
+fn a_scan_splits_but_given_nodes_and_limits_do_not() {
+    assert!(is_splittable(project(scan())).expect("a scan"));
+    let given = PhysicalOp::TemporalNodeLookup {
+        node_ids: Vec::new(),
+        valid_time: Timestamp::from(1),
+        transaction_time: Timestamp::from(1),
+        use_batch: false,
+    };
+    assert!(!is_splittable(project(given)).expect("given nodes"));
+    for (offset, count) in [(1, usize::MAX), (0, 5)] {
+        let error = is_splittable(project(limit(scan(), offset, count))).expect_err("a limit");
+        assert!(error.to_string().contains("SKIP or LIMIT"), "{error}");
+    }
+}

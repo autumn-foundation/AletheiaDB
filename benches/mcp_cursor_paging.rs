@@ -6,6 +6,10 @@
 //! middle and the one before the last, for `list_nodes` and for the `query`
 //! tool. The `skip` arm reads the same middle page of `query` with `SKIP`.
 //!
+//! The `mcp_parallel_cursors` group reads every row, `SCAN_PAGE` at a time, by
+//! 1, 2 or 4 parallel cursors with one thread each. `HOP` is the read-heavy
+//! query: one hop from each node.
+//!
 //! ```text
 //! cargo bench --bench mcp_cursor_paging --features mcp-server
 //! ```
@@ -22,15 +26,21 @@ const NODES: usize = 40_000;
 const PAGE: usize = 100;
 const PAGES: usize = NODES / PAGE;
 const QUERY: &str = "MATCH (n:Person) RETURN n";
+const HOP: &str = "MATCH (n:Person)-[:KNOWS]->(m) RETURN m";
+const SCAN_PAGE: usize = 1_000;
 
 fn seed(db: &AletheiaDB) {
     for batch in 0..NODES / 1_000 {
         db.write(|tx| {
+            let mut previous = None;
             for i in 0..1_000 {
                 let props = PropertyMapBuilder::new()
                     .insert("name", format!("Person{}", batch * 1_000 + i))
                     .build();
-                tx.create_node("Person", props)?;
+                let node = tx.create_node("Person", props)?;
+                if let Some(previous) = previous.replace(node) {
+                    tx.create_edge(previous, node, "KNOWS", Default::default())?;
+                }
             }
             Ok::<_, aletheiadb::Error>(())
         })
@@ -92,5 +102,78 @@ fn cursor_paging(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, cursor_paging);
+/// Read a whole scan by `parallel` cursors, one thread each. Returns the rows.
+fn read_all(server: &AletheiaMcpServer, tool: &str, first: &Value, parallel: usize) -> u64 {
+    let mut first = first.clone();
+    first["parallel"] = json!(parallel);
+    first["limit"] = json!(SCAN_PAGE);
+    let opened = call(server, tool, first);
+    let cursors = opened["cursors"].as_array().expect("cursors");
+    assert_eq!(cursors.len(), parallel);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = cursors
+            .iter()
+            .map(|cursor| {
+                scope.spawn(move || {
+                    let mut rows = 0;
+                    let mut cursor = cursor.clone();
+                    while cursor.is_string() {
+                        let page = call(server, tool, json!({"cursor": cursor}));
+                        let count = page.get("count").or_else(|| page.get("row_count"));
+                        rows += count.and_then(Value::as_u64).expect("row count");
+                        cursor = page["cursor"].clone();
+                    }
+                    rows
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .map(|reader| reader.join().expect("reader"))
+            .sum()
+    })
+}
+
+fn parallel_cursors(c: &mut Criterion) {
+    let db = Arc::new(AletheiaDB::new().expect("open database"));
+    seed(&db);
+    let server = AletheiaMcpServer::new(db);
+
+    let mut group = c.benchmark_group("mcp_parallel_cursors");
+    group.sample_size(10);
+    let hops = NODES - NODES / 1_000;
+    let scans = [
+        (
+            "list_nodes",
+            "list_nodes",
+            json!({"label": "Person"}),
+            NODES,
+        ),
+        (
+            "query",
+            "query",
+            json!({"language": "aql", "query": QUERY}),
+            NODES,
+        ),
+        (
+            "query_hop",
+            "query",
+            json!({"language": "aql", "query": HOP}),
+            hops,
+        ),
+    ];
+    for (name, tool, first, rows) in scans {
+        for parallel in [1, 2, 4] {
+            group.bench_function(BenchmarkId::new(name, parallel), |b| {
+                b.iter(|| {
+                    let read = read_all(&server, tool, &first, parallel);
+                    assert_eq!(read, rows as u64, "{name} by {parallel}");
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, cursor_paging, parallel_cursors);
 criterion_main!(benches);

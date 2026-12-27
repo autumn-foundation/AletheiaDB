@@ -95,6 +95,7 @@ What other options were evaluated?
 | [ADR-0082](0082-oversized-frames-bypass-the-ring.md) | A Frame Larger Than One Stripe Bypasses the Ring | 2026-12-24 | wal, concurrency, durability |
 | [ADR-0084](0084-cursors-seek-by-id-and-page-queries.md) | Cursor Pages Seek by Id, and `query` Pages Unsorted Results | 2026-12-25 | api, query, performance |
 | [ADR-0085](0085-a-load-takes-what-a-save-wrote.md) | A Load Takes What a Save Wrote | 2026-12-26 | storage, durability |
+| [ADR-0086](0086-parallel-cursors-split-the-id-range.md) | Parallel Cursors Split the Id Range | 2026-12-26 | api, query, performance |
 | [ADR-0083](0083-replica-records-its-constraints.md) | A Replica Records Its Unique Constraints With the Index Snapshot | 2026-12-25 | replication, persistence, durability |
 
 ### Proposed

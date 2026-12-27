@@ -130,6 +130,47 @@ fn test_nodes_by_label_skips_stale_header_label() {
 }
 
 #[test]
+fn test_node_ids_by_label_reads_only_the_label_set() {
+    // Node 2 is in the node map but not in a label set. A lookup that walks
+    // the node map finds it. A lookup that reads the label index does not
+    // (Issue #4112).
+    let indexes = CurrentIndexes::new();
+    indexes.insert_node(create_test_node(1, "Person"));
+    let unindexed = create_test_node(2, "Person");
+    indexes.nodes.insert(unindexed.id, unindexed);
+
+    let label = GLOBAL_INTERNER.intern("Person").unwrap();
+    assert_eq!(
+        indexes.node_ids_by_label(label),
+        vec![NodeId::new(1).unwrap()]
+    );
+}
+
+#[test]
+fn test_node_ids_by_label_skips_stale_ids() {
+    // The label set still holds both ids: node 1 is gone from the node map,
+    // and node 2 has a new label there.
+    let indexes = CurrentIndexes::new();
+    for id in 1..=3 {
+        indexes.insert_node(create_test_node(id, "Person"));
+    }
+    let user = GLOBAL_INTERNER.intern("User").unwrap();
+    indexes.nodes.remove(&NodeId::new(1).unwrap());
+    indexes
+        .nodes
+        .get_mut(&NodeId::new(2).unwrap())
+        .unwrap()
+        .label = user;
+
+    let person = GLOBAL_INTERNER.intern("Person").unwrap();
+    assert_eq!(indexes.filter_nodes_by_label(person).count(), 3);
+    assert_eq!(
+        indexes.node_ids_by_label(person),
+        vec![NodeId::new(3).unwrap()]
+    );
+}
+
+#[test]
 fn test_node_ids_by_label_property_scan() {
     let indexes = CurrentIndexes::new();
     let label = GLOBAL_INTERNER.intern("Sensor").unwrap();
