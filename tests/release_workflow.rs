@@ -8,6 +8,12 @@ fn release_task_source() -> String {
         .expect("the xtask release task should be readable")
 }
 
+fn release_workflow_source() -> String {
+    fs::read_to_string(".github/workflows/release.yml")
+        .expect("release workflow should be readable")
+        .replace("\r\n", "\n")
+}
+
 #[test]
 fn release_workflow_archives_real_cli_binary() {
     let workflow = fs::read_to_string(".github/workflows/release.yml")
@@ -43,8 +49,7 @@ fn release_workflow_does_not_mask_publish_failure() {
 
 #[test]
 fn release_workflow_uses_only_trusted_publishing() {
-    let workflow = fs::read_to_string(".github/workflows/release.yml")
-        .expect("release workflow should be readable");
+    let workflow = release_workflow_source();
     let (_, publish_job) = workflow
         .split_once("\n  publish-crate:\n")
         .expect("release workflow should define a publish-crate job");
@@ -79,8 +84,7 @@ fn release_workflow_uses_only_trusted_publishing() {
 
 #[test]
 fn only_the_tagged_crate_job_can_request_oidc() {
-    let workflow = fs::read_to_string(".github/workflows/release.yml")
-        .expect("release workflow should be readable");
+    let workflow = release_workflow_source();
     let (other_jobs, publish_job) = workflow
         .split_once("\n  publish-crate:\n")
         .expect("release workflow should define a publish-crate job");
