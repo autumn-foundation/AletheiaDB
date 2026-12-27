@@ -188,6 +188,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   budget error reports now succeeds. Only the `min_viable_tokens` form was
   checked, so a `query` could be refused a second time with a minimum 4 bytes
   higher. (#4093)
+- MCP token budgets: a cursor page with no room for one row is refused with the
+  smallest budget that has room. It came back empty with the same cursor, so a
+  client that followed it never reached the end.
 - MCP token budgets: the fetch handle of a row that was read at a past time
   returns the version that the row showed. It was a plain `get_node` or
   `get_edge`, so after a later write it returned the current version, or
