@@ -30,6 +30,7 @@ use std::sync::Arc;
 use crate::core::NodeId;
 use crate::core::temporal::{TimeRange, Timestamp};
 use crate::core::vector::DistanceMetric as VectorMetric;
+use crate::index::ordered_property_index::ValueRange;
 
 use super::super::ir::{Direction, Predicate, ScoreThreshold};
 use super::super::plan::{SortKey, TemporalContext};
@@ -310,6 +311,32 @@ impl PhysicalPlan {
                 line.push_str(&format!(
                     " (rows: ~{estimated_rows}) [label={label}, key={key}]"
                 ));
+            }
+            PhysicalOp::PropertyRangeScan {
+                label,
+                key,
+                range,
+                estimated_rows,
+            } => {
+                line.push_str(&format!(
+                    " (rows: ~{estimated_rows}) [label={label}, key={key}, range={range}]"
+                ));
+            }
+            PhysicalOp::PropertyOrderScan {
+                label,
+                key,
+                descending,
+                range,
+                estimated_rows,
+            } => {
+                let order = if *descending { "desc" } else { "asc" };
+                line.push_str(&format!(
+                    " (rows: ~{estimated_rows}) [label={label}, key={key}, order={order}"
+                ));
+                if let Some(range) = range {
+                    line.push_str(&format!(", range={range}"));
+                }
+                line.push(']');
             }
             PhysicalOp::IndexedTraversal {
                 direction,
@@ -600,6 +627,36 @@ pub enum PhysicalOp {
         /// Expected property value
         value: crate::query::ir::PredicateValue,
         /// Estimated number of matching rows
+        estimated_rows: usize,
+    },
+
+    /// The nodes of a label with a property value in a range, by ascending
+    /// id, from an ordered property index. The filter above it checks the
+    /// whole `WHERE`.
+    PropertyRangeScan {
+        /// Label to filter by
+        label: String,
+        /// The indexed property
+        key: String,
+        /// The values to read
+        range: ValueRange,
+        /// Estimated number of rows
+        estimated_rows: usize,
+    },
+
+    /// The nodes of a label in the order of one property, from an ordered
+    /// property index. It feeds the `Sort` of an `ORDER BY ... LIMIT`, which
+    /// stops reading when it has its rows.
+    PropertyOrderScan {
+        /// Label to filter by
+        label: String,
+        /// The indexed property
+        key: String,
+        /// Highest value first
+        descending: bool,
+        /// The values to read. `None` reads every node of the label
+        range: Option<ValueRange>,
+        /// How many rows the limit needs
         estimated_rows: usize,
     },
 
@@ -927,6 +984,8 @@ impl PhysicalOp {
             PhysicalOp::TemporalNodeRangeLookup { .. } => "TemporalNodeRangeLookup",
             PhysicalOp::SimilarToNode { .. } => "SimilarToNode",
             PhysicalOp::PropertyScan { .. } => "PropertyScan",
+            PhysicalOp::PropertyRangeScan { .. } => "PropertyRangeScan",
+            PhysicalOp::PropertyOrderScan { .. } => "PropertyOrderScan",
             PhysicalOp::IndexedTraversal { .. } => "IndexedTraversal",
             PhysicalOp::HashJoin { .. } => "HashJoin",
             PhysicalOp::Union { .. } => "Union",
@@ -969,6 +1028,8 @@ impl PhysicalOp {
                 | PhysicalOp::TemporalNodeRangeLookup { .. }
                 | PhysicalOp::SimilarToNode { .. }
                 | PhysicalOp::PropertyScan { .. }
+                | PhysicalOp::PropertyRangeScan { .. }
+                | PhysicalOp::PropertyOrderScan { .. }
                 | PhysicalOp::Empty
         )
     }
@@ -988,6 +1049,8 @@ impl PhysicalOp {
             | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
+            | PhysicalOp::PropertyRangeScan { .. }
+            | PhysicalOp::PropertyOrderScan { .. }
             | PhysicalOp::Empty => 1,
 
             PhysicalOp::IndexedTraversal { input, .. }

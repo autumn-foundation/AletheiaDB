@@ -327,6 +327,7 @@ against the inner tool of `call_tool` (Issue #3916). See
 | **Query** | `query` (execute a single read-only Cypher/AQL statement; see below) |
 | **Schema** | `get_schema` (node labels, edge types, and property keys, each with counts; optional bi-temporal `as_of_valid_time`/`as_of_transaction_time`) |
 | **Stats** | `database_stats` (holistic snapshot: current size, bi-temporal depth + anchor/delta compression, hot/warm/cold tier distribution, WAL state; no arguments) |
+| **Property indexes** | `enable_property_index` (`kind`: `equality` for `=`, `ordered` for `=`, ranges, `STARTS WITH` and `ORDER BY ... LIMIT`), `drop_property_index`, `list_property_indexes` (see [the guide](guides/property-indexes.md)) |
 | **Constraints** | `enable_unique_constraint` (enable a uniqueness constraint on a label+property pair; fails fast on existing duplicates), `list_unique_constraints` (list active uniqueness constraints) |
 | **Namespaces** | `list_namespaces`, `describe_namespace`, `create_namespace` (agent-scoped namespaces — register/list/describe scopes with O(1) current-state node/edge counts; writing to an unknown namespace auto-registers it; see Namespaces guide) |
 | **Audit** | `audit_export` (produce a SIGNED, self-contained bi-temporal + provenance audit export of one node/edge, verifiable OFFLINE with only the signer's public key — for compliance, GDPR/CCPA subject-access, legal discovery; optional `redact_keys`) |

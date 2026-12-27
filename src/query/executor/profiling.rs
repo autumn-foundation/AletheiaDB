@@ -140,6 +140,10 @@ impl ResultIterator for ProfilingIterator {
     fn limit_hint(&mut self, max_rows: usize) {
         self.inner.limit_hint(max_rows);
     }
+
+    fn in_sort_order(&self) -> bool {
+        self.inner.in_sort_order()
+    }
 }
 
 #[cfg(test)]

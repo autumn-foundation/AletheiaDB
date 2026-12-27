@@ -924,6 +924,77 @@ fn anchors_of(db: &AletheiaDB, query: &str) -> Vec<AnchorTriple> {
         .collect()
 }
 
+/// How many nodes the ordered index gives for `query`'s first node, or `None`
+/// if it gives no fewer than `below`.
+fn range_rows(db: &AletheiaDB, query: &str, below: Option<usize>) -> Option<usize> {
+    let (pattern, where_clause) = parse_match(query);
+    let params = HashMap::new();
+    let eval = MultiEval::new(
+        db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    let Some(CypherPatternElement::Node(first)) = pattern[0].elements.first() else {
+        panic!("{query} has no first node");
+    };
+    eval.range_anchor(first, below)
+        .map(|(index, range)| index.ids_in(&range).len())
+}
+
+#[test]
+fn an_ordered_index_gives_the_first_node_of_a_range() {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    for i in 0..20i64 {
+        let props = PropertyMapBuilder::new()
+            .insert("n", i)
+            .insert("name", format!("u{i}").as_str())
+            .build();
+        db.create_node("P", props).expect("node");
+    }
+    let rows = |filter: &str, below| {
+        let query = format!("MATCH (p:P), (q:P) WHERE {filter} RETURN p, q");
+        range_rows(&db, &query, below)
+    };
+    assert_eq!(rows("p.n > 15", None), None, "no index");
+    for key in ["n", "name"] {
+        db.property_index("P", key)
+            .ordered()
+            .enable()
+            .expect("index");
+    }
+
+    for (filter, expected) in [
+        ("p.n > 15", 4),
+        ("p.n >= 15", 5),
+        ("p.n < 3", 3),
+        ("p.n <= 3", 4),
+        ("p.n = 3", 1),
+        ("15 < p.n", 4),
+        ("15 <= p.n", 5),
+        ("3 > p.n", 3),
+        ("3 >= p.n", 4),
+        // Two bounds on one property are one range.
+        ("p.n > 5 AND p.n < 8", 2),
+        // Two properties are two ranges, and the smaller one wins.
+        ("p.n > 5 AND p.name STARTS WITH 'u1'", 11),
+        ("p.n > 17 AND p.name STARTS WITH 'u1'", 2),
+        ("p.name STARTS WITH 'u1' AND p.n > 17", 2),
+    ] {
+        assert_eq!(rows(filter, None), Some(expected), "{filter}");
+    }
+    for filter in ["p.n <> 3", "q.n > 15", "p.n > q.n"] {
+        assert_eq!(rows(filter, None), None, "{filter}");
+    }
+    // Another index already gives this many.
+    assert_eq!(rows("p.n > 15", Some(5)), Some(4));
+    assert_eq!(rows("p.n > 15", Some(4)), None);
+}
+
 /// An anchor as `(label, key, value)`.
 type AnchorTriple = (String, String, PropertyValue);
 

@@ -146,7 +146,7 @@ pub use db::{
 };
 pub use index::{
     AdjacencyIndex, AdjacencyIndexStats, AdjacencyLayerStats, AdjacencyMaintenanceConfig,
-    CurrentIndexes, PropertyIndexInfo, TemporalIndexes,
+    CurrentIndexes, PropertyIndexInfo, PropertyIndexKind, TemporalIndexes,
     vector::{DistanceMetric, HnswConfig, TemporalVectorConfig},
 };
 pub use storage::CurrentStorage;

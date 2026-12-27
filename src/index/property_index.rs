@@ -22,7 +22,11 @@
 //! - **Indexable values are `String`, `Int`, `Bool`, and every `Float` except
 //!   NaN.** A lookup for any other value transparently falls back to the
 //!   existing scan and returns byte-identical results.
-//! - **Rebuilt-on-load, never persisted.** The index is a pure function of
+//! - **Equality only.** Ranges and `ORDER BY` need
+//!   [`ordered_property_index`](super::ordered_property_index).
+//! - **Rebuilt-on-load; only the definition is persisted.** The database
+//!   records which indexes are enabled and builds them again at open. The
+//!   index data is never on disk: it is a pure function of
 //!   current node state and is reconstructed from the live interner at load, so it
 //!   can never diverge from the WAL / `.albk` and needs no format change. This
 //!   also sidesteps the persisted-interner-id remap hazard (Issues #3490/#3506).
@@ -174,6 +178,27 @@ fn is_indexable(value: &PropertyValue) -> bool {
     }
 }
 
+/// What a property index can answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PropertyIndexKind {
+    /// Equality: `=`.
+    Equality,
+    /// Equality, ranges (`<`, `<=`, `>`, `>=`, `STARTS WITH`) and
+    /// `ORDER BY ... LIMIT`.
+    Ordered,
+}
+
+impl PropertyIndexKind {
+    /// The name of the kind in tools and plans.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Equality => "equality",
+            Self::Ordered => "ordered",
+        }
+    }
+}
+
 /// Public descriptor of one enabled property index, returned by
 /// [`AletheiaDB::list_property_indexes`](crate::db::AletheiaDB::list_property_indexes).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +207,8 @@ pub struct PropertyIndexInfo {
     pub label: String,
     /// The property key the index covers.
     pub property: String,
+    /// What the index can answer.
+    pub kind: PropertyIndexKind,
 }
 
 #[cfg(test)]

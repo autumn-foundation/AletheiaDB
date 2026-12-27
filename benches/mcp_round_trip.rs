@@ -850,6 +850,14 @@ fn build_scenarios(fx: &Fixture) -> Vec<Scenario> {
             false,
             |_| json!({})
         ),
+        s!(
+            "read__list_property_indexes",
+            "list_property_indexes",
+            "read",
+            "typical",
+            false,
+            |_| json!({})
+        ),
         // list_nodes size sweep (page size: AC3)
         s!(
             "read__list_nodes_small",
@@ -1380,6 +1388,23 @@ fn build_scenarios(fx: &Fixture) -> Vec<Scenario> {
             "typical",
             false,
             move |i| json!({"label": format!("UniqProbe{i}"), "property": "email"})
+        ),
+        s!(
+            "write__enable_property_index",
+            "enable_property_index",
+            "admin",
+            "typical",
+            false,
+            move |i| json!({"label": format!("IndexProbe{i}"), "property": "age", "kind": "ordered"})
+        ),
+        // Drops what the scenario above created.
+        s!(
+            "write__drop_property_index",
+            "drop_property_index",
+            "admin",
+            "typical",
+            false,
+            move |i| json!({"label": format!("IndexProbe{i}"), "property": "age"})
         ),
         // ---- Namespace management (Issue #3349) — admin/read-class ----
         // create_namespace is a write; a fresh unique name per iteration keeps

@@ -98,6 +98,7 @@ What other options were evaluated?
 | [ADR-0086](0086-parallel-cursors-split-the-id-range.md) | Parallel Cursors Split the Id Range | 2026-12-26 | api, query, performance |
 | [ADR-0087](0087-one-query-uses-several-cores.md) | One Query Uses Several Cores | 2026-12-26 | query, performance |
 | [ADR-0083](0083-replica-records-its-constraints.md) | A Replica Records Its Unique Constraints With the Index Snapshot | 2026-12-25 | replication, persistence, durability |
+| [ADR-0088](0088-ordered-property-indexes.md) | Ordered Property Indexes, and Index Definitions That Survive a Restart | 2026-12-26 | index, query-engine, performance, api |
 
 ### Proposed
 

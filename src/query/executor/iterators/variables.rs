@@ -69,6 +69,10 @@ impl ResultIterator for VariableIterator {
     fn limit_hint(&mut self, max_rows: usize) {
         self.input.limit_hint(max_rows);
     }
+
+    fn in_sort_order(&self) -> bool {
+        self.input.in_sort_order()
+    }
 }
 
 /// The converter saves each variable before it reads it, so a caller sees

@@ -29,8 +29,8 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use super::iterators::{
-    Aggregation, DeadlinePoll, DeadlinePollIterator, NodeScanIterator, PropertyScanIterator,
-    ResultIterator, count_row, count_rows, is_resource_exhausted,
+    Aggregation, DeadlinePoll, DeadlinePollIterator, NodeScanIterator, PropertyRangeScanIterator,
+    PropertyScanIterator, ResultIterator, count_row, count_rows, is_resource_exhausted,
 };
 use super::{QueryExecutor, QueryRow, RowNeeds};
 use crate::core::error::{Error, Result};
@@ -109,6 +109,7 @@ fn row_local_scan(op: &PhysicalOp) -> Option<(&PhysicalOp, bool)> {
     match op {
         PhysicalOp::NodeScan { .. }
         | PhysicalOp::PropertyScan { .. }
+        | PhysicalOp::PropertyRangeScan { .. }
         | PhysicalOp::NodeLookup { .. } => Some((op, false)),
         PhysicalOp::TemporalNodeScan { .. } | PhysicalOp::TemporalNodeRangeScan { .. } => {
             Some((op, true))
@@ -231,6 +232,11 @@ impl QueryExecutor {
                     Arc::clone(&self.current),
                 )
                 .matching_ids(),
+            ),
+            PhysicalOp::PropertyRangeScan {
+                label, key, range, ..
+            } => StartIds::List(
+                PropertyRangeScanIterator::new(label, key, range, &self.current)?.into_ids(),
             ),
             _ => StartIds::List(self.temporal_scan_candidates()),
         };

@@ -317,6 +317,9 @@ pub struct AletheiaDB {
     /// Snapshot tiers of the temporal vector indexes, with the spill
     /// directory resolved.
     pub(crate) temporal_tiers: crate::index::vector::temporal::SnapshotTierConfig,
+    /// Held while a property index is enabled or dropped and the list of them
+    /// is saved. Taken before every other lock.
+    pub(crate) property_index_ddl: parking_lot::Mutex<()>,
     /// Index persistence manager (if enabled)
     pub(crate) persistence_manager:
         Option<Arc<crate::storage::index_persistence::IndexPersistenceManager>>,

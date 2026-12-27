@@ -256,6 +256,7 @@ aletheiadb = { version = "0.5", features = ["nova", "semantic-search"] }
 | [Persistence Guide](docs/guides/PERSISTENCE.md) | WAL, index persistence, cold storage |
 | [Tiered Storage](docs/guides/tiered-storage-guide.md) | Unlimited history with hot/warm/cold tiers |
 | [Hybrid Query Guide](docs/guides/hybrid-query-guide.md) | Graph + vector + temporal query API |
+| [Property Indexes](docs/guides/property-indexes.md) | Indexes for filters, ranges and `ORDER BY ... LIMIT` |
 | [Vector Search](docs/guides/vector-search-integration.md) | HNSW indexing, k-NN, semantic drift |
 | [Sharding Guide](docs/guides/sharding-guide.md) | Horizontal scaling with 2PC transactions |
 | [Security Quickstart](docs/guides/security-quickstart.md) | Authentication, RBAC roles, API-key lifecycle |

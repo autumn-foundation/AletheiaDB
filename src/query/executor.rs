@@ -549,6 +549,16 @@ impl QueryExecutor {
                 Arc::clone(&self.current),
             )));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (PhysicalOp::PropertyRangeScan { label, .. }, Some(parallel::StartIds::List(ids))) =
+            (op, &self.start_ids)
+        {
+            return Ok(Box::new(iterators::PropertyRangeScanIterator::over_ids(
+                label,
+                ids.clone(),
+                &self.current,
+            )));
+        }
         Ok(match op {
             PhysicalOp::NodeLookup { node_ids } => Box::new(iterators::NodeLookupIterator::new(
                 node_ids.clone(),
@@ -570,6 +580,33 @@ impl QueryExecutor {
                 value,
                 Arc::clone(&self.current),
             )),
+            // An index can be dropped after the query was planned. The filter
+            // and the sort above are still there, so a label scan gives the
+            // same rows.
+            PhysicalOp::PropertyRangeScan {
+                label, key, range, ..
+            } => {
+                match iterators::PropertyRangeScanIterator::new(label, key, range, &self.current) {
+                    Some(scan) => Box::new(scan),
+                    None => Box::new(self.node_scan(Some(label.clone()))),
+                }
+            }
+            PhysicalOp::PropertyOrderScan {
+                label,
+                key,
+                descending,
+                range,
+                ..
+            } => match iterators::PropertyOrderScanIterator::new(
+                label,
+                key,
+                range.as_ref(),
+                *descending,
+                &self.current,
+            ) {
+                Some(scan) => Box::new(scan),
+                None => Box::new(self.node_scan(Some(label.clone()))),
+            },
             PhysicalOp::HnswSearch {
                 embedding,
                 k,
@@ -1264,6 +1301,8 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
             | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
+            | PhysicalOp::PropertyRangeScan { .. }
+            | PhysicalOp::PropertyOrderScan { .. }
     )
 }
 
@@ -1356,7 +1395,9 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalNodeRangeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
-        | PhysicalOp::PropertyScan { .. } => false,
+        | PhysicalOp::PropertyScan { .. }
+        | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }
 
@@ -1399,7 +1440,9 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::TemporalNodeRangeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
-        | PhysicalOp::PropertyScan { .. } => 0,
+        | PhysicalOp::PropertyScan { .. }
+        | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyOrderScan { .. } => 0,
     }
 }
 
@@ -1475,7 +1518,9 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalNodeRangeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
-        | PhysicalOp::PropertyScan { .. } => false,
+        | PhysicalOp::PropertyScan { .. }
+        | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }
 

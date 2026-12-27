@@ -10,6 +10,7 @@ pub mod adjacency;
 pub mod adjacency_maintenance;
 pub mod current;
 pub mod incremental_adjacency;
+pub mod ordered_property_index;
 pub mod property_index;
 pub mod temporal;
 pub mod temporal_adjacency;
@@ -23,7 +24,8 @@ pub use incremental_adjacency::{
     AdjacencyLayerStats, CompactionScheduler, FrozenAdjacencyView, IncrementalAdjacencyIndex,
     IncrementalConfig, Tombstone,
 };
-pub use property_index::{PropertyIndexInfo, ValueKey, value_key};
+pub use ordered_property_index::ValueRange;
+pub use property_index::{PropertyIndexInfo, PropertyIndexKind, ValueKey, value_key};
 pub use temporal::{IndexTemporalExtent, TemporalIndexes};
 pub use temporal_adjacency::{TemporalAdjacencyConfig, TemporalAdjacencyIndex};
 pub use vector::{DistanceMetric, VectorIndex};

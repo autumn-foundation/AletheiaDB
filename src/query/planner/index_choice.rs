@@ -100,6 +100,34 @@ pub(super) fn reselect_scan_conjunct(
     })
 }
 
+/// The equalities of `predicate` that a `PropertyScan` may answer: the whole
+/// predicate, or its top-level `And` conjuncts.
+pub(super) fn equalities(
+    predicate: &Predicate,
+) -> impl Iterator<Item = (&String, &PredicateValue)> {
+    let conjuncts = match predicate {
+        Predicate::And(conjuncts) => conjuncts.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    conjuncts.iter().filter_map(|conjunct| match conjunct {
+        Predicate::Eq { key, value } if fusable(key) => Some((key, value)),
+        _ => None,
+    })
+}
+
+/// `key = value AND predicate`.
+pub(super) fn with_equality(key: &str, value: &PredicateValue, predicate: &Predicate) -> Predicate {
+    let mut conjuncts = vec![Predicate::Eq {
+        key: key.to_owned(),
+        value: value.clone(),
+    }];
+    match predicate {
+        Predicate::And(rest) => conjuncts.extend(rest.iter().cloned()),
+        single => conjuncts.push(single.clone()),
+    }
+    Predicate::And(conjuncts)
+}
+
 /// An `Eq` key a `PropertyScan` may answer. Keys that start with `_` stay in
 /// the filter, as in `FilterScanFusion`.
 fn fusable(key: &str) -> bool {

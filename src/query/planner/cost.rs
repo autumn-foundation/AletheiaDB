@@ -394,7 +394,9 @@ impl CostModel {
 
             // PropertyScan is cheaper than NodeScan+Filter because it skips predicate
             // evaluation on non-matching nodes at the storage level
-            PhysicalOp::PropertyScan { estimated_rows, .. } => {
+            PhysicalOp::PropertyScan { estimated_rows, .. }
+            | PhysicalOp::PropertyRangeScan { estimated_rows, .. }
+            | PhysicalOp::PropertyOrderScan { estimated_rows, .. } => {
                 self.estimate_node_lookup(*estimated_rows)
             }
 
@@ -527,7 +529,9 @@ impl CostModel {
             PhysicalOp::NodeLookup { node_ids } => node_ids.len(),
             PhysicalOp::NodeScan { estimated_rows, .. } => *estimated_rows,
             PhysicalOp::EdgeScan { estimated_rows, .. } => *estimated_rows,
-            PhysicalOp::PropertyScan { estimated_rows, .. } => *estimated_rows,
+            PhysicalOp::PropertyScan { estimated_rows, .. }
+            | PhysicalOp::PropertyRangeScan { estimated_rows, .. }
+            | PhysicalOp::PropertyOrderScan { estimated_rows, .. } => *estimated_rows,
             PhysicalOp::HnswSearch { k, .. } => *k,
             PhysicalOp::TemporalNodeLookup { node_ids, .. } => node_ids.len(),
             // Temporal label scans reconstruct historical candidates; a range

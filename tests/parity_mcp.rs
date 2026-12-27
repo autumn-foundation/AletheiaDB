@@ -33,7 +33,7 @@
 //! (via the public `McpErrorCode` enum — the single source of truth for the
 //! wire codes), the success + structured-error envelope shapes, the temporal
 //! block on read responses, and the vector-elision default. It also pins the
-//! full 74-tool inventory + access-class table as a golden constant that a
+//! full 77-tool inventory + access-class table as a golden constant that a
 //! porter must keep in lockstep with the server.
 //!
 //! Run with:
@@ -354,7 +354,7 @@ fn representative_tool_roundtrip_is_wellformed() {
 }
 
 // ===========================================================================
-// Golden tool inventory — the 74-tool advertised set + access classes.
+// Golden tool inventory — the 77-tool advertised set + access classes.
 //
 // This is the one place the FULL registry is pinned from an external test:
 // because the advertised list (`tool_definitions`) is not reachable through the
@@ -368,7 +368,7 @@ fn representative_tool_roundtrip_is_wellformed() {
 /// {read, write, metrics, admin} — the GDPR crypto-shred tools
 /// (`designate_subject`/`erase_subject`, Issue #3359) are the first
 /// admin-class MCP tools.
-const TOOL_INVENTORY: [(&str, &str); 74] = [
+const TOOL_INVENTORY: [(&str, &str); 77] = [
     ("get_node", "read"),
     ("create_node", "write"),
     ("update_node", "write"),
@@ -402,6 +402,9 @@ const TOOL_INVENTORY: [(&str, &str); 74] = [
     ("context_aspects", "read"),
     ("enable_vector_index", "write"),
     ("list_vector_indexes", "read"),
+    ("enable_property_index", "write"),
+    ("drop_property_index", "write"),
+    ("list_property_indexes", "read"),
     ("enable_unique_constraint", "write"),
     ("list_unique_constraints", "read"),
     ("get_node_at_time", "read"),
@@ -447,10 +450,10 @@ const TOOL_INVENTORY: [(&str, &str); 74] = [
 ];
 
 /// PARITY (external mirror, NOT a live drift detector): this constant is a
-/// cross-crate reference copy of the 74-tool inventory. Because the live
+/// cross-crate reference copy of the 77-tool inventory. Because the live
 /// registry (`list_tools_for_test` / `TOOL_ACCESS_CLASSES`) is `pub(crate)`
 /// and unreachable from this external test crate, this test only validates the
-/// mirror's internal consistency (74 tools, unique names, MCP-legal classes,
+/// mirror's internal consistency (77 tools, unique names, MCP-legal classes,
 /// exactly one metrics tool) — it does NOT read the server, so it cannot by
 /// itself catch a tool added/removed/renamed/reclassified in the registry.
 ///
@@ -461,7 +464,7 @@ const TOOL_INVENTORY: [(&str, &str); 74] = [
 /// `tests/parity/inventory.json` in lockstep when the inventory changes.
 #[test]
 fn tool_inventory_golden_is_stable() {
-    assert_eq!(TOOL_INVENTORY.len(), 74, "MCP advertises exactly 74 tools");
+    assert_eq!(TOOL_INVENTORY.len(), 77, "MCP advertises exactly 77 tools");
 
     // Names unique.
     let mut names: Vec<&str> = TOOL_INVENTORY.iter().map(|(n, _)| *n).collect();

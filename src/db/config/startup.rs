@@ -589,6 +589,7 @@ pub(super) fn assemble(
         default_durability: config.wal.durability_mode,
         stats: Arc::new(Statistics::new()),
         persistence_config: config.persistence.clone(),
+        property_index_ddl: parking_lot::Mutex::new(()),
         temporal_tiers: crate::db::temporal_vector_sidecar::resolve_tiers(
             &config.vector.temporal_tiers,
             &config.persistence,
@@ -1077,13 +1078,15 @@ impl AletheiaDB {
     ///    live writes use. A bad sidecar never stops startup.
     /// 2. Temporal vector indexes (Issue #3888): rebuilt from history. A
     ///    failed entry gives a warning.
-    /// 3. Drift monitors (Issue #3367): after a quarantine, `next_id` moves
+    /// 3. Property indexes: built from current nodes.
+    /// 4. Drift monitors (Issue #3367): after a quarantine, `next_id` moves
     ///    past each orphaned alarm's `monitor_id`.
     pub(super) fn load_post_recovery_state(&self) {
         if let Some(ref path) = self.schema_constraint_path {
             crate::db::schema_constraint::load_sidecar(path, &self.constraint_registry);
         }
         self.restore_temporal_vector_indexes();
+        self.restore_property_indexes();
         #[cfg(feature = "semantic-temporal")]
         self.reseed_drift_registry_after_quarantine();
     }

@@ -1057,6 +1057,52 @@ pub struct EnableUniqueConstraintRequest {
     pub property: String,
 }
 
+/// What a property index can answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyIndexKindArg {
+    /// `=` only.
+    #[default]
+    Equality,
+    /// `=`, `<`, `<=`, `>`, `>=`, `STARTS WITH` and `ORDER BY ... LIMIT`.
+    Ordered,
+}
+
+/// Request to enable a property index on a label+property pair.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct EnablePropertyIndexRequest {
+    /// The node label the index covers (e.g., "Person").
+    #[schemars(description = "The node label the index covers (e.g., 'Person')")]
+    pub label: String,
+
+    /// The node property the index covers (e.g., "age").
+    #[schemars(description = "The node property the index covers (e.g., 'age')")]
+    pub property: String,
+
+    /// What the index answers. Default: equality.
+    #[serde(default)]
+    #[schemars(
+        description = "'equality' (default) speeds up =. 'ordered' also speeds up <, <=, >, >=, STARTS WITH and ORDER BY ... LIMIT, for more memory"
+    )]
+    pub kind: PropertyIndexKindArg,
+}
+
+/// Request to drop the property index of a label+property pair.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct DropPropertyIndexRequest {
+    /// The node label of the index.
+    #[schemars(description = "The node label of the index")]
+    pub label: String,
+
+    /// The node property of the index.
+    #[schemars(description = "The node property of the index")]
+    pub property: String,
+}
+
+/// Request to list all property indexes.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct ListPropertyIndexesRequest {}
+
 /// Request to list all active uniqueness constraints.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct ListUniqueConstraintsRequest {}

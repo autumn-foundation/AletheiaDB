@@ -152,6 +152,31 @@ fn a_query_gives_the_same_rows_in_the_same_order() {
     same_rows(&db, "start list", &from_list, &NamespaceScope::All);
 }
 
+/// A range of an ordered index splits as the label scan does, so an index does
+/// not make a wide range slower.
+#[test]
+fn an_indexed_range_gives_the_same_rows() {
+    let db = graph();
+    let queries = [
+        "MATCH (n:Person) WHERE n.age < 60 RETURN n",
+        "MATCH (n:Person) WHERE n.age >= 70 AND n.team = 1 RETURN n ORDER BY n.name",
+        "MATCH (n:Person)-[:KNOWS]->(m) WHERE n.age < 60 RETURN m",
+        "MATCH (n:Person) WHERE n.age < 60 RETURN COUNT(*)",
+    ];
+    let serial = |text: &str| rows(&executor(&db), plan(&db, aql(text), false));
+    let scanned = queries.map(serial);
+    db.property_index("Person", "age")
+        .ordered()
+        .enable()
+        .expect("index");
+    for (text, scanned) in queries.iter().zip(scanned) {
+        let explain = plan(&db, aql(text), true).explain();
+        assert!(explain.contains("PropertyRangeScan"), "{explain}");
+        same_rows(&db, text, &aql(text), &NamespaceScope::All);
+        assert_eq!(serial(text), scanned, "{text}");
+    }
+}
+
 #[cfg(feature = "cypher")]
 #[test]
 fn an_aggregate_gives_the_same_values() {
