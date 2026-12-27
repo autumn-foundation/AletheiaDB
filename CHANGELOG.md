@@ -90,6 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked and released segment by segment. All of them stayed in memory while
   the snapshot loaded before.
 - `PropertyMapBuilder::build` keeps no unused capacity.
+- **Changefeed pages, snapshot reads and scoped finds do less work.** A
+  changefeed page no longer resolves the namespace of a version it cannot
+  hold (32% fewer instructions to drain a feed). An edge read at a past time
+  or through a named snapshot removes duplicates with a cheaper hash (23%
+  fewer on a snapshot read workload). `find_nodes_by_property_scoped` without
+  an index probes the nodes of the scope when they are fewer than the nodes
+  with the label (19% fewer with 32 agents). Results are unchanged.
 - **AQL temporal joins read a shared entity's history once per query.** An
   `ALIGN` query rebuilt the history of every participant for every matched
   row, so a customer with 300 orders was read 300 times, under the history

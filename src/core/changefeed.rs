@@ -497,6 +497,17 @@ impl BoundedChanges {
         }
     }
 
+    /// Whether [`consider`](Self::consider) would keep a change with `cursor`, given what is
+    /// retained now. `false` means `consider` would evict it at once.
+    pub(crate) fn would_retain(&self, cursor: &ChangeCursor) -> bool {
+        match &self.inner {
+            BoundedInner::Unbounded(_) => true,
+            BoundedInner::Bounded(heap) => {
+                heap.len() < self.bound || heap.peek().is_none_or(|top| *cursor < top.0.cursor)
+            }
+        }
+    }
+
     /// Number of changes currently retained.
     ///
     /// Used by the cold-tier directory pushdown (Issue #3677) to early-stop a bounded,
@@ -542,20 +553,18 @@ pub(crate) fn consider_version(
     namespace_fn: impl FnOnce() -> NamespaceId,
 ) {
     // Cheap pre-check: the cursor depends only on the version's coordinates, so a row at or
-    // before the resume point can be rejected before `build_raw_change` resolves its namespace
-    // (the dominant per-row cost, wasted on every row a later page skips).
-    if let Some(c) = resume_after {
-        let tx_start = temporal.transaction_time().start();
-        let cursor = ChangeCursor {
-            tx_wallclock: tx_start.wallclock(),
-            tx_logical: tx_start.logical(),
-            kind_ord: kind.ord(),
-            entity_id,
-            version_id,
-        };
-        if cursor <= c {
-            return;
-        }
+    // before the resume point, or one the full accumulator would evict at once, can be rejected
+    // before `build_raw_change` resolves its namespace (the dominant per-row cost).
+    let tx_start = temporal.transaction_time().start();
+    let cursor = ChangeCursor {
+        tx_wallclock: tx_start.wallclock(),
+        tx_logical: tx_start.logical(),
+        kind_ord: kind.ord(),
+        entity_id,
+        version_id,
+    };
+    if resume_after.is_some_and(|resume| cursor <= resume) || !acc.would_retain(&cursor) {
+        return;
     }
     if let Some(rec) = build_raw_change(
         version_id,

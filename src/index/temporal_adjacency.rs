@@ -19,9 +19,12 @@
 //!   `valid_from <= valid_time` (`valid_to` is unsorted, so none can be skipped)
 //! - Memory: ~64 bytes per entry
 
+use std::collections::HashSet;
+
 use dashmap::DashMap;
 
 use crate::core::error::StorageError;
+use crate::core::hasher::IdHashBuilder;
 use crate::core::{EdgeId, InternedString, NodeId, TIMESTAMP_MAX, TimeRange, Timestamp};
 
 /// Configuration for temporal adjacency index.
@@ -542,7 +545,7 @@ fn collect_valid_at(
     keep: impl Fn(&TemporalAdjacencyEntry) -> bool,
 ) -> Vec<EdgeId> {
     let end = entries.partition_point(|e| e.valid_from <= valid_time);
-    let mut seen = std::collections::HashSet::new();
+    let mut seen: HashSet<EdgeId, IdHashBuilder> = HashSet::default();
     entries[..end]
         .iter()
         .rev()
