@@ -100,12 +100,40 @@
 <a href=#100 id=100 data-nosnippet>100</a>    })
 <a href=#101 id=101 data-nosnippet>101</a>}
 <a href=#102 id=102 data-nosnippet>102</a>
-<a href=#103 id=103 data-nosnippet>103</a><span class="doccomment">/// An `Eq` key a `PropertyScan` may answer. Keys that start with `_` stay in
-<a href=#104 id=104 data-nosnippet>104</a>/// the filter, as in `FilterScanFusion`.
-<a href=#105 id=105 data-nosnippet>105</a></span><span class="kw">fn </span>fusable(key: <span class="kw-2">&amp;</span>str) -&gt; bool {
-<a href=#106 id=106 data-nosnippet>106</a>    !key.starts_with(<span class="string">'_'</span>)
-<a href=#107 id=107 data-nosnippet>107</a>}
-<a href=#108 id=108 data-nosnippet>108</a>
-<a href=#109 id=109 data-nosnippet>109</a><span class="attr">#[cfg(test)]
-<a href=#110 id=110 data-nosnippet>110</a></span><span class="kw">mod </span>tests;
+<a href=#103 id=103 data-nosnippet>103</a><span class="doccomment">/// The equalities of `predicate` that a `PropertyScan` may answer: the whole
+<a href=#104 id=104 data-nosnippet>104</a>/// predicate, or its top-level `And` conjuncts.
+<a href=#105 id=105 data-nosnippet>105</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>equalities(
+<a href=#106 id=106 data-nosnippet>106</a>    predicate: <span class="kw-2">&amp;</span>Predicate,
+<a href=#107 id=107 data-nosnippet>107</a>) -&gt; <span class="kw">impl </span>Iterator&lt;Item = (<span class="kw-2">&amp;</span>String, <span class="kw-2">&amp;</span>PredicateValue)&gt; {
+<a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">let </span>conjuncts = <span class="kw">match </span>predicate {
+<a href=#109 id=109 data-nosnippet>109</a>        Predicate::And(conjuncts) =&gt; conjuncts.as_slice(),
+<a href=#110 id=110 data-nosnippet>110</a>        single =&gt; std::slice::from_ref(single),
+<a href=#111 id=111 data-nosnippet>111</a>    };
+<a href=#112 id=112 data-nosnippet>112</a>    conjuncts.iter().filter_map(|conjunct| <span class="kw">match </span>conjunct {
+<a href=#113 id=113 data-nosnippet>113</a>        Predicate::Eq { key, value } <span class="kw">if </span>fusable(key) =&gt; <span class="prelude-val">Some</span>((key, value)),
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#115 id=115 data-nosnippet>115</a>    })
+<a href=#116 id=116 data-nosnippet>116</a>}
+<a href=#117 id=117 data-nosnippet>117</a>
+<a href=#118 id=118 data-nosnippet>118</a><span class="doccomment">/// `key = value AND predicate`.
+<a href=#119 id=119 data-nosnippet>119</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>with_equality(key: <span class="kw-2">&amp;</span>str, value: <span class="kw-2">&amp;</span>PredicateValue, predicate: <span class="kw-2">&amp;</span>Predicate) -&gt; Predicate {
+<a href=#120 id=120 data-nosnippet>120</a>    <span class="kw">let </span><span class="kw-2">mut </span>conjuncts = <span class="macro">vec!</span>[Predicate::Eq {
+<a href=#121 id=121 data-nosnippet>121</a>        key: key.to_owned(),
+<a href=#122 id=122 data-nosnippet>122</a>        value: value.clone(),
+<a href=#123 id=123 data-nosnippet>123</a>    }];
+<a href=#124 id=124 data-nosnippet>124</a>    <span class="kw">match </span>predicate {
+<a href=#125 id=125 data-nosnippet>125</a>        Predicate::And(rest) =&gt; conjuncts.extend(rest.iter().cloned()),
+<a href=#126 id=126 data-nosnippet>126</a>        single =&gt; conjuncts.push(single.clone()),
+<a href=#127 id=127 data-nosnippet>127</a>    }
+<a href=#128 id=128 data-nosnippet>128</a>    Predicate::And(conjuncts)
+<a href=#129 id=129 data-nosnippet>129</a>}
+<a href=#130 id=130 data-nosnippet>130</a>
+<a href=#131 id=131 data-nosnippet>131</a><span class="doccomment">/// An `Eq` key a `PropertyScan` may answer. Keys that start with `_` stay in
+<a href=#132 id=132 data-nosnippet>132</a>/// the filter, as in `FilterScanFusion`.
+<a href=#133 id=133 data-nosnippet>133</a></span><span class="kw">fn </span>fusable(key: <span class="kw-2">&amp;</span>str) -&gt; bool {
+<a href=#134 id=134 data-nosnippet>134</a>    !key.starts_with(<span class="string">'_'</span>)
+<a href=#135 id=135 data-nosnippet>135</a>}
+<a href=#136 id=136 data-nosnippet>136</a>
+<a href=#137 id=137 data-nosnippet>137</a><span class="attr">#[cfg(test)]
+<a href=#138 id=138 data-nosnippet>138</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
