@@ -3639,79 +3639,86 @@
 <a href=#3639 id=3639 data-nosnippet>3639</a>        exclude_node: <span class="prelude-ty">Option</span>&lt;NodeId&gt;,
 <a href=#3640 id=3640 data-nosnippet>3640</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, f32)&gt;&gt; {
 <a href=#3641 id=3641 data-nosnippet>3641</a>        <span class="kw">let </span><span class="kw-2">mut </span>results = <span class="kw">if let </span><span class="prelude-val">Some</span>(label) = label_filter {
-<a href=#3642 id=3642 data-nosnippet>3642</a>            <span class="kw">let </span>label_id = GLOBAL_INTERNER.intern(label)<span class="question-mark">?</span>;
-<a href=#3643 id=3643 data-nosnippet>3643</a>            <span class="kw">let </span>(candidates, stats) = <span class="self">self</span>.calculate_adaptive_candidates(k, label);
-<a href=#3644 id=3644 data-nosnippet>3644</a>
-<a href=#3645 id=3645 data-nosnippet>3645</a>            <span class="comment">// Important: apply adaptive over-fetch exactly once.
-<a href=#3646 id=3646 data-nosnippet>3646</a>            //
-<a href=#3647 id=3647 data-nosnippet>3647</a>            // `search_with_filter` already performs its own iterative over-fetch expansion to satisfy
-<a href=#3648 id=3648 data-nosnippet>3648</a>            // the requested `k`. Passing our already-overfetched candidate count into that API causes
-<a href=#3649 id=3649 data-nosnippet>3649</a>            // redundant expansion under contention. Instead, fetch `candidates` once and filter locally.
-<a href=#3650 id=3650 data-nosnippet>3650</a>            </span><span class="kw">let </span>candidate_results = index.search(query, candidates)<span class="question-mark">?</span>;
-<a href=#3651 id=3651 data-nosnippet>3651</a>            <span class="kw">let </span>candidate_count = candidate_results.len();
-<a href=#3652 id=3652 data-nosnippet>3652</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = Vec::with_capacity(candidate_count);
-<a href=#3653 id=3653 data-nosnippet>3653</a>
-<a href=#3654 id=3654 data-nosnippet>3654</a>            <span class="kw">for </span>(node_id, similarity) <span class="kw">in </span>candidate_results {
-<a href=#3655 id=3655 data-nosnippet>3655</a>                <span class="comment">// HOT PATH: check_node_label avoids cloning Node and Option overhead (Issue #339)
-<a href=#3656 id=3656 data-nosnippet>3656</a>                </span><span class="kw">if </span><span class="self">self</span>.indexes.check_node_label(node_id, label_id) {
-<a href=#3657 id=3657 data-nosnippet>3657</a>                    results.push((node_id, similarity));
-<a href=#3658 id=3658 data-nosnippet>3658</a>                }
-<a href=#3659 id=3659 data-nosnippet>3659</a>            }
+<a href=#3642 id=3642 data-nosnippet>3642</a>            <span class="comment">// A read must never add to the process-global interner (it never
+<a href=#3643 id=3643 data-nosnippet>3643</a>            // evicts, so a reader could otherwise exhaust it and block every
+<a href=#3644 id=3644 data-nosnippet>3644</a>            // writer). A label no node carries has no interned id and matches
+<a href=#3645 id=3645 data-nosnippet>3645</a>            // nothing, so resolve it with `get_id` and return empty rather than
+<a href=#3646 id=3646 data-nosnippet>3646</a>            // interning the caller-supplied string.
+<a href=#3647 id=3647 data-nosnippet>3647</a>            </span><span class="kw">let </span><span class="prelude-val">Some</span>(label_id) = GLOBAL_INTERNER.get_id(label) <span class="kw">else </span>{
+<a href=#3648 id=3648 data-nosnippet>3648</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#3649 id=3649 data-nosnippet>3649</a>            };
+<a href=#3650 id=3650 data-nosnippet>3650</a>            <span class="kw">let </span>(candidates, stats) = <span class="self">self</span>.calculate_adaptive_candidates(k, label);
+<a href=#3651 id=3651 data-nosnippet>3651</a>
+<a href=#3652 id=3652 data-nosnippet>3652</a>            <span class="comment">// Important: apply adaptive over-fetch exactly once.
+<a href=#3653 id=3653 data-nosnippet>3653</a>            //
+<a href=#3654 id=3654 data-nosnippet>3654</a>            // `search_with_filter` already performs its own iterative over-fetch expansion to satisfy
+<a href=#3655 id=3655 data-nosnippet>3655</a>            // the requested `k`. Passing our already-overfetched candidate count into that API causes
+<a href=#3656 id=3656 data-nosnippet>3656</a>            // redundant expansion under contention. Instead, fetch `candidates` once and filter locally.
+<a href=#3657 id=3657 data-nosnippet>3657</a>            </span><span class="kw">let </span>candidate_results = index.search(query, candidates)<span class="question-mark">?</span>;
+<a href=#3658 id=3658 data-nosnippet>3658</a>            <span class="kw">let </span>candidate_count = candidate_results.len();
+<a href=#3659 id=3659 data-nosnippet>3659</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = Vec::with_capacity(candidate_count);
 <a href=#3660 id=3660 data-nosnippet>3660</a>
-<a href=#3661 id=3661 data-nosnippet>3661</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
-<a href=#3662 id=3662 data-nosnippet>3662</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
-<a href=#3663 id=3663 data-nosnippet>3663</a>            }
-<a href=#3664 id=3664 data-nosnippet>3664</a>
-<a href=#3665 id=3665 data-nosnippet>3665</a>            <span class="comment">// Track observed pass rate from actual candidates examined.
-<a href=#3666 id=3666 data-nosnippet>3666</a>            </span>stats.record_search(candidate_count, results.len());
-<a href=#3667 id=3667 data-nosnippet>3667</a>            results
-<a href=#3668 id=3668 data-nosnippet>3668</a>        } <span class="kw">else </span>{
-<a href=#3669 id=3669 data-nosnippet>3669</a>            <span class="comment">// If we need to exclude a node, we might need one more result
-<a href=#3670 id=3670 data-nosnippet>3670</a>            </span><span class="kw">let </span>search_k = <span class="kw">if </span>exclude_node.is_some() { k + <span class="number">1 </span>} <span class="kw">else </span>{ k };
-<a href=#3671 id=3671 data-nosnippet>3671</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = index.search(query, search_k)<span class="question-mark">?</span>;
-<a href=#3672 id=3672 data-nosnippet>3672</a>
-<a href=#3673 id=3673 data-nosnippet>3673</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
-<a href=#3674 id=3674 data-nosnippet>3674</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
-<a href=#3675 id=3675 data-nosnippet>3675</a>            }
-<a href=#3676 id=3676 data-nosnippet>3676</a>            results
-<a href=#3677 id=3677 data-nosnippet>3677</a>        };
-<a href=#3678 id=3678 data-nosnippet>3678</a>
-<a href=#3679 id=3679 data-nosnippet>3679</a>        results.truncate(k);
-<a href=#3680 id=3680 data-nosnippet>3680</a>        <span class="prelude-val">Ok</span>(results)
-<a href=#3681 id=3681 data-nosnippet>3681</a>    }
-<a href=#3682 id=3682 data-nosnippet>3682</a>}
-<a href=#3683 id=3683 data-nosnippet>3683</a>
-<a href=#3684 id=3684 data-nosnippet>3684</a><span class="kw">impl </span>Default <span class="kw">for </span>CurrentStorage {
-<a href=#3685 id=3685 data-nosnippet>3685</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
-<a href=#3686 id=3686 data-nosnippet>3686</a>        <span class="self">Self</span>::new()
-<a href=#3687 id=3687 data-nosnippet>3687</a>    }
-<a href=#3688 id=3688 data-nosnippet>3688</a>}
-<a href=#3689 id=3689 data-nosnippet>3689</a>
-<a href=#3690 id=3690 data-nosnippet>3690</a><span class="attr">#[cfg(test)]
-<a href=#3691 id=3691 data-nosnippet>3691</a></span><span class="kw">mod </span>tests;
-<a href=#3692 id=3692 data-nosnippet>3692</a>
-<a href=#3693 id=3693 data-nosnippet>3693</a><span class="doccomment">/// Issue #3788: the replica apply gate, exercised through `CurrentStorage`'s
-<a href=#3694 id=3694 data-nosnippet>3694</a>/// own surface rather than the gate primitive in isolation.
-<a href=#3695 id=3695 data-nosnippet>3695</a></span><span class="attr">#[cfg(test)]
-<a href=#3696 id=3696 data-nosnippet>3696</a></span><span class="kw">mod </span>apply_gate_tests;
-<a href=#3697 id=3697 data-nosnippet>3697</a>
-<a href=#3698 id=3698 data-nosnippet>3698</a><span class="attr">#[cfg(test)]
-<a href=#3699 id=3699 data-nosnippet>3699</a></span><span class="kw">mod </span>coverage_tests;
-<a href=#3700 id=3700 data-nosnippet>3700</a>
-<a href=#3701 id=3701 data-nosnippet>3701</a><span class="attr">#[cfg(test)]
-<a href=#3702 id=3702 data-nosnippet>3702</a></span><span class="kw">mod </span>accessor_tests;
-<a href=#3703 id=3703 data-nosnippet>3703</a>
-<a href=#3704 id=3704 data-nosnippet>3704</a><span class="doccomment">/// Issue #3621: WAL replay reruns `update_node_direct`, so the corrected
-<a href=#3705 id=3705 data-nosnippet>3705</a>/// temporal de-indexing must reconstruct the right point-in-time state after a
-<a href=#3706 id=3706 data-nosnippet>3706</a>/// crash-recovery replay. These tests drive `insert_node_direct` /
-<a href=#3707 id=3707 data-nosnippet>3707</a>/// `update_node_direct` — the exact entry points recovery calls at
-<a href=#3708 id=3708 data-nosnippet>3708</a>/// `storage/recovery.rs` (`current.insert_node_direct` / `current.update_node_direct`)
-<a href=#3709 id=3709 data-nosnippet>3709</a>/// — with a temporal vector index enabled, then trigger snapshots via
-<a href=#3710 id=3710 data-nosnippet>3710</a>/// `on_temporal_vector_transaction` (the same hook the commit path fires). A
-<a href=#3711 id=3711 data-nosnippet>3711</a>/// true open→reopen test cannot cover this: the temporal vector index is an
-<a href=#3712 id=3712 data-nosnippet>3712</a>/// in-memory index whose config is not persisted, so replay only repopulates it
-<a href=#3713 id=3713 data-nosnippet>3713</a>/// when it is re-enabled beforehand — which is precisely what exercising the
-<a href=#3714 id=3714 data-nosnippet>3714</a>/// replay entry points here simulates.
-<a href=#3715 id=3715 data-nosnippet>3715</a></span><span class="attr">#[cfg(test)]
-<a href=#3716 id=3716 data-nosnippet>3716</a></span><span class="kw">mod </span>deindex_replay_tests;
+<a href=#3661 id=3661 data-nosnippet>3661</a>            <span class="kw">for </span>(node_id, similarity) <span class="kw">in </span>candidate_results {
+<a href=#3662 id=3662 data-nosnippet>3662</a>                <span class="comment">// HOT PATH: check_node_label avoids cloning Node and Option overhead (Issue #339)
+<a href=#3663 id=3663 data-nosnippet>3663</a>                </span><span class="kw">if </span><span class="self">self</span>.indexes.check_node_label(node_id, label_id) {
+<a href=#3664 id=3664 data-nosnippet>3664</a>                    results.push((node_id, similarity));
+<a href=#3665 id=3665 data-nosnippet>3665</a>                }
+<a href=#3666 id=3666 data-nosnippet>3666</a>            }
+<a href=#3667 id=3667 data-nosnippet>3667</a>
+<a href=#3668 id=3668 data-nosnippet>3668</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
+<a href=#3669 id=3669 data-nosnippet>3669</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
+<a href=#3670 id=3670 data-nosnippet>3670</a>            }
+<a href=#3671 id=3671 data-nosnippet>3671</a>
+<a href=#3672 id=3672 data-nosnippet>3672</a>            <span class="comment">// Track observed pass rate from actual candidates examined.
+<a href=#3673 id=3673 data-nosnippet>3673</a>            </span>stats.record_search(candidate_count, results.len());
+<a href=#3674 id=3674 data-nosnippet>3674</a>            results
+<a href=#3675 id=3675 data-nosnippet>3675</a>        } <span class="kw">else </span>{
+<a href=#3676 id=3676 data-nosnippet>3676</a>            <span class="comment">// If we need to exclude a node, we might need one more result
+<a href=#3677 id=3677 data-nosnippet>3677</a>            </span><span class="kw">let </span>search_k = <span class="kw">if </span>exclude_node.is_some() { k + <span class="number">1 </span>} <span class="kw">else </span>{ k };
+<a href=#3678 id=3678 data-nosnippet>3678</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = index.search(query, search_k)<span class="question-mark">?</span>;
+<a href=#3679 id=3679 data-nosnippet>3679</a>
+<a href=#3680 id=3680 data-nosnippet>3680</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
+<a href=#3681 id=3681 data-nosnippet>3681</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
+<a href=#3682 id=3682 data-nosnippet>3682</a>            }
+<a href=#3683 id=3683 data-nosnippet>3683</a>            results
+<a href=#3684 id=3684 data-nosnippet>3684</a>        };
+<a href=#3685 id=3685 data-nosnippet>3685</a>
+<a href=#3686 id=3686 data-nosnippet>3686</a>        results.truncate(k);
+<a href=#3687 id=3687 data-nosnippet>3687</a>        <span class="prelude-val">Ok</span>(results)
+<a href=#3688 id=3688 data-nosnippet>3688</a>    }
+<a href=#3689 id=3689 data-nosnippet>3689</a>}
+<a href=#3690 id=3690 data-nosnippet>3690</a>
+<a href=#3691 id=3691 data-nosnippet>3691</a><span class="kw">impl </span>Default <span class="kw">for </span>CurrentStorage {
+<a href=#3692 id=3692 data-nosnippet>3692</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
+<a href=#3693 id=3693 data-nosnippet>3693</a>        <span class="self">Self</span>::new()
+<a href=#3694 id=3694 data-nosnippet>3694</a>    }
+<a href=#3695 id=3695 data-nosnippet>3695</a>}
+<a href=#3696 id=3696 data-nosnippet>3696</a>
+<a href=#3697 id=3697 data-nosnippet>3697</a><span class="attr">#[cfg(test)]
+<a href=#3698 id=3698 data-nosnippet>3698</a></span><span class="kw">mod </span>tests;
+<a href=#3699 id=3699 data-nosnippet>3699</a>
+<a href=#3700 id=3700 data-nosnippet>3700</a><span class="doccomment">/// Issue #3788: the replica apply gate, exercised through `CurrentStorage`'s
+<a href=#3701 id=3701 data-nosnippet>3701</a>/// own surface rather than the gate primitive in isolation.
+<a href=#3702 id=3702 data-nosnippet>3702</a></span><span class="attr">#[cfg(test)]
+<a href=#3703 id=3703 data-nosnippet>3703</a></span><span class="kw">mod </span>apply_gate_tests;
+<a href=#3704 id=3704 data-nosnippet>3704</a>
+<a href=#3705 id=3705 data-nosnippet>3705</a><span class="attr">#[cfg(test)]
+<a href=#3706 id=3706 data-nosnippet>3706</a></span><span class="kw">mod </span>coverage_tests;
+<a href=#3707 id=3707 data-nosnippet>3707</a>
+<a href=#3708 id=3708 data-nosnippet>3708</a><span class="attr">#[cfg(test)]
+<a href=#3709 id=3709 data-nosnippet>3709</a></span><span class="kw">mod </span>accessor_tests;
+<a href=#3710 id=3710 data-nosnippet>3710</a>
+<a href=#3711 id=3711 data-nosnippet>3711</a><span class="doccomment">/// Issue #3621: WAL replay reruns `update_node_direct`, so the corrected
+<a href=#3712 id=3712 data-nosnippet>3712</a>/// temporal de-indexing must reconstruct the right point-in-time state after a
+<a href=#3713 id=3713 data-nosnippet>3713</a>/// crash-recovery replay. These tests drive `insert_node_direct` /
+<a href=#3714 id=3714 data-nosnippet>3714</a>/// `update_node_direct` — the exact entry points recovery calls at
+<a href=#3715 id=3715 data-nosnippet>3715</a>/// `storage/recovery.rs` (`current.insert_node_direct` / `current.update_node_direct`)
+<a href=#3716 id=3716 data-nosnippet>3716</a>/// — with a temporal vector index enabled, then trigger snapshots via
+<a href=#3717 id=3717 data-nosnippet>3717</a>/// `on_temporal_vector_transaction` (the same hook the commit path fires). A
+<a href=#3718 id=3718 data-nosnippet>3718</a>/// true open→reopen test cannot cover this: the temporal vector index is an
+<a href=#3719 id=3719 data-nosnippet>3719</a>/// in-memory index whose config is not persisted, so replay only repopulates it
+<a href=#3720 id=3720 data-nosnippet>3720</a>/// when it is re-enabled beforehand — which is precisely what exercising the
+<a href=#3721 id=3721 data-nosnippet>3721</a>/// replay entry points here simulates.
+<a href=#3722 id=3722 data-nosnippet>3722</a></span><span class="attr">#[cfg(test)]
+<a href=#3723 id=3723 data-nosnippet>3723</a></span><span class="kw">mod </span>deindex_replay_tests;
 </code></pre></div></section></main></body></html>
