@@ -137,6 +137,7 @@ pub struct ScopeRecord {
 
 /// A `(kind, id)` reference to a node or edge.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct EntityIdRecord {
     /// `node` | `edge`.
     pub kind: String,
@@ -274,9 +275,10 @@ fn is_false(b: &bool) -> bool {
 
 /// A property value in an unambiguous, self-describing, serializable form.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExportedValue {
     /// SQL-style null.
+    #[serde(deserialize_with = "no_fields")]
     Null,
     /// Boolean.
     Bool {
@@ -323,6 +325,17 @@ pub enum ExportedValue {
         /// Non-zero values, string-encoded floats.
         values: Vec<String>,
     },
+}
+
+/// Refuse fields beside the tag of a unit variant, which serde ignores even
+/// under `deny_unknown_fields`.
+fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    use serde::de::{Error, IgnoredAny};
+    let fields = std::collections::BTreeMap::<String, IgnoredAny>::deserialize(d)?;
+    match fields.keys().next() {
+        Some(field) => Err(D::Error::custom(format!("unknown field {field:?}"))),
+        None => Ok(()),
+    }
 }
 
 /// Integrity proof: per-version leaf hashes and the chain root (AC2).

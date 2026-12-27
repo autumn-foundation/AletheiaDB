@@ -181,6 +181,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered. It kept the slot until the cursor expired, five minutes later.
 ### Fixed
 
+- **Stored text can no longer pass for the audit report.** `aletheia
+  audit-render` and `audit-verify` printed labels, property keys, string values
+  and provenance text raw. A `writer` could store a value with newlines that
+  read as another version with another principal, or a terminal escape that hid
+  lines. An artifact from a third party could do the same in the error of
+  `audit-verify`. String values are now escaped, and other text is quoted
+  unless it is a plain name (letters, digits and `_-.:/@+`). The artifact
+  format is unchanged.
+- **`audit-verify` rejects a field added inside a property value or a scope
+  entry.** The guide promised it for all JSON fields.
 - **Security (provenance hash chain):** `verify_chain` now fails when the files
   on disk were edited where no sealed leaf looks. Before, three kinds of edit
   changed what the database answers and still verified as `PASS`: a forged

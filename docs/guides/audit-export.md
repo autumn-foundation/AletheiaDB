@@ -58,6 +58,12 @@ aletheia audit-verify ./evidence-node-42.audit.json \
 aletheia audit-render ./evidence-node-42.audit.json
 ```
 
+`audit-render` does not verify, so run `audit-verify` first. Both commands treat
+the text in the artifact as untrusted: a string value is always quoted and escaped
+(`"line 1\nline 2"`), and a label, key, source, note or principal is quoted unless
+it is a plain name. So stored text cannot add a line to the report or send a
+control sequence to the terminal.
+
 `audit-verify` exits non-zero if verification fails, so it drops straight into CI.
 
 ## What's in the artifact

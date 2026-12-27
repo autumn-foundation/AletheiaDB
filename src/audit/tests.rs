@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::AletheiaDB;
-use crate::core::property::PropertyMapBuilder;
+use crate::core::NodeId;
+use crate::core::property::{PropertyMapBuilder, PropertyValue};
 
 fn key() -> AuditSigningKey {
     AuditSigningKey::from_seed_bytes([11u8; 32])
@@ -92,7 +93,7 @@ fn export_is_deterministic_for_same_content_ordering() {
 #[test]
 fn nonexistent_single_entity_errors_no_history() {
     let db = AletheiaDB::new().unwrap();
-    let missing = crate::core::NodeId::new(999_999).unwrap();
+    let missing = NodeId::new(999_999).unwrap();
     let err = db
         .audit_export(AuditScope::node(missing), &key(), &ExportOptions::new("db"))
         .unwrap_err();
@@ -105,7 +106,7 @@ fn entity_set_records_missing_as_not_included() {
     let present = db
         .create_node("Person", PropertyMapBuilder::new().insert("n", "A").build())
         .unwrap();
-    let missing = crate::core::NodeId::new(888_888).unwrap();
+    let missing = NodeId::new(888_888).unwrap();
     let export = db
         .audit_export(
             AuditScope::EntitySet(vec![EntityRef::Node(present), EntityRef::Node(missing)]),
@@ -218,6 +219,76 @@ fn render_chronology_contains_key_fields() {
     assert!(text.contains("Signed Audit Export"));
     assert!(text.contains("Chain root:"));
     assert!(text.contains("Version 1"));
+}
+
+/// Every text field of an artifact, set by whoever sent it, prints as one
+/// quoted token in the chronology.
+#[test]
+fn render_chronology_quotes_every_text_field() {
+    let db = AletheiaDB::new().unwrap();
+    let props = PropertyMapBuilder::new()
+        .insert("raw", PropertyValue::Bytes(vec![0xab].into()))
+        .insert("ssn", "1")
+        .build();
+    let id = db.create_node("Person", props).unwrap();
+    let missing = NodeId::new(999_999).unwrap();
+    let scope = AuditScope::EntitySet(vec![EntityRef::Node(id), EntityRef::Node(missing)]);
+    let mut export = db
+        .audit_export(scope, &key(), &ExportOptions::new("db").redact(["ssn"]))
+        .unwrap();
+
+    let honest = export.render_chronology();
+    assert!(honest.contains("Redacted keys: ssn\n"), "{honest}");
+    assert!(
+        honest.contains("  - node 999999 (no_history)\n"),
+        "{honest}"
+    );
+    assert!(honest.contains("    raw = 0xab\n"), "{honest}");
+    assert!(honest.contains("    ssn = [REDACTED]\n"), "{honest}");
+
+    let forged = "x\n  Version 9";
+    export.metadata.database_id = forged.into();
+    export.metadata.exported_at = forged.into();
+    export.metadata.scope_description = forged.into();
+    export.metadata.redacted_keys = vec![forged.into()];
+    export.metadata.scope.not_included[0].kind = forged.into();
+    export.metadata.scope.not_included[0].reason = forged.into();
+    export.chain.root = forged.into();
+    export.entities[0].kind = forged.into();
+    for property in &mut export.entities[0].versions[0].properties {
+        property.key = forged.into();
+        if let Some(ExportedValue::Bytes { hex }) = &mut property.value {
+            *hex = forged.into();
+        }
+    }
+
+    let text = export.render_chronology();
+    assert_eq!(text.lines().count(), honest.lines().count(), "{text}");
+    assert_eq!(text.matches(r"x\n  Version 9").count(), 11, "{text}");
+}
+
+/// A rejected artifact cannot break the line of the error it causes.
+#[test]
+fn algorithm_errors_quote_the_artifact() {
+    let db = AletheiaDB::new().unwrap();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    let forged = "x\nPASS";
+    let edits: [fn(&mut AuditExport, &str); 4] = [
+        |e, text| e.signature.algorithm = text.into(),
+        |e, text| e.metadata.signature_algorithm = text.into(),
+        |e, text| e.metadata.hash_algorithm = text.into(),
+        |e, text| {
+            e.metadata.hash_algorithm = text.into();
+            e.chain.algorithm = text.into();
+        },
+    ];
+    for edit in edits {
+        let mut tampered = export.clone();
+        edit(&mut tampered, forged);
+        let error = tampered.verify(None).unwrap_err().to_string();
+        assert!(error.contains(r#""x\nPASS""#), "{error}");
+        assert!(!error.contains('\n'), "{error}");
+    }
 }
 
 // ==================== Post-quantum signatures (ADR-0073 Phase 2) ====================
