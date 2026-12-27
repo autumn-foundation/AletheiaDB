@@ -38,6 +38,7 @@ pub(crate) mod converters;
 mod error;
 pub mod framework_errors;
 pub mod handlers;
+mod query_data;
 pub mod rate_limit;
 mod server;
 mod state;
