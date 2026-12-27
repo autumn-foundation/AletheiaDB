@@ -49,12 +49,12 @@ timings: **[60-Second Quickstart guide →](docs/guides/quickstart.md)**
 
 ```toml
 [dependencies]
-aletheiadb = "0.5"
+aletheiadb = "0.6"
 ```
 
 Requires Rust 1.92+ (1.97+ with the `http-server` feature).
-Upgrading from 0.4.x? See the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md)
-(from 0.3.x: the [0.3 → 0.4 guide](docs/guides/migration-0.3-to-0.4.md) first).
+Upgrading from 0.5.x? See the [0.5 → 0.6 migration guide](docs/guides/migration-0.5-to-0.6.md)
+(from 0.4.x: the [0.4 → 0.5 guide](docs/guides/migration-0.4-to-0.5.md) first).
 
 To try trunk without building it, the rolling
 [`edge` prerelease](https://github.com/autumn-foundation/AletheiaDB/releases/tag/edge)
@@ -227,6 +227,8 @@ All features are off by default except `config-toml`.
 | `metrics-rs` | Adapter from AletheiaDB metrics to the `metrics` facade |
 | `embeddings` | Embedding generation (OpenAI, HuggingFace, Ollama providers) |
 | `embeddings-onnx` | ONNX local inference backend |
+| `cypher` | Cypher queries ([compatibility](docs/guides/cypher-compatibility.md)) |
+| `sql` | SQL queries ([guide](docs/guides/sql-queries.md)) |
 | `mcp-server` | MCP server binary for LLM/Claude integration |
 | `sharding-rpc` | RPC client for distributed graph sharding |
 | `semantic-search` | Stable semantic modules: associative retrieval, clustering, entity resolution, traversal |
@@ -234,7 +236,7 @@ All features are off by default except `config-toml`.
 
 `nova` does **not** include `semantic-search` — use both flags if you want everything:
 ```toml
-aletheiadb = { version = "0.5", features = ["nova", "semantic-search"] }
+aletheiadb = { version = "0.6", features = ["nova", "semantic-search"] }
 ```
 
 ---
@@ -247,6 +249,7 @@ aletheiadb = { version = "0.5", features = ["nova", "semantic-search"] }
 | [Why AletheiaDB](docs/guides/why-aletheiadb.md) | The problem it solves; when to use it |
 | [Core Concepts](docs/guides/core-concepts.md) | Bi-temporal model, nodes, edges, WAL, vector search |
 | [Installation](docs/guides/installation.md) | Prerequisites, feature flags, building from source |
+| [0.5 → 0.6 Migration](docs/guides/migration-0.5-to-0.6.md) | Upgrading a 0.5.x deployment to 0.6.0 |
 | [0.4 → 0.5 Migration](docs/guides/migration-0.4-to-0.5.md) | Upgrading a 0.4.x deployment to 0.5.0 |
 | [0.3 → 0.4 Migration](docs/guides/migration-0.3-to-0.4.md) | Upgrading a 0.3.x deployment to 0.4.0 |
 | [0.2 → 0.3 Migration](docs/guides/migration-0.2-to-0.3.md) | Upgrading a 0.2.x deployment to 0.3.0 |

@@ -365,23 +365,16 @@ fn test_sql_error_conversion_preserves_semantics() {
 
 #[cfg(feature = "observability")]
 #[test]
-#[serial_test::serial(metrics)]
 fn test_result_ext_records_storage_metric_once() {
-    // Delta-based assertion (not absolute-count-after-`reset()`): the counter
-    // is a process-global singleton shared across the whole test binary, so an
-    // absolute assertion races any concurrent test that bumps the same counter.
-    // Reading immediately before and after the single `record_error_metric()`
-    // call and asserting the increment is exactly 1 preserves the "recorded
-    // exactly once (not double-counted)" intent while being robust to concurrent
-    // neighbors. The `metrics` serial group fences out the known same-counter
-    // bumpers so the delta window is clean (de-flake, Wave-8 Lane P).
+    use crate::observability::{ErrorCategory, errors_recorded_by};
+
     let err: Result<()> = Err(StorageError::NodeNotFound(NodeId::new(1).unwrap()).into());
-    let before = crate::observability::METRICS.snapshot().error_storage_total;
-    let _ = err.record_error_metric();
-    let after = crate::observability::METRICS.snapshot().error_storage_total;
+    let errors = errors_recorded_by(|| {
+        let _ = err.record_error_metric();
+    });
     assert_eq!(
-        after - before,
-        1,
+        errors,
+        [ErrorCategory::Storage],
         "record_error_metric must record exactly one storage error"
     );
 }

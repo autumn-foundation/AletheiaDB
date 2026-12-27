@@ -31,6 +31,7 @@ Also handy on day one:
 ### Querying
 - [Hybrid Query Guide](hybrid-query-guide.md) — Combine graph traversal + vector similarity + temporal in one query
 - [Property Indexes](property-indexes.md) — Create an index for filters, ranges and `ORDER BY ... LIMIT`
+- [SQL Queries](sql-queries.md) — `SELECT` with time travel, `MATCH` and vector search (`sql` feature)
 - [Query Pipeline Guide](query-pipeline-guide.md) — How queries are planned and executed internally
 - [Cypher Compatibility Matrix](cypher-compatibility.md) — The supported read-only openCypher subset
 - [MCP Query Tool](mcp-query-tool.md) — The MCP tool surface: batches, cursors, token budgets, structured errors, temporal reads
@@ -51,7 +52,7 @@ Also handy on day one:
 ### Provenance, Lineage & Trust
 - [Provenance Hash Chain](provenance-hash-chain.md) — Tamper-evident provenance chain and verification
 - [Derivation Lineage](derivation-lineage.md) — Version-pinned fact-to-fact derivation closures
-- [Trust Propagation](trust-propagation.md) — Computed confidence over lineage with explainability
+- [Trust Propagation](trust-propagation.md) — Computed confidence over lineage with explainability, plus which premise to verify first and how many must fail
 
 ### React to Change
 - [Reacting to Change](reacting-to-change.md) — Changefeed subscriptions, `await_changes` long-poll, and the HTTP SSE stream
@@ -64,8 +65,8 @@ Also handy on day one:
 - [Audit Export](audit-export.md) — Exporting a tamper-evident audit trail
 
 ### Experimental — Semantic Temporal (`semantic-temporal` cohort)
-- [Belief-Revision Audit](belief-revision.md) — Classify why the database changed its mind about a fact
-- [Knowledge Half-Life](knowledge-half-life.md) — Survival analysis over fact volatility and staleness
+- [Belief-Revision Audit](belief-revision.md) — Classify why the database changed its mind about a fact, review a past decision, and score how often a source was right
+- [Knowledge Half-Life](knowledge-half-life.md) — Survival analysis over fact volatility and staleness, recheck schedules, and nowcasts of late-recorded facts
 - [Contradiction Genealogy](contradiction-genealogy.md) — The bi-temporal life of competing claims
 - [Counterfactual Replay](counterfactual-replay.md) — Materialize "the world without source X"
 - [Temporal Drift Alarms (demo)](drift-alarms-demo.md) — Detecting semantic drift over time
@@ -82,10 +83,12 @@ Also handy on day one:
 - [Neo4j Import](neo4j-import.md) — Migrate a Neo4j CSV export with a fidelity report
 - [Migrating from XTDB](migrating-from-xtdb.md) — History-preserving concept mapping and query translation
 - [Migrating from Datomic](migrating-from-datomic.md) — Datomic's single-axis history mapped onto the bi-temporal model
+- [0.5 → 0.6 Migration](migration-0.5-to-0.6.md) — Upgrading a 0.5.x deployment to 0.6.0
 - [0.4 → 0.5 Migration](migration-0.4-to-0.5.md) — Upgrading a 0.4.x deployment to 0.5.0
 - [0.3 → 0.4 Migration](migration-0.3-to-0.4.md) — Upgrading a 0.3.x deployment to 0.4.0
 - [0.2 → 0.3 Migration](migration-0.2-to-0.3.md) — Upgrading a 0.2.x deployment to 0.3.0
 - [0.1 → 0.2 Migration](migration-0.1-to-0.2.md) — Upgrading an embedded 0.1.x deployment to 0.2.0
+
 ### Durable Execution
 - [Workflow Journal](workflow-journal.md) — DBOS-style exactly-once step recording: the `durable-execution` schema convention (`WorkflowRun`/`Step`/`HAS_STEP`) and memoized replay (Phase 3a)
 

@@ -1,7 +1,17 @@
 use super::*;
-use crate::core::NodeId;
 use crate::core::property::json::json_to_property_value;
+use crate::core::{GLOBAL_INTERNER, NodeId, PropertyValue};
+use crate::http::query_data::{RowJson, ValueJson};
+use crate::query::executor::{EntityResult, QueryRow};
 use serde_json::json;
+
+fn query_row_to_json(row: QueryRow) -> Result<serde_json::Value, String> {
+    serde_json::to_value(RowJson(&row)).map_err(|e| e.to_string())
+}
+
+fn property_value_to_json(value: &PropertyValue) -> Result<serde_json::Value, String> {
+    serde_json::to_value(ValueJson { value, depth: 0 }).map_err(|e| e.to_string())
+}
 
 #[test]
 fn test_json_recursion_limit() {
@@ -285,5 +295,31 @@ fn test_query_row_to_json_edges() {
     assert_eq!(
         query_row_to_json(row).unwrap(),
         json!({"bindings": {"r": {"edge": edge_json}}})
+    );
+}
+
+#[test]
+fn test_node_to_query_json() {
+    let node = |value| {
+        crate::core::Node::new(
+            NodeId::new(7).unwrap(),
+            GLOBAL_INTERNER.intern("Person").unwrap(),
+            crate::core::PropertyMapBuilder::new()
+                .insert("name", value)
+                .build(),
+            crate::core::VersionId::new(1).unwrap(),
+        )
+    };
+    assert_eq!(
+        node_to_query_json(&node(PropertyValue::from("Ada"))).unwrap(),
+        json!({"id": 7, "label": "Person", "properties": {"name": "Ada"}})
+    );
+
+    let too_deep = (0..100).fold(PropertyValue::Null, |inner, _| {
+        PropertyValue::array(vec![inner])
+    });
+    assert_eq!(
+        node_to_query_json(&node(too_deep)).unwrap_err(),
+        "Recursion limit exceeded (max 100)"
     );
 }

@@ -241,7 +241,9 @@ if !db.is_vector_index_enabled() {
 }
 ```
 
-**Note:** Currently AletheiaDB supports one vector index per database. Multi-index support planned for future releases.
+**Note:** A database can have one vector index for each property. See
+[Multiple vector properties](vector-search-integration.md#querying-specific-properties)
+for how a search picks one.
 
 ---
 
@@ -799,11 +801,8 @@ If search results seem corrupted or inconsistent:
    println!("Embedding OK: {} dims", emb.len());
    ```
 
-2. **Rebuild index** (future feature - not yet supported):
-   ```rust
-   // Coming in future release:
-   // db.rebuild_vector_index()?;
-   ```
+2. **Rebuild the index** from the current nodes with
+   `db.rebuild_vector_index("embedding", config)?`
 
 3. **Check for concurrent modification bugs**
 

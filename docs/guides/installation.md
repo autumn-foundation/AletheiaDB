@@ -19,7 +19,7 @@ Add AletheiaDB to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aletheiadb = "0.5"
+aletheiadb = "0.6"
 ```
 
 This gives you the core database with TOML config support. Feature flags are additive — enable only what you need.
@@ -33,6 +33,8 @@ This gives you the core database with TOML config support. Feature flags are add
 | `metrics-rs` | Adapter from AletheiaDB metrics to the `metrics` facade | If your app already uses `metrics` |
 | `embeddings` | Embedding generation system (OpenAI, HuggingFace, Ollama providers) | Semantic search with external providers |
 | `embeddings-onnx` | ONNX local inference backend | Ultra-fast local embeddings (requires setup) |
+| `cypher` | Cypher queries: `execute_cypher` | See the [Cypher guide](cypher-compatibility.md) |
+| `sql` | SQL queries | See the [SQL guide](sql-queries.md) |
 | `mcp-server` | MCP server binary for LLM integration | Claude / MCP tool use |
 | `sharding-rpc` | RPC client for distributed sharding | Horizontal scaling |
 | `semantic-search` | Stable semantic modules (Fishing, Gestalt, etc.) | Production semantic search |
@@ -42,14 +44,14 @@ This gives you the core database with TOML config support. Feature flags are add
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.5", features = ["mcp-server", "observability", "embeddings"] }
+aletheiadb = { version = "0.6", features = ["mcp-server", "observability", "embeddings"] }
 ```
 
 **Example: Minimal — core database only, no extras**
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.5", default-features = false }
+aletheiadb = { version = "0.6", default-features = false }
 ```
 
 ### Experimental Features
@@ -59,7 +61,7 @@ The `nova` umbrella enables every `semantic-*` experimental module. The stable
 all modules:
 
 ```toml
-aletheiadb = { version = "0.5", features = ["nova", "semantic-search"] }
+aletheiadb = { version = "0.6", features = ["nova", "semantic-search"] }
 ```
 
 If you see a compiler error like `unresolved import` or `item is gated behind the 'nova' feature`, add `features = ["nova"]` to your dependency.

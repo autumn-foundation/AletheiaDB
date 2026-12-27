@@ -90,9 +90,10 @@ let db = AletheiaDB::with_unified_config(config)?;
 ```
 .my-app-data/
 ├── wal/                # Write-ahead log (transaction durability)
-│   ├── 00000X.log      # WAL segments
-│   └── manifest.json
+│   └── 00000X.log      # WAL segments
 └── indexes/            # PersistenceConfig.data_dir (fast restart)
+    ├── property_indexes.dat         # Property index definitions
+    ├── temporal_vector_indexes.dat  # Temporal vector index configs
     └── indexes/        # …the manager nests everything under a second indexes/
         ├── manifest.idx           # Index registry + LSN
         ├── strings/               # String interner
@@ -172,33 +173,33 @@ When you specify a base path like `"data/my-database"`, AletheiaDB creates:
 
 ```
 data/my-database/
-├── indexes/
-│   ├── manifest.idx          # Index registry + LSN
-│   ├── replicated_constraints.idx  # Unique constraints (replicas only)
-│   ├── strings/
-│   │   └── interner.idx      # String deduplication
-│   ├── graph/
-│   │   └── adjacency.idx     # Graph structure
-│   ├── temporal/
-│   │   └── versions.idx      # Version chains
-│   └── vector/
-│       ├── embedding/
-│       │   ├── meta.idx
-│       │   ├── mappings.idx
-│       │   ├── current.usearch
-│       │   └── current.usearch.mappings
-│       └── title_embedding/
-│           ├── meta.idx
-│           ├── mappings.idx
-│           ├── current.usearch
-│           └── current.usearch.mappings
-└── wal/                       # Write-ahead log (separate)
+├── indexes/                       # PersistenceConfig.data_dir
+│   ├── property_indexes.dat         # Property index definitions, no values
+│   ├── temporal_vector_indexes.dat  # Temporal vector index configs
+│   ├── temporal_adjacency/
+│   │   └── adjacency.idx            # Temporal adjacency index
+│   └── indexes/                     # The index files are one level down
+│       ├── manifest.idx             # Index registry + LSN
+│       ├── replicated_constraints.idx  # Unique constraints (replicas only)
+│       ├── strings/
+│       │   └── interner.idx         # String deduplication
+│       ├── graph/
+│       │   └── adjacency.idx        # Graph structure (compressed)
+│       ├── temporal/
+│       │   └── versions.idx         # Version chains (compressed)
+│       └── vector/
+│           └── embedding/
+│               ├── meta.idx
+│               ├── mappings.idx
+│               ├── current.usearch  # HNSW index
+│               └── current.usearch.mappings
+└── wal/                           # Write-ahead log (separate)
     └── ...
 ```
 
 ### Vector Index Persistence
 
-Each vector-indexed property gets its own directory under `indexes/vector/`
+Each vector-indexed property gets its own directory under `indexes/indexes/vector/`
 containing four files:
 
 | File | Format | Contents |
