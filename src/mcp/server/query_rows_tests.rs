@@ -20,9 +20,10 @@ fn server() -> AletheiaMcpServer {
     AletheiaMcpServer::new(Arc::new(AletheiaDB::new().expect("db init")))
 }
 
-/// The object that the `query` tool documents for an entity.
+/// The object that the `query` tool documents for an entity. It names a
+/// namespace other than `default`.
 fn entity_value(server: &AletheiaMcpServer, entity: &EntityResult) -> Value {
-    match entity {
+    let mut value = match entity {
         EntityResult::Node(node) => json!({
             "type": "node",
             "id": node.id.as_u64(),
@@ -40,7 +41,16 @@ fn entity_value(server: &AletheiaMcpServer, entity: &EntityResult) -> Value {
         EntityResult::NodeId(id) => json!({"type": "node", "id": id.as_u64()}),
         EntityResult::EdgeId(id) => json!({"type": "edge", "id": id.as_u64()}),
         EntityResult::Null => Value::Null,
+    };
+    let namespace = match entity {
+        EntityResult::Node(node) => node.namespace(),
+        EntityResult::Edge(edge) => edge.namespace(),
+        _ => return value,
+    };
+    if !namespace.is_default() {
+        value["namespace"] = json!(namespace.as_str());
     }
+    value
 }
 
 /// The object that the `query` tool documents for a row. When two columns

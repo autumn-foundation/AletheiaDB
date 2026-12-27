@@ -4,6 +4,7 @@ use super::ResultIterator;
 use crate::core::PropertyMapBuilder;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::graph::{Edge, Node};
+use crate::core::namespace::NAMESPACE_KEY;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::query::executor::{EntityResult, QueryRow};
 use crate::query::ir::{ReturnedItem, VariableOp};
@@ -164,7 +165,8 @@ fn properties(entity: &EntityResult) -> Option<&PropertyMap> {
     }
 }
 
-/// `entity` with only the properties in `keys`.
+/// `entity` with only the properties in `keys`, and its namespace, which is
+/// stored among them.
 fn project_entity(entity: &EntityResult, keys: &[&str]) -> Result<EntityResult> {
     Ok(match entity {
         EntityResult::Node(node) => EntityResult::Node(Node {
@@ -181,8 +183,8 @@ fn project_entity(entity: &EntityResult, keys: &[&str]) -> Result<EntityResult> 
 
 fn project_properties(props: &PropertyMap, keys: &[&str]) -> Result<PropertyMap> {
     let mut projected = PropertyMapBuilder::new();
-    for (index, key) in keys.iter().enumerate() {
-        if keys[..index].contains(key) {
+    for (index, key) in keys.iter().chain(&[NAMESPACE_KEY]).enumerate() {
+        if keys.iter().take(index).any(|earlier| earlier == key) {
             continue;
         }
         if let Some(value) = props.get(key) {

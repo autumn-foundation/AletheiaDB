@@ -78,6 +78,22 @@ fn return_of_a_bare_variable_keeps_every_property() {
 }
 
 #[test]
+fn a_returned_property_keeps_the_namespace() {
+    let mut row = row(1);
+    let EntityResult::Node(node) = &mut row.entity else {
+        unreachable!("`row` gives a node");
+    };
+    node.properties = PropertyMapBuilder::from_map(node.properties.clone())
+        .insert(NAMESPACE_KEY, "agent")
+        .build();
+    let saved = apply(VariableOp::Save("a".to_string()), row).unwrap();
+    let out = apply(VariableOp::Return(vec![item("a", Some("x"))]), saved).unwrap();
+    let returned = out.entity.as_node().unwrap();
+    assert_eq!(returned.namespace().as_str(), "agent");
+    assert_eq!(returned.user_properties().len(), 1);
+}
+
+#[test]
 fn a_limit_hint_reaches_the_input() {
     struct Hinted(std::sync::Arc<std::sync::atomic::AtomicUsize>);
     impl ResultIterator for Hinted {

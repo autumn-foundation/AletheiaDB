@@ -233,7 +233,8 @@ impl From<&EntityId> for IdJson {
     }
 }
 
-/// A node or an edge with its label and stored properties, vectors in full.
+/// A node or an edge with its label, namespace and stored properties, vectors in
+/// full.
 ///
 /// It has no provenance or time fields, so that a row needs no lookup of its
 /// version (Issue #3391).
@@ -256,6 +257,9 @@ impl<'a> EntityJson<'a> {
 struct NodeJson<'a> {
     id: u64,
     label: Name,
+    /// Left out for the `default` namespace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namespace: Option<String>,
     properties: PropertiesJson<'a>,
     r#type: &'static str,
 }
@@ -265,6 +269,9 @@ struct NodeJson<'a> {
 struct EdgeJson<'a> {
     id: u64,
     label: Name,
+    /// Left out for the `default` namespace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namespace: Option<String>,
     properties: PropertiesJson<'a>,
     source_id: u64,
     target_id: u64,
@@ -277,6 +284,7 @@ impl Serialize for EntityJson<'_> {
             EntityResult::Node(node) => NodeJson {
                 id: node.id.as_u64(),
                 label: node.label.into(),
+                namespace: AletheiaMcpServer::namespace_field(node.namespace()),
                 properties: self.properties(&node.properties),
                 r#type: "node",
             }
@@ -284,6 +292,7 @@ impl Serialize for EntityJson<'_> {
             EntityResult::Edge(edge) => EdgeJson {
                 id: edge.id.as_u64(),
                 label: edge.label.into(),
+                namespace: AletheiaMcpServer::namespace_field(edge.namespace()),
                 properties: self.properties(&edge.properties),
                 source_id: edge.source.as_u64(),
                 target_id: edge.target.as_u64(),
