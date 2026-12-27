@@ -339,14 +339,17 @@ fn follow_next<V: EntityVersion>(
     head
 }
 
-/// Count the versions from `head` back to the nearest anchor.
+/// Count the versions from `head` back to the nearest anchor. Stops after
+/// each version once, so a link cycle cannot loop forever.
 pub(super) fn count_since_anchor<V: EntityVersion>(
     versions: &FastHashMap<VersionId, V>,
     head: VersionId,
 ) -> usize {
     let mut count = 0;
     let mut current = head;
-    while let Some(version) = versions.get(&current) {
+    while count < versions.len()
+        && let Some(version) = versions.get(&current)
+    {
         if version.is_anchor() {
             break;
         }
