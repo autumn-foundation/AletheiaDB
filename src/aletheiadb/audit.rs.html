@@ -62,26 +62,27 @@
 <a href=#62 id=62 data-nosnippet>62</a><span class="kw">mod </span>error;
 <a href=#63 id=63 data-nosnippet>63</a><span class="kw">mod </span>model;
 <a href=#64 id=64 data-nosnippet>64</a><span class="kw">mod </span>signing;
-<a href=#65 id=65 data-nosnippet>65</a><span class="kw">mod </span>verify;
-<a href=#66 id=66 data-nosnippet>66</a>
-<a href=#67 id=67 data-nosnippet>67</a><span class="attr">#[cfg(test)]
-<a href=#68 id=68 data-nosnippet>68</a></span><span class="kw">mod </span>tests;
-<a href=#69 id=69 data-nosnippet>69</a>
-<a href=#70 id=70 data-nosnippet>70</a><span class="kw">pub use </span>build::{AuditScope, EntityRef, ExportOptions};
-<a href=#71 id=71 data-nosnippet>71</a><span class="kw">pub use </span>error::{AuditError, AuditResult};
-<a href=#72 id=72 data-nosnippet>72</a><span class="kw">pub use </span>model::{
-<a href=#73 id=73 data-nosnippet>73</a>    AUDIT_FORMAT_VERSION, AuditExport, ChainAnchor, ChainProof, CoordinateRecord, EntityIdRecord,
-<a href=#74 id=74 data-nosnippet>74</a>    ExportMetadata, ExportedEntity, ExportedProperty, ExportedProvenance, ExportedValue,
-<a href=#75 id=75 data-nosnippet>75</a>    ExportedVersion, NotIncludedRecord, ScopeRecord, SignatureBlock,
-<a href=#76 id=76 data-nosnippet>76</a>};
-<a href=#77 id=77 data-nosnippet>77</a><span class="kw">pub use </span>model::{
-<a href=#78 id=78 data-nosnippet>78</a>    HASH_ALGORITHM, HASH_ALGORITHM_SHA384, LEGACY_ED25519_FORMAT_VERSION, hash_algorithm_digest,
-<a href=#79 id=79 data-nosnippet>79</a>    hash_algorithm_id, signed_description,
-<a href=#80 id=80 data-nosnippet>80</a>};
-<a href=#81 id=81 data-nosnippet>81</a><span class="kw">pub use </span>signing::{
-<a href=#82 id=82 data-nosnippet>82</a>    AuditPublicKey, AuditSigningKey, ED25519_PUBLIC_KEY_LEN, ED25519_SIGNATURE_LEN,
-<a href=#83 id=83 data-nosnippet>83</a>    ML_DSA_87_PUBLIC_KEY_LEN, ML_DSA_87_SIGNATURE_LEN, SIGNING_KEY_ENV, scheme_for_signature_len,
-<a href=#84 id=84 data-nosnippet>84</a>    signature_len, signed_message,
-<a href=#85 id=85 data-nosnippet>85</a>};
-<a href=#86 id=86 data-nosnippet>86</a><span class="kw">pub use </span>verify::{AuditVerification, verify_json_bytes, verify_json_bytes_for_profile};
+<a href=#65 id=65 data-nosnippet>65</a><span class="kw">mod </span>text;
+<a href=#66 id=66 data-nosnippet>66</a><span class="kw">mod </span>verify;
+<a href=#67 id=67 data-nosnippet>67</a>
+<a href=#68 id=68 data-nosnippet>68</a><span class="attr">#[cfg(test)]
+<a href=#69 id=69 data-nosnippet>69</a></span><span class="kw">mod </span>tests;
+<a href=#70 id=70 data-nosnippet>70</a>
+<a href=#71 id=71 data-nosnippet>71</a><span class="kw">pub use </span>build::{AuditScope, EntityRef, ExportOptions};
+<a href=#72 id=72 data-nosnippet>72</a><span class="kw">pub use </span>error::{AuditError, AuditResult};
+<a href=#73 id=73 data-nosnippet>73</a><span class="kw">pub use </span>model::{
+<a href=#74 id=74 data-nosnippet>74</a>    AUDIT_FORMAT_VERSION, AuditExport, ChainAnchor, ChainProof, CoordinateRecord, EntityIdRecord,
+<a href=#75 id=75 data-nosnippet>75</a>    ExportMetadata, ExportedEntity, ExportedProperty, ExportedProvenance, ExportedValue,
+<a href=#76 id=76 data-nosnippet>76</a>    ExportedVersion, NotIncludedRecord, ScopeRecord, SignatureBlock,
+<a href=#77 id=77 data-nosnippet>77</a>};
+<a href=#78 id=78 data-nosnippet>78</a><span class="kw">pub use </span>model::{
+<a href=#79 id=79 data-nosnippet>79</a>    HASH_ALGORITHM, HASH_ALGORITHM_SHA384, LEGACY_ED25519_FORMAT_VERSION, hash_algorithm_digest,
+<a href=#80 id=80 data-nosnippet>80</a>    hash_algorithm_id, signed_description,
+<a href=#81 id=81 data-nosnippet>81</a>};
+<a href=#82 id=82 data-nosnippet>82</a><span class="kw">pub use </span>signing::{
+<a href=#83 id=83 data-nosnippet>83</a>    AuditPublicKey, AuditSigningKey, ED25519_PUBLIC_KEY_LEN, ED25519_SIGNATURE_LEN,
+<a href=#84 id=84 data-nosnippet>84</a>    ML_DSA_87_PUBLIC_KEY_LEN, ML_DSA_87_SIGNATURE_LEN, SIGNING_KEY_ENV, scheme_for_signature_len,
+<a href=#85 id=85 data-nosnippet>85</a>    signature_len, signed_message,
+<a href=#86 id=86 data-nosnippet>86</a>};
+<a href=#87 id=87 data-nosnippet>87</a><span class="kw">pub use </span>verify::{AuditVerification, verify_json_bytes, verify_json_bytes_for_profile};
 </code></pre></div></section></main></body></html>
