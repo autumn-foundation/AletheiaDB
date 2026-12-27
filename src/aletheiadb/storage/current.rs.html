@@ -2788,16 +2788,16 @@
 <a href=#2788 id=2788 data-nosnippet>2788</a>    /// Returns the IDs of all nodes with the given label.
 <a href=#2789 id=2789 data-nosnippet>2789</a>    /// This is more memory-efficient than `get_nodes_by_label` when only IDs are needed,
 <a href=#2790 id=2790 data-nosnippet>2790</a>    /// as it avoids cloning the full node data.
-<a href=#2791 id=2791 data-nosnippet>2791</a>    </span><span class="kw">pub fn </span>get_node_ids_by_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str) -&gt; Vec&lt;NodeId&gt; {
-<a href=#2792 id=2792 data-nosnippet>2792</a>        <span class="kw">let </span>label_id = <span class="kw">match </span><span class="kw">crate</span>::core::interning::GLOBAL_INTERNER.get_id(label) {
-<a href=#2793 id=2793 data-nosnippet>2793</a>            <span class="prelude-val">Some</span>(id) =&gt; id,
-<a href=#2794 id=2794 data-nosnippet>2794</a>            <span class="prelude-val">None </span>=&gt; <span class="kw">return </span>Vec::new(),
-<a href=#2795 id=2795 data-nosnippet>2795</a>        };
-<a href=#2796 id=2796 data-nosnippet>2796</a>        <span class="self">self</span>.indexes
-<a href=#2797 id=2797 data-nosnippet>2797</a>            .iter_nodes()
-<a href=#2798 id=2798 data-nosnippet>2798</a>            .filter(|n| n.label == label_id)
-<a href=#2799 id=2799 data-nosnippet>2799</a>            .map(|n| n.id)
-<a href=#2800 id=2800 data-nosnippet>2800</a>            .collect()
+<a href=#2791 id=2791 data-nosnippet>2791</a>    ///
+<a href=#2792 id=2792 data-nosnippet>2792</a>    /// Cost is O(M), M = nodes with the label (label index). A node that was
+<a href=#2793 id=2793 data-nosnippet>2793</a>    /// deleted or relabelled before the call is never returned. The result is
+<a href=#2794 id=2794 data-nosnippet>2794</a>    /// not a point-in-time snapshot under concurrent writes.
+<a href=#2795 id=2795 data-nosnippet>2795</a>    </span><span class="kw">pub fn </span>get_node_ids_by_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str) -&gt; Vec&lt;NodeId&gt; {
+<a href=#2796 id=2796 data-nosnippet>2796</a>        <span class="kw">let </span>label_id = <span class="kw">match </span><span class="kw">crate</span>::core::interning::GLOBAL_INTERNER.get_id(label) {
+<a href=#2797 id=2797 data-nosnippet>2797</a>            <span class="prelude-val">Some</span>(id) =&gt; id,
+<a href=#2798 id=2798 data-nosnippet>2798</a>            <span class="prelude-val">None </span>=&gt; <span class="kw">return </span>Vec::new(),
+<a href=#2799 id=2799 data-nosnippet>2799</a>        };
+<a href=#2800 id=2800 data-nosnippet>2800</a>        <span class="self">self</span>.indexes.node_ids_by_label(label_id)
 <a href=#2801 id=2801 data-nosnippet>2801</a>    }
 <a href=#2802 id=2802 data-nosnippet>2802</a>
 <a href=#2803 id=2803 data-nosnippet>2803</a>    <span class="doccomment">/// Collect one bounded page of live node ids for a chunked full scan
