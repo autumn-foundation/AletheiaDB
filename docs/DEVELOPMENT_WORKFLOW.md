@@ -467,8 +467,8 @@ GitHub Actions run on every PR:
 Between releases, the `Edge` workflow (`.github/workflows/edge.yml`,
 [ADR-0075](adr/0075-edge-releases.md)) rebuilds trunk daily at 06:00 UTC into
 one rolling GitHub prerelease tagged `edge`: the CLI archives and the Python
-wheels, versioned like `0.5.1-edge.<UTC time>+g<sha>` /
-`0.5.1.dev<UTC time>`. A day with no new trunk commit builds nothing. Run it
+wheels, versioned like `0.6.1-edge.<UTC time>+g<sha>` /
+`0.6.1.dev<UTC time>`. A day with no new trunk commit builds nothing. Run it
 by hand from the Actions tab (`force` rebuilds the same commit). It never
 publishes to crates.io or PyPI. Locally:
 

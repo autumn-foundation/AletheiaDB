@@ -424,6 +424,11 @@ before failing over (see the [Promotion Runbook](promotion-runbook.md)).
   but means a replica with very deep history and a very busy primary will
   spend proportionally more CPU per batch; an incremental version is a
   documented perf follow-up.
+- **Property index definitions are not replicated.** A replica answers a query
+  without the index that the primary has, so it reads the whole label. The MCP
+  tool and the daemon route refuse to create an index on a replica. An embedded
+  replica can call `db.property_index(..).enable()`. After a promotion, enable
+  the indexes on the new primary. See [Property Indexes](property-indexes.md).
 - **WAL retention on the primary must cover expected replica downtime.**
   If a replica is disconnected longer than the primary retains WAL segments
   before truncation (tiered-storage migration, retention sweep), it will
