@@ -3639,7 +3639,14 @@ impl CurrentStorage {
         exclude_node: Option<NodeId>,
     ) -> Result<Vec<(NodeId, f32)>> {
         let mut results = if let Some(label) = label_filter {
-            let label_id = GLOBAL_INTERNER.intern(label)?;
+            // A read must never add to the process-global interner (it never
+            // evicts, so a reader could otherwise exhaust it and block every
+            // writer). A label no node carries has no interned id and matches
+            // nothing, so resolve it with `get_id` and return empty rather than
+            // interning the caller-supplied string.
+            let Some(label_id) = GLOBAL_INTERNER.get_id(label) else {
+                return Ok(Vec::new());
+            };
             let (candidates, stats) = self.calculate_adaptive_candidates(k, label);
 
             // Important: apply adaptive over-fetch exactly once.

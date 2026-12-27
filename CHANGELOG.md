@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version, without a repair (ADR-0085).
 - A string table save that fails is tried again before another index file is
   written.
+- A read tool no longer adds its caller-supplied label to the process-global
+  string interner. `list_nodes` with a label filter (MCP, the daemon's
+  `GET /nodes` and `/mcp`) interned the label, and so did the vector search
+  label filter (`find_similar_*_with_label`). The interner never evicts, so a
+  reader holding only a read credential could grow it without bound — now that
+  the interner is uncapped by default, that is unbounded process memory from
+  read requests; with a configured `max_interned_strings` bound it instead
+  fills the bound and blocks every writer's next new label. These read paths
+  now resolve the label with `get_id` (a label no node carries matches
+  nothing), like every other read, and never intern.
 
 ### Changed
 

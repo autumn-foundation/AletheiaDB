@@ -199,7 +199,15 @@ impl AletheiaDB {
             None => self.get_all_node_ids(),
         };
         if let Some(label) = label {
-            let want = crate::core::interning::GLOBAL_INTERNER.intern(label)?;
+            // A read must never add to the process-global interner (it never
+            // evicts, so a reader could otherwise exhaust it and block every
+            // writer). Resolve the label with `get_id`, like every other read
+            // path (`find_nodes_by_property`, `get_node_ids_by_label`, the
+            // edge-label scans): a label no node carries has no interned id and
+            // matches nothing, so return the empty set without interning it.
+            let Some(want) = crate::core::interning::GLOBAL_INTERNER.get_id(label) else {
+                return Ok(Vec::new());
+            };
             ids.retain(|id| {
                 self.current
                     .get_node_label(*id)
