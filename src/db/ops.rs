@@ -10,7 +10,7 @@ use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{BiTemporalInterval, Timestamp};
 use crate::db::AletheiaDB;
 use crate::storage::current::{IncomingEdgesIter, OutgoingEdgesIter};
-use crate::storage::historical::NodeCandidates;
+use crate::storage::historical::{NO_END, NodeCandidates, split_ids};
 use crate::storage::wal::WalOperation;
 
 /// How many candidate node ids the AS OF node-find scan reconstructs per
@@ -1584,7 +1584,7 @@ impl AletheiaDB {
             property_filter,
             valid_time,
             transaction_time,
-            0,
+            0..NO_END,
             usize::MAX,
         )?;
         Ok(NodesAtTime {
@@ -1594,7 +1594,7 @@ impl AletheiaDB {
     }
 
     /// Up to `limit` nodes that match at `(valid_time, transaction_time)`,
-    /// among the candidates whose id is `from` or higher, sorted by id.
+    /// among the candidates whose id is in `ids`, sorted by id.
     ///
     /// Candidates are every node that has ever had a version recorded. Unlike
     /// the current-state label index, this set stays complete for nodes
@@ -1617,7 +1617,7 @@ impl AletheiaDB {
         property_filter: Option<(&str, &PropertyValue)>,
         valid_time: Timestamp,
         transaction_time: Timestamp,
-        from: u64,
+        ids: std::ops::Range<u64>,
         limit: usize,
     ) -> Result<NodesPage> {
         // A label (or property key) that has never been interned has never
@@ -1634,7 +1634,7 @@ impl AletheiaDB {
             None => None,
         };
 
-        let mut candidates = NodeCandidates::starting_at(from, &self.historical.read());
+        let mut candidates = NodeCandidates::within(ids, &self.historical.read());
         let mut chunk_size = limit.clamp(AS_OF_FIND_FIRST_CHUNK, AS_OF_FIND_CHUNK_SIZE);
         let mut matches = Vec::new();
         loop {
@@ -1666,6 +1666,15 @@ impl AletheiaDB {
             }
             chunk_size = (chunk_size * 2).min(AS_OF_FIND_CHUNK_SIZE);
         }
+    }
+
+    /// Split the node ids into at most `parts` ranges for scans that run in
+    /// parallel. The ranges hold about the same number of nodes with recorded
+    /// history, and together they hold every id once.
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn split_node_ids(&self, parts: usize) -> Vec<std::ops::Range<u64>> {
+        let ids = self.historical.read().versioned_node_ids();
+        split_ids(ids, parts)
     }
 
     // ========================================================================

@@ -46,7 +46,7 @@ mod slices;
 mod snapshot_policy;
 mod vector_timeline;
 
-pub(crate) use node_candidates::NodeCandidates;
+pub(crate) use node_candidates::{NO_END, NodeCandidates, split_ids};
 
 use chain::{ChainSlot, ChainTables};
 use hooks::{AnchorHookContext, HookMetrics};

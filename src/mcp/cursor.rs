@@ -133,6 +133,9 @@ pub(crate) struct CursorPayload {
     /// "from the beginning" -- kept distinct from `Some(0)` because ids are
     /// 0-based, so id 0 is a real row that a `0` sentinel would wrongly skip.
     pub after: Option<u64>,
+    /// Exclusive upper bound of the ids of the scan. Only a parallel cursor
+    /// has one, except the last of its set.
+    pub until: Option<u64>,
     /// Offset fallback for tools whose result order is not a simple id keyset
     /// (e.g. `traverse`'s DFS order). Snapshot-anchored, so still consistent;
     /// see the module docs' per-tool notes.
@@ -170,6 +173,7 @@ impl CursorPayload {
             svl: snapshot.0.logical(),
             stl: snapshot.1.logical(),
             after: None,
+            until: None,
             off: 0,
             total: None,
             limit,
@@ -258,17 +262,32 @@ impl CursorManager {
         if opens_scan {
             payload.cid = Self::random_id();
         }
-        self.register(&payload.cid, opens_scan, now)?;
         payload.iat = now;
 
         let token = self.encode(&payload);
-        if let Err(e) = Self::check_length(&token) {
-            // Only a first page gets here, so free the slot it took.
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.remove(&payload.cid);
-            return Err(e);
-        }
+        Self::check_length(&token)?;
+        self.register(&[&payload.cid], opens_scan, now)?;
         Ok((token, payload.cid))
+    }
+
+    /// Issue the first token of several new scans. When the cap has no room
+    /// for all of them, it issues none.
+    pub(crate) fn issue_new(
+        &self,
+        mut payloads: Vec<CursorPayload>,
+    ) -> Result<Vec<String>, McpError> {
+        let now = time::now().wallclock();
+        let mut tokens = Vec::with_capacity(payloads.len());
+        for payload in &mut payloads {
+            payload.cid = Self::random_id();
+            payload.iat = now;
+            let token = self.encode(payload);
+            Self::check_length(&token)?;
+            tokens.push(token);
+        }
+        let cids: Vec<&str> = payloads.iter().map(|p| p.cid.as_str()).collect();
+        self.register(&cids, true, now)?;
+        Ok(tokens)
     }
 
     /// Refuse a token that `decode` would refuse for its length. Only a long
@@ -288,15 +307,20 @@ impl CursorManager {
         ))
     }
 
-    /// Give the scan `cid` a live slot from `now`, or refresh the slot it has.
-    /// Only a scan that `opens_scan` counts against the cap (see
+    /// Give each scan in `cids` a live slot from `now`, or refresh the slot it
+    /// has. Only scans that `opens_scan` count against the cap (see
     /// [`issue`](Self::issue)).
-    pub(super) fn register(&self, cid: &str, opens_scan: bool, now: i64) -> Result<(), McpError> {
+    pub(super) fn register(
+        &self,
+        cids: &[&str],
+        opens_scan: bool,
+        now: i64,
+    ) -> Result<(), McpError> {
         let expiry = now.saturating_add(self.ttl.as_micros() as i64);
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         // Reclaim expired cursors first: expired cursors never pin a slot.
         live.retain(|_, &mut e| e > now);
-        if opens_scan && live.len() >= self.max_live {
+        if opens_scan && live.len() + cids.len() > self.max_live {
             return Err(McpError::new(
                 McpErrorCode::FailedPrecondition,
                 format!(
@@ -308,10 +332,19 @@ impl CursorManager {
             .details(serde_json::json!({
                 "max_live_cursors": self.max_live,
                 "live_cursors": live.len(),
+                "requested_cursors": cids.len(),
             })));
         }
-        live.insert(cid.to_string(), expiry);
+        live.extend(cids.iter().map(|cid| ((*cid).to_string(), expiry)));
         Ok(())
+    }
+
+    /// Free the live slot of the scan `cid`, whose last page is answered. A
+    /// token of the scan stays valid until its TTL, so a client that lost the
+    /// last page can ask for it again.
+    pub(super) fn finish(&self, cid: &str) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.remove(cid);
     }
 
     /// Decode, verify and lifecycle-check a token presented for `expected_tool`.

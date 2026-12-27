@@ -7,6 +7,7 @@
 //! are sparse, or `from` is near the end, one pass over the version heads
 //! collects what is left.
 
+use std::ops::Range;
 use std::vec::IntoIter;
 
 use super::HistoricalStorage;
@@ -15,6 +16,9 @@ use crate::core::id::{NodeId, cap_ids};
 /// How many ids past `from` are probed for each id wanted, before the ids
 /// count as sparse.
 const PROBES_PER_ID: usize = 4;
+
+/// The end of an id range that takes every later id. No node has this id.
+pub(crate) const NO_END: u64 = u64::MAX;
 
 /// Ascending ids of nodes with a recorded version, at most
 /// `max_schema_as_of_entities` of them.
@@ -25,18 +29,21 @@ pub(crate) struct NodeCandidates {
     buffered: IntoIter<NodeId>,
     /// The lowest id that is not buffered yet.
     from: u64,
+    /// The end of the range, not included.
+    until: u64,
     /// How many more ids the cap allows.
     left: usize,
-    /// No id at `from` or above has a version.
+    /// No id from `from` to the end has a version.
     exhausted: bool,
 }
 
 impl NodeCandidates {
-    /// The candidates whose id is `from` or higher.
-    pub(crate) fn starting_at(from: u64, historical: &HistoricalStorage) -> Self {
+    /// The candidates whose id is in `ids`.
+    pub(crate) fn within(ids: Range<u64>, historical: &HistoricalStorage) -> Self {
         Self {
             buffered: Vec::new().into_iter(),
-            from,
+            from: ids.start,
+            until: ids.end,
             // At least one, so that a cursor over these always advances.
             left: historical.max_schema_as_of_entities().max(1),
             exhausted: false,
@@ -51,14 +58,9 @@ impl NodeCandidates {
         if self.exhausted || self.left == 0 {
             return None;
         }
-        let ids = match historical.probe_versioned_nodes(self.from, chunk.clamp(1, self.left)) {
-            Some(ids) => ids,
-            None => {
-                let (ids, more) = historical.versioned_nodes_from(self.from, self.left);
-                self.exhausted = !more;
-                ids
-            }
-        };
+        let wanted = chunk.clamp(1, self.left);
+        let (ids, more) = historical.versioned_nodes_in(self.from, self.until, wanted, self.left);
+        self.exhausted = !more;
         self.left -= ids.len();
         if let Some(last) = ids.last() {
             self.from = last.as_u64() + 1;
@@ -77,49 +79,89 @@ impl NodeCandidates {
     /// Where to resume when the cap ended the candidates before their end.
     /// `None` when there are none left. Call it after `next` returns `None`.
     pub(crate) fn resume_from(&self, historical: &HistoricalStorage) -> Option<u64> {
-        let more = !self.exhausted
-            && (historical.probe_versioned_nodes(self.from, 1).is_some()
-                || !historical.versioned_nodes_from(self.from, 1).0.is_empty());
-        more.then_some(self.from)
+        if self.exhausted {
+            return None;
+        }
+        let (next, _) = historical.versioned_nodes_in(self.from, self.until, 1, 1);
+        next.first().map(|_| self.from)
     }
 }
 
 impl HistoricalStorage {
-    /// The `count` lowest ids of nodes with a version, from `from` on, or
-    /// `None` when probing the ids after `from` does not find that many.
-    fn probe_versioned_nodes(&self, from: u64, count: usize) -> Option<Vec<NodeId>> {
-        let probes = count.saturating_mul(PROBES_PER_ID);
+    /// The lowest ids in `from..until` of nodes with a version, and whether
+    /// more can follow them. Returns `wanted` ids when probing finds them, and
+    /// up to `max` when it has to read every version head.
+    fn versioned_nodes_in(
+        &self,
+        from: u64,
+        until: u64,
+        wanted: usize,
+        max: usize,
+    ) -> (Vec<NodeId>, bool) {
+        self.probe_versioned_nodes(from, until, wanted)
+            .unwrap_or_else(|| self.read_versioned_nodes(from, until, max))
+    }
+
+    /// The `wanted` lowest ids in `from..until`, or all of them when the
+    /// probes reach `until`, and whether more can follow. `None` when the ids
+    /// are too sparse to probe.
+    fn probe_versioned_nodes(
+        &self,
+        from: u64,
+        until: u64,
+        wanted: usize,
+    ) -> Option<(Vec<NodeId>, bool)> {
+        let end = until.min(from.saturating_add(wanted.saturating_mul(PROBES_PER_ID) as u64));
         // One pass over so few heads costs no more than the probes.
-        if self.node_version_heads.len() <= probes {
+        if self.node_version_heads.len() as u64 <= end.saturating_sub(from) {
             return None;
         }
-        let mut ids = Vec::with_capacity(count);
-        for raw in from..from.saturating_add(probes as u64) {
+        let mut ids = Vec::with_capacity(wanted);
+        for raw in from..end {
             // An id past the valid range: nothing follows it.
-            let id = NodeId::new(raw).ok()?;
+            let Ok(id) = NodeId::new(raw) else {
+                return Some((ids, false));
+            };
             if self.node_version_heads.contains_key(&id) {
                 ids.push(id);
-                if ids.len() == count {
-                    return Some(ids);
+                if ids.len() == wanted {
+                    return Some((ids, true));
                 }
             }
         }
-        None
+        (end == until).then_some((ids, false))
     }
 
-    /// The `max` lowest ids of nodes with a version, from `from` on, and
+    /// The `max` lowest ids in `from..until` of nodes with a version, and
     /// whether more follow them. Reads every version head.
-    fn versioned_nodes_from(&self, from: u64, max: usize) -> (Vec<NodeId>, bool) {
+    fn read_versioned_nodes(&self, from: u64, until: u64, max: usize) -> (Vec<NodeId>, bool) {
         let mut ids: Vec<NodeId> = self
             .node_version_heads
             .keys()
             .copied()
-            .filter(|id| id.as_u64() >= from)
+            .filter(|id| (from..until).contains(&id.as_u64()))
             .collect();
         let more = cap_ids(&mut ids, max);
         ids.sort_unstable();
         (ids, more)
     }
+}
+
+/// Split all node ids into at most `parts` ranges that hold about the same
+/// number of `ids`. Every id is in exactly one range: the first starts at 0,
+/// and the last one has no end.
+pub(crate) fn split_ids(mut ids: Vec<NodeId>, parts: usize) -> Vec<Range<u64>> {
+    ids.sort_unstable();
+    let parts = parts.clamp(1, ids.len().max(1));
+    let mut ranges = Vec::with_capacity(parts);
+    let mut from = 0;
+    for part in 1..parts {
+        let until = ids[part * ids.len() / parts].as_u64();
+        ranges.push(from..until);
+        from = until;
+    }
+    ranges.push(from..NO_END);
+    ranges
 }
 
 #[cfg(test)]

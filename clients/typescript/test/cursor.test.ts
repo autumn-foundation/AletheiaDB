@@ -55,4 +55,21 @@ describe('cursor continuation (#3360)', () => {
     await db.getOutgoingEdges(5, { cursor: first.cursor });
     expect(calls[1]!.query.get('cursor')).toBe('ADJ_1');
   });
+
+  it('parallel splits a scan into cursors on every scan read', async () => {
+    const { fetch, calls } = mockFetch(() => ({
+      body: { nodes: [], rows: [], count: 0, has_more: true, cursors: ['A', 'B'] },
+    }));
+    const db = new AletheiaClient({ baseUrl: 'http://x', apiKey: 'k', fetch });
+    const split = await db.listNodes({ label: 'Person', parallel: 2 });
+    expect(split.cursors).toEqual(['A', 'B']);
+    expect(calls[0]!.query.get('parallel')).toBe('2');
+    await db.findNodesAtTime({ label: 'Person', validTime: 1, parallel: 3 });
+    expect(calls[1]!.body).toMatchObject({ parallel: 3 });
+    const statement = { language: 'aql', query: 'MATCH (n) RETURN n' } as const;
+    await db.query({ ...statement, parallel: 4 });
+    expect(calls[2]!.body).toMatchObject({ parallel: 4 });
+    await db.query({ ...statement, cursor: 'A' });
+    expect(calls[3]!.body).toMatchObject({ cursor: 'A' });
+  });
 });
