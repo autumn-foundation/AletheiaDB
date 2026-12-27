@@ -116,3 +116,94 @@ fn a_sort_reads_the_index_in_order_only_with_a_limit() {
     // The second key decides between ties, which the index does not know.
     assert!(!reads_in_order(&[sort("age"), sort("city"), limit]));
 }
+
+#[test]
+fn an_index_on_another_equality_can_beat_a_range() {
+    // `email` keeps one row and `age` four. The scan starts on `city`, which has
+    // no index.
+    let storage = with_index(&[("age", Ordered), ("email", Equality)]);
+    let query = scan().filter(
+        Predicate::eq("city", "b")
+            .and(Predicate::eq("email", "u97"))
+            .and(Predicate::gt("age", 95)),
+    );
+    let plan = plan(&storage, query);
+    assert!(
+        plan.contains("PropertyScan") && !plan.contains("\"email\""),
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_sort_on_another_property_keeps_the_range_scan() {
+    let storage = with_index(&[("age", Ordered), ("email", Ordered)]);
+    let planned = |key: &str| {
+        let mut query = scan().filter(Predicate::gt("age", 90)).build();
+        query.ops.push(QueryOp::Sort {
+            key: SortKey::Property(key.to_owned()),
+            descending: false,
+        });
+        query.ops.push(QueryOp::Limit(5));
+        plan_query(&storage, query)
+    };
+    assert!(planned("email").contains("PropertyRangeScan"));
+    assert!(planned("age").contains("PropertyOrderScan"));
+}
+
+#[test]
+fn explain_shows_the_index_and_its_range() {
+    let storage = with_index(&[("age", Ordered)]);
+    let planner = QueryPlanner::new(Arc::new(Statistics::default()), Arc::clone(&storage));
+    let explain = |query| planner.plan(query).expect("plan").explain();
+    let range = Predicate::gt("age", 90).and(Predicate::Lte {
+        key: "age".into(),
+        value: 95i64.into(),
+    });
+    let plan = explain(scan().filter(range).build());
+    assert!(
+        plan.contains("PropertyRangeScan (rows: ~5) [label=P, key=age, range=(Int(90), Int(95)]]"),
+        "{plan}"
+    );
+
+    for (descending, order) in [(false, "asc"), (true, "desc")] {
+        let mut query = scan().build();
+        query.ops.push(QueryOp::Sort {
+            key: SortKey::Property("age".to_owned()),
+            descending,
+        });
+        query.ops.push(QueryOp::Limit(5));
+        let plan = explain(query);
+        let expected = format!("PropertyOrderScan (rows: ~5) [label=P, key=age, order={order}]");
+        assert!(plan.contains(&expected), "{plan}");
+    }
+}
+
+#[test]
+fn a_plan_outlives_its_index() {
+    use crate::query::executor::QueryExecutor;
+    use crate::storage::historical::HistoricalStorage;
+
+    let storage = with_index(&[("age", Ordered)]);
+    let planner = QueryPlanner::new(Arc::new(Statistics::default()), Arc::clone(&storage));
+    let range = scan().filter(Predicate::gt("age", 97)).build();
+    let mut top = scan().build();
+    top.ops.push(QueryOp::Sort {
+        key: SortKey::Property("age".to_owned()),
+        descending: true,
+    });
+    top.ops.push(QueryOp::Limit(2));
+    let plans = [range, top].map(|query| planner.plan(query).expect("plan"));
+    storage.drop_property_index("P", "age").expect("drop");
+
+    let historical = Arc::new(parking_lot::RwLock::new(HistoricalStorage::new()));
+    let executor = QueryExecutor::new(storage, historical);
+    let ages = plans.map(|plan| {
+        let rows = executor.execute(plan).expect("execute");
+        rows.collect_all()
+            .expect("rows")
+            .iter()
+            .filter_map(|row| row.as_node()?.get_property("age")?.as_int())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ages, [vec![98, 99], vec![99, 98]]);
+}

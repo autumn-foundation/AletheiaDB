@@ -10508,6 +10508,22 @@ mod structured_error_tests {
             person("age"),
             "FAILED_PRECONDITION",
         );
+        // The typed methods, which the daemon calls.
+        let enabled = server.enable_property_index(EnablePropertyIndexRequest {
+            label: "Person".to_owned(),
+            property: "age".to_owned(),
+            kind: PropertyIndexKindArg::Ordered,
+        });
+        assert!(enabled.contains("ordered"), "{enabled}");
+        let listed = server.list_property_indexes(ListPropertyIndexesRequest {});
+        assert!(listed.contains("age"), "{listed}");
+        let dropped = server.drop_property_index(DropPropertyIndexRequest {
+            label: "Person".to_owned(),
+            property: "age".to_owned(),
+        });
+        assert!(dropped.contains("success"), "{dropped}");
+        let listed = server.list_property_indexes(ListPropertyIndexesRequest {});
+        assert!(!listed.contains("age"), "{listed}");
         let mut unknown = person("age");
         unknown["kind"] = json!("bitmap");
         assert_error_code(

@@ -224,6 +224,49 @@ fn a_limit_counts_rows_of_the_namespace_only() {
     assert_eq!(node_ids(rows), [own.as_u64()]);
 }
 
+/// The scope filter and the profiler wrap the scan. Neither can say that an
+/// unsorted scan is sorted, or hide that a sorted one is.
+#[test]
+fn a_wrapped_scan_still_gives_the_top_rows() {
+    let db = AletheiaDB::new().expect("db");
+    // Descending, so the first rows by id are the wrong ones.
+    let ids = aged(&db, (0..50).rev());
+    let query = "MATCH (n:P) WHERE n.v >= 0 RETURN n ORDER BY n.v ASC LIMIT 2";
+    let expected = [ids[49].as_u64(), ids[48].as_u64()];
+    for indexed in [false, true] {
+        if indexed {
+            db.property_index("P", "v")
+                .ordered()
+                .enable()
+                .expect("index");
+        }
+        let scoped = db
+            .execute_aql_scoped(query, NamespaceScope::single(Namespace::default()))
+            .and_then(|rows| rows.collect_all())
+            .expect("rows");
+        assert_eq!(node_ids(scoped), expected, "indexed: {indexed}");
+    }
+}
+
+/// A `PROFILE` shows that the sort stops the scan.
+#[cfg(feature = "cypher")]
+#[test]
+fn a_profiled_order_scan_stops_early() {
+    let db = AletheiaDB::new().expect("db");
+    aged(&db, 0..500);
+    db.property_index("P", "v")
+        .ordered()
+        .enable()
+        .expect("index");
+    let rows = db
+        .execute_cypher("PROFILE MATCH (n:P) RETURN n ORDER BY n.v DESC LIMIT 3")
+        .and_then(|rows| rows.collect_all())
+        .expect("profile");
+    let text = format!("{rows:?}");
+    assert!(text.contains("PropertyOrderScan"), "{text}");
+    assert!(!text.contains("500"), "{text}");
+}
+
 fn persistent(dir: &std::path::Path) -> AletheiaDB {
     let mut config = AletheiaDBConfig::default();
     config.wal.wal_dir = dir.join("wal");
