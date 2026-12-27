@@ -31,6 +31,9 @@ read this."* For the complete list of user guides grouped by feature, see the
 |------------|------|
 | Write AQL queries | [Query Language Design](query-language-design.md) |
 | Write Cypher queries | [Cypher Compatibility Matrix](guides/cypher-compatibility.md) |
+| Write SQL queries | [SQL Queries](guides/sql-queries.md) |
+| Make a filter or sort fast | [Property Indexes](guides/property-indexes.md) |
+| Read one large result with several workers | [Parallel cursors](guides/mcp-query-tool.md#parallel-cursors) |
 | Understand query planning/execution | [Query Pipeline Guide](guides/query-pipeline-guide.md) |
 | Drive the database from an LLM/MCP host | [MCP Query Tool](guides/mcp-query-tool.md) · [MCP Semantic-Search Tools](guides/mcp-semantic-search-tools.md) |
 | Scope data per agent | [Namespaces Guide](guides/namespaces-guide.md) |
@@ -65,6 +68,9 @@ read this."* For the complete list of user guides grouped by feature, see the
 | Track fact-to-fact derivation | [Derivation Lineage](guides/derivation-lineage.md) |
 | Compute confidence over lineage | [Trust Propagation](guides/trust-propagation.md) |
 | Audit why a fact changed | [Belief-Revision Audit](guides/belief-revision.md) |
+| Score how often a source was right | [Source track record](guides/belief-revision.md#source-track-record-how-often-has-this-source-been-right) |
+| Pick the premise to re-check first | [Verification priority](guides/trust-propagation.md) |
+| Schedule re-checks and estimate late facts | [Knowledge Half-Life](guides/knowledge-half-life.md) |
 
 ## React to change
 
@@ -92,7 +98,7 @@ read this."* For the complete list of user guides grouped by feature, see the
 | Add tracing/metrics | [OpenTelemetry Tracing](guides/otel-tracing-guide.md) · [Observability](OBSERVABILITY.md) |
 | Benchmark | [Benchmarking](BENCHMARKING.md) · [MCP Latency Benchmarks](guides/mcp-latency-benchmarks.md) |
 | Move data in/out of other tools | [Parquet Import/Export](guides/parquet-import-export.md) · [Neo4j Import](guides/neo4j-import.md) · [Migrating from XTDB](guides/migrating-from-xtdb.md) · [Migrating from Datomic](guides/migrating-from-datomic.md) |
-| Upgrade an existing deployment | [0.4 → 0.5 Migration](guides/migration-0.4-to-0.5.md) (from 0.3.x: [0.3 → 0.4](guides/migration-0.3-to-0.4.md) first; from 0.2.x: [0.2 → 0.3](guides/migration-0.2-to-0.3.md) before that; from 0.1.x: [0.1 → 0.2](guides/migration-0.1-to-0.2.md) before that) |
+| Upgrade an existing deployment | [0.5 → 0.6 Migration](guides/migration-0.5-to-0.6.md) (from 0.4.x: [0.4 → 0.5](guides/migration-0.4-to-0.5.md) first; from 0.3.x: [0.3 → 0.4](guides/migration-0.3-to-0.4.md) before that; from 0.2.x: [0.2 → 0.3](guides/migration-0.2-to-0.3.md) before that; from 0.1.x: [0.1 → 0.2](guides/migration-0.1-to-0.2.md) before that) |
 
 ## Experimental — semantic temporal (`semantic-temporal` cohort)
 

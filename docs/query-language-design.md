@@ -129,9 +129,6 @@ order_item      = expression [ "ASC" | "DESC" ] ;
 skip_clause     = "SKIP" integer_literal ;
 limit_clause    = "LIMIT" integer_literal ;
 
-(* Hybrid Operations *)
-rank_clause     = "RANK" "BY" "SIMILARITY" "TO" embedding [ "TOP" integer_literal ] ;
-
 (* Identifiers and Literals *)
 identifier      = letter { letter | digit | "_" } ;
 label           = identifier ;
@@ -523,7 +520,8 @@ A single hop gives one row per matching edge. Parallel edges give one row each
 and a self-loop gives one row, whether or not the query names the edge. The
 single hops of one pattern never cross the same edge twice. Each SQL `MATCH` is a
 clause of its own, so it can cross an edge that an earlier `MATCH` crossed. A hop with a depth
-range gives each reachable node once, at its shortest distance.
+range gives each reachable node once, at its shortest distance. A minimum of 0
+(`*0..3`) includes the start node.
 
 ### Predicate Mapping
 
@@ -553,6 +551,20 @@ between values with no order (a string against a number). `NOT null` is null,
 `false AND null` is false, and `true OR null` is true. A row is kept only
 when the whole predicate is true. To match rows where a property is missing,
 use `IS NULL`.
+
+**Numbers.** An integer and a float compare by exact value in `=`, `<>`, `IN`
+and the range operators: a stored `30.0` matches `n.x = 30`. Above 2^53 an
+integer does not equal the float that it would round to (Issue #4068).
+`find_nodes_by_property` and `list_nodes` are type-strict: they do not match
+`30.0` for `30`.
+
+**Order of mixed values.** `ORDER BY`, `min` and `max` use one openCypher order
+in AQL, SQL and Cypher. Ascending: lists, vectors, byte arrays, strings,
+booleans, numbers (`NaN` last), null (Issue #4075).
+
+**Indexes.** A [property index](guides/property-indexes.md) answers `=`, ranges,
+`STARTS WITH` and `ORDER BY ... LIMIT` on current state. It changes how much a
+query reads, never the rows.
 
 **Which node a condition reads.** AQL splits `WHERE` on `AND` and evaluates
 each condition at the node it names. In
@@ -668,19 +680,12 @@ Error: Unexpected token at position 15
                    ^^^^^^^
 ```
 
+## SQL
+
+SQL:2011 temporal syntax, `MATCH` and vector search in SQL are available with
+the `sql` feature. See [SQL Queries](guides/sql-queries.md).
+
 ## Future Extensions
-
-### SQL:2011 Temporal Syntax
-
-Support for standard temporal SQL syntax:
-
-```sql
--- System time (transaction time)
-SELECT * FROM Person FOR SYSTEM_TIME AS OF '2024-01-01'
-
--- Application time (valid time)
-SELECT * FROM Person FOR APPLICATION_TIME AS OF '2024-01-01'
-```
 
 ### Path Patterns
 

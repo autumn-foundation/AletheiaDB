@@ -218,6 +218,17 @@ Limits:
 - A build that reads only format 7 refuses a format 8 archive. Upgrade the
   replicas before the primary.
 
+## Property indexes
+
+The backup does not record [property indexes](property-indexes.md). Queries on
+the restored database give the same rows, but slower. After a restore, enable
+each index again:
+
+- `restore` and `restore_to_data_dir`: from Rust, or with the
+  `enable_property_index` MCP tool.
+- A replica that bootstraps from the primary: see
+  [Property indexes](replication-guide.md#limitations) in the replication guide.
+
 ## Error Types
 
 | Variant | When |

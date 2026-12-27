@@ -114,6 +114,9 @@ Traverse the graph structure:
 .traverse_both("LINKED")    // Both directions
 ```
 
+A single hop gives one row for each matching edge, so two `KNOWS` edges to one
+node give that node twice. Add `.distinct()` to get each node once.
+
 ### Vector Operations
 
 Add semantic similarity:
@@ -151,6 +154,7 @@ db.query()
     .traverse("KNOWS")
     .rank_by_similarity_builder(&query_embedding, 10)
     .property("expertise_embedding")  // Rank by expertise similarity
+    .metric(DistanceMetric::Cosine)   // Optional: default is the index metric
     .finish()
     .execute(&db)?;
 
@@ -211,6 +215,7 @@ Fine-tune execution:
 ```rust
 .limit(10)              // Maximum results
 .skip(20)               // Skip first N
+.distinct()             // One row per entity, the first one
 .parallel()             // Use all cores without the cost check
 .with_provenance()      // Include metadata (paths, timestamps)
 .with_hint(IndexHint::UseVectorIndex)  // Optimizer hint
@@ -335,6 +340,9 @@ pub struct QueryRow {
     pub score: Option<f32>,             // Vector similarity score
     pub path: Option<Vec<EntityId>>,    // Traversal path
     pub timestamp: Option<Timestamp>,   // Temporal context
+    pub columns: Option<Vec<(String, PropertyValue)>>,    // Computed values
+    pub bindings: Option<Vec<(String, EntityResult)>>,    // RETURN a, b
+    // ... and fields for edge variables and column names
 }
 
 pub enum EntityResult {
@@ -479,6 +487,9 @@ use `find_similar_as_of_in("property", ...)` when you need a specific one.
 2. **Limit results**: Always use `.limit()` when you don't need all results
 3. **Use appropriate k**: Smaller k values are faster for ranking operations
 4. **Avoid Variable depth**: `TraversalDepth::Variable` can be expensive
+5. **Index the property that you filter or sort on**: a scan with
+   `Predicate::eq`, a range or a sort with a limit then reads only the rows it
+   needs. See [Property Indexes](property-indexes.md)
 
 ### Performance Targets
 
@@ -595,7 +606,8 @@ See [ADR-0087](../adr/0087-one-query-uses-several-cores.md).
 1. **Add LIMIT**: Don't fetch more than needed
 2. **Filter early**: Push filters before expensive operations
 3. **Reduce k**: Smaller k = faster ranking
-4. **Check index**: Ensure vector index is enabled
+4. **Check indexes**: Ensure the vector index is enabled, and that a selective
+   filter has a [property index](property-indexes.md)
 
 ## Related Documentation
 

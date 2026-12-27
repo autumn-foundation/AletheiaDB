@@ -94,7 +94,7 @@ let config = AletheiaDBConfig::builder()
         ..Default::default()
     })
     .historical(HistoricalConfigBuilder::new()
-        .enable_tiered_storage(true)
+        .enable_cold_storage(true)
         .cold_storage_path("data/cold.redb")
         .build())
     .build();
@@ -138,8 +138,7 @@ let config = AletheiaDBConfig::builder()
 data/wal/
 ├── 000001.log        # WAL segment files
 ├── 000002.log
-├── 000003.log
-└── manifest.json     # Segment metadata
+└── 000003.log
 ```
 
 The directory also holds `writer.lock`, the
@@ -185,8 +184,6 @@ let config = AletheiaDBConfig::builder()
         enabled: true,
         data_dir: "data/indexes".into(),
         load_on_startup: true,
-        auto_persist_interval: Duration::from_secs(300),  // Save every 5min
-        compression_level: 3,  // Zstd compression (1-22)
         ..Default::default()
     })
     .build();
@@ -196,19 +193,25 @@ let config = AletheiaDBConfig::builder()
 
 ```
 data/indexes/
-├── manifest.idx              # Index registry + LSN
-├── replicated_constraints.idx  # Unique constraints (replicas only)
-├── strings/
-│   └── interner.idx          # String deduplication
-├── graph/
-│   └── adjacency.idx.zst     # Graph structure (compressed)
-├── temporal/
-│   └── versions.idx.zst      # Version chains (compressed)
-└── vector/
-    └── embedding/
-        ├── meta.idx
-        ├── mappings.idx
-        └── current.usearch   # HNSW index
+├── property_indexes.dat         # Property index definitions, no values
+├── temporal_vector_indexes.dat  # Temporal vector index configs
+├── temporal_adjacency/
+│   └── adjacency.idx            # Temporal adjacency index
+└── indexes/                     # The index files are one level down
+    ├── manifest.idx             # Index registry + LSN
+    ├── replicated_constraints.idx  # Unique constraints (replicas only)
+    ├── strings/
+    │   └── interner.idx         # String deduplication
+    ├── graph/
+    │   └── adjacency.idx        # Graph structure (compressed)
+    ├── temporal/
+    │   └── versions.idx         # Version chains (compressed)
+    └── vector/
+        └── embedding/
+            ├── meta.idx
+            ├── mappings.idx
+            ├── current.usearch  # HNSW index
+            └── current.usearch.mappings
 ```
 
 ### Performance Characteristics
@@ -226,24 +229,23 @@ PersistenceConfig {
     enabled: true,
     data_dir: "data/indexes".into(),
     load_on_startup: true,
-    auto_persist_interval: Duration::from_secs(300),
-
-    // Compression
-    compression_level: 3,  // 1 (fast) to 22 (max compression)
 
     // Memory-mapped loading for large indexes
     use_mmap: true,
 
-    // Parallel loading
-    parallel_load: true,
+    // Save once more when the database closes
+    persist_on_shutdown: true,
 
-    // Safety
-    max_file_size: 10 * 1024 * 1024 * 1024,  // 10GB max per index file
-    verify_checksums: true,  // CRC32 verification on load
+    // When the background worker saves each kind of index
+    policies: PersistencePolicies::default(),
 
     ..Default::default()
 }
 ```
+
+A load has no size limit: a store that was saved opens again, whatever its size
+([ADR-0085](../adr/0085-a-load-takes-what-a-save-wrote.md)). The checksum of
+each file is always checked.
 
 ## Part 3: Cold Storage (Redb)
 
@@ -286,7 +288,7 @@ use aletheiadb::config::HistoricalConfigBuilder;
 
 let config = AletheiaDBConfig::builder()
     .historical(HistoricalConfigBuilder::new()
-        .enable_tiered_storage(true)
+        .enable_cold_storage(true)
         .cold_storage_path("data/cold.redb")
         .migration_age_threshold(Duration::from_secs(3600))  // Move to cold after 1hr
         .max_hot_versions(1000)  // Keep 1000 versions in RAM per entity
@@ -298,7 +300,7 @@ let config = AletheiaDBConfig::builder()
 
 ```rust
 HistoricalConfigBuilder::new()
-    .enable_tiered_storage(true)
+    .enable_cold_storage(true)
     .cold_storage_path("data/cold.redb")
 
     // Migration policies
@@ -372,14 +374,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             enabled: true,
             data_dir: db_path.join("indexes"),
             load_on_startup: true,
-            auto_persist_interval: Duration::from_secs(300),
-            compression_level: 3,
             ..Default::default()
         })
 
         // 3. Cold storage for unlimited history
         .historical(HistoricalConfigBuilder::new()
-            .enable_tiered_storage(true)
+            .enable_cold_storage(true)
             .cold_storage_path(db_path.join("cold.redb"))
             .migration_age_threshold(Duration::from_secs(3600))
             .max_hot_versions(1000)
@@ -402,19 +402,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 my-app-data/
 ├── wal/                    # WAL (transaction durability)
 │   ├── 000001.log
-│   ├── 000002.log
-│   └── manifest.json
+│   └── 000002.log
 ├── indexes/                # Index persistence (fast restarts)
-│   ├── manifest.idx
-│   ├── strings/
-│   │   └── interner.idx
-│   ├── graph/
-│   │   └── adjacency.idx.zst
-│   ├── temporal/
-│   │   └── versions.idx.zst
-│   └── vector/
-│       └── embedding/
-│           └── current.usearch
+│   ├── property_indexes.dat
+│   ├── temporal_vector_indexes.dat
+│   ├── temporal_adjacency/
+│   │   └── adjacency.idx
+│   └── indexes/
+│       ├── manifest.idx
+│       ├── strings/
+│       │   └── interner.idx
+│       ├── graph/
+│       │   └── adjacency.idx
+│       ├── temporal/
+│       │   └── versions.idx
+│       └── vector/
+│           └── embedding/
+│               └── current.usearch
 └── cold.redb               # Cold storage (unlimited history)
 ```
 
@@ -436,7 +440,6 @@ AletheiaDBConfig::builder()
         enabled: true,
         data_dir: "data/indexes".into(),
         load_on_startup: true,
-        auto_persist_interval: Duration::from_secs(300),
         ..Default::default()
     })
     .build()
@@ -458,7 +461,7 @@ AletheiaDBConfig::builder()
         ..Default::default()
     })
     .historical(HistoricalConfigBuilder::new()
-        .enable_tiered_storage(true)
+        .enable_cold_storage(true)
         .cold_storage_path("data/cold.redb")
         .migration_age_threshold(Duration::from_secs(3600))
         .build())
@@ -571,7 +574,7 @@ If RAM usage grows without limit, enable cold storage:
 
 ```rust
 .historical(HistoricalConfigBuilder::new()
-    .enable_tiered_storage(true)  // ← Enable this!
+    .enable_cold_storage(true)  // ← Enable this!
     .cold_storage_path("data/cold.redb")
     .migration_age_threshold(Duration::from_secs(3600))
     .build())

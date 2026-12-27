@@ -32,6 +32,7 @@ mod replica_changefeed;
 mod replica_restart_constraints;
 mod scoped_traverse_deleted_edge;
 mod single_writer_lock;
+mod sql_guide;
 mod sql_match_aliases;
 mod sql_table_labels;
 mod temporal_adjacency_reopen;
