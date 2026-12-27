@@ -75,6 +75,9 @@ AQL, Cypher, SQL and the Rust query builder use the same planner.
 - **Cypher patterns with several variables.** The first node of the pattern can
   start from an index.
 
+A large range scan runs on several cores, as a label scan does. An index-order
+scan runs on one core, because it stops early.
+
 `EXPLAIN` shows `PropertyRangeScan` or `PropertyOrderScan` when an ordered index
 is used.
 

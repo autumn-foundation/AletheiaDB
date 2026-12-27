@@ -31,10 +31,9 @@ fn node_with_label(current: &CurrentStorage, id: NodeId, label: InternedString) 
 /// The nodes of a label with a property value in a range, by ascending id.
 pub(crate) struct PropertyRangeScanIterator {
     current: Arc<CurrentStorage>,
-    index: Arc<OrderedPropertyIndex>,
-    label: InternedString,
-    range: ValueRange,
-    ids: Option<std::vec::IntoIter<NodeId>>,
+    /// `None` if no node ever had the label.
+    label: Option<InternedString>,
+    ids: std::vec::IntoIter<NodeId>,
 }
 
 impl PropertyRangeScanIterator {
@@ -45,22 +44,31 @@ impl PropertyRangeScanIterator {
         range: &ValueRange,
         current: &Arc<CurrentStorage>,
     ) -> Option<Self> {
-        Some(Self {
-            index: current.ordered_property_index(label, key)?,
-            label: GLOBAL_INTERNER.get_id(label)?,
+        let ids = current.ordered_property_index(label, key)?.ids_in(range);
+        Some(Self::over_ids(label, ids, current))
+    }
+
+    /// A scan of some of the nodes: one chunk of a parallel scan.
+    pub(crate) fn over_ids(label: &str, ids: Vec<NodeId>, current: &Arc<CurrentStorage>) -> Self {
+        Self {
             current: Arc::clone(current),
-            range: range.clone(),
-            ids: None,
-        })
+            label: GLOBAL_INTERNER.get_id(label),
+            ids: ids.into_iter(),
+        }
+    }
+
+    /// The nodes that the scan reads, in order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn into_ids(self) -> Vec<NodeId> {
+        self.ids.collect()
     }
 }
 
 impl ResultIterator for PropertyRangeScanIterator {
     fn next(&mut self) -> Option<Result<QueryRow>> {
-        let ids = self
-            .ids
-            .get_or_insert_with(|| self.index.ids_in(&self.range).into_iter());
-        ids.find_map(|id| node_with_label(&self.current, id, self.label))
+        let label = self.label?;
+        self.ids
+            .find_map(|id| node_with_label(&self.current, id, label))
             .map(|node| Ok(QueryRow::from_entity(EntityResult::Node(node))))
     }
 }

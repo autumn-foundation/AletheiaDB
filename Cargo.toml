@@ -869,6 +869,13 @@ harness = false
 path = "benches/mcp_timed_reads.rs"
 required-features = ["mcp-server"]
 
+# One large query on one core and on all cores.
+[[bench]]
+name = "parallel_query"
+harness = false
+path = "benches/parallel_query.rs"
+required-features = ["cypher"]
+
 # Cost of a cursor page by its depth in the scan (Issue #3360).
 [[bench]]
 name = "mcp_cursor_paging"
