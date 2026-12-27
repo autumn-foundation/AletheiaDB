@@ -479,3 +479,76 @@ proptest! {
         }
     }
 }
+
+/// As-of hits as `(node, score)`, with the scores cut to four digits: an HNSW
+/// and a scan add the same products in a different order.
+fn rounded(hits: &[(NodeId, f32)]) -> Vec<(u64, i32)> {
+    let mut rows: Vec<(u64, i32)> = hits
+        .iter()
+        .map(|(n, s)| (n.as_u64(), (s * 1e4).round() as i32))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// The search path never changes the answer: an index that scans, one that
+    /// builds HNSWs, and one with snapshots on both sides of
+    /// `exact_search_limit` give the same hits, whatever ran before.
+    #[test]
+    fn a_large_snapshot_answers_like_a_scan(
+        commits in prop::collection::vec(prop::collection::vec(op(), 1..4), 1..30),
+        window in 1usize..6,
+        max_snapshots in 1usize..40,
+        full_interval in 1usize..6,
+        limit in 1usize..8,
+        searches in prop::collection::vec((0i64..31, 1usize..200), 1..12),
+    ) {
+        let build = |limit| {
+            let index = TemporalVectorIndex::with_tiers_at(
+                config(max_snapshots, full_interval),
+                tiers(window).with_exact_search_limit(limit),
+                ts(0),
+            )
+            .unwrap();
+            for (i, ops) in commits.iter().enumerate() {
+                let t = (i as i64 + 1) * 10;
+                for op in ops {
+                    match *op {
+                        Op::Add(n, s) => index.add(id(n), &vector(s), ts(t)).unwrap(),
+                        Op::Remove(n) => index.remove(id(n), ts(t)).unwrap(),
+                    }
+                }
+                index.on_transaction_at(ts(t)).unwrap();
+            }
+            index
+        };
+        let (scan, mixed) = (build(usize::MAX), build(limit));
+        let close = |a: &[(u64, i32)], b: &[(u64, i32)]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= 1)
+        };
+        for (i, (step, repeat)) in searches.iter().enumerate() {
+            let t = step * 10 + 5;
+            let want = rounded(&hits(&scan, t));
+            // Repeats reach a snapshot index; the next moment starts again.
+            for _ in 0..*repeat {
+                let got = rounded(&hits(&mixed, t));
+                prop_assert!(close(&got, &want), "t={}: {:?} != {:?}", t, got, want);
+            }
+            if i % 3 == 0 {
+                let range = TimeRange::new(ts(t - 5), ts(t + 45)).unwrap();
+                let q = [1.0, 0.0, 0.0, 0.0];
+                let want = scan.find_similar_in_range(&q, 100, range).unwrap();
+                let got = mixed.find_similar_in_range(&q, 100, range).unwrap();
+                prop_assert_eq!(got.len(), want.len());
+                for ((got_t, got), (want_t, want)) in got.iter().zip(&want) {
+                    prop_assert_eq!(got_t, want_t);
+                    prop_assert!(close(&rounded(got), &rounded(want)), "range at {}", want_t);
+                }
+            }
+        }
+    }
+}
