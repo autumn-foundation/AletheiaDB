@@ -101,6 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   point-in-time find workload (`find_nodes_at_time`,
   `find_nodes_by_property_at`, `schema_as_of`), the reads make 97% fewer
   allocations and run 16% fewer instructions.
+- **`CurrentStorage::get_node_ids_by_label` reads the label index.** It walked
+  every node in the store. Its cost now depends on the number of nodes with
+  the label (Issue #4112).
 ### Added
 
 - Verification priority (experimental, `semantic-reasoning`):

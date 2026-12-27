@@ -2788,16 +2788,16 @@ impl CurrentStorage {
     /// Returns the IDs of all nodes with the given label.
     /// This is more memory-efficient than `get_nodes_by_label` when only IDs are needed,
     /// as it avoids cloning the full node data.
+    ///
+    /// Cost is O(M), M = nodes with the label (label index). A node that was
+    /// deleted or relabelled before the call is never returned. The result is
+    /// not a point-in-time snapshot under concurrent writes.
     pub fn get_node_ids_by_label(&self, label: &str) -> Vec<NodeId> {
         let label_id = match crate::core::interning::GLOBAL_INTERNER.get_id(label) {
             Some(id) => id,
             None => return Vec::new(),
         };
-        self.indexes
-            .iter_nodes()
-            .filter(|n| n.label == label_id)
-            .map(|n| n.id)
-            .collect()
+        self.indexes.node_ids_by_label(label_id)
     }
 
     /// Collect one bounded page of live node ids for a chunked full scan
