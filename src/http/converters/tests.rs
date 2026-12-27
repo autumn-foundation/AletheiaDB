@@ -297,3 +297,29 @@ fn test_query_row_to_json_edges() {
         json!({"bindings": {"r": {"edge": edge_json}}})
     );
 }
+
+#[test]
+fn test_node_to_query_json() {
+    let node = |value| {
+        crate::core::Node::new(
+            NodeId::new(7).unwrap(),
+            GLOBAL_INTERNER.intern("Person").unwrap(),
+            crate::core::PropertyMapBuilder::new()
+                .insert("name", value)
+                .build(),
+            crate::core::VersionId::new(1).unwrap(),
+        )
+    };
+    assert_eq!(
+        node_to_query_json(&node(PropertyValue::from("Ada"))).unwrap(),
+        json!({"id": 7, "label": "Person", "properties": {"name": "Ada"}})
+    );
+
+    let too_deep = (0..100).fold(PropertyValue::Null, |inner, _| {
+        PropertyValue::array(vec![inner])
+    });
+    assert_eq!(
+        node_to_query_json(&node(too_deep)).unwrap_err(),
+        "Recursion limit exceeded (max 100)"
+    );
+}
