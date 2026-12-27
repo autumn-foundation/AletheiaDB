@@ -32,6 +32,8 @@
 //! - `VectorDelta::Sparse` **CANNOT** be persisted directly to prevent data loss. It must be
 //!   materialized into a full vector before persistence using `PropertyDelta::materialize_vector_deltas()`.
 
+mod loops;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -687,6 +689,14 @@ pub fn restore_into_historical_storage(
     data: &TemporalIndexData,
     historical: &mut crate::storage::historical::HistoricalStorage,
 ) -> Result<()> {
+    // A loop is rare, so only a looped history pays for a copy.
+    let mended = loops::has_loop(data).then(|| {
+        let mut data = data.clone();
+        loops::mend(&mut data, |_| None, |_| None);
+        data
+    });
+    let data = mended.as_ref().unwrap_or(data);
+
     // Pre-allocate capacity for better performance during bulk restoration
     historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
 
@@ -721,6 +731,19 @@ pub(crate) fn restore_history_sharing(
     historical: &mut crate::storage::historical::HistoricalStorage,
     current: &CurrentStorage,
 ) -> Result<()> {
+    loops::mend(
+        data,
+        |id| {
+            let node = current.get_node(NodeId::new(id).ok()?).ok()?;
+            let properties = persist_property_map(&node.properties).ok()?;
+            Some((node.current_version.as_u64(), properties))
+        },
+        |id| {
+            let edge = current.get_edge(EdgeId::new(id).ok()?).ok()?;
+            let properties = persist_property_map(&edge.properties).ok()?;
+            Some((edge.current_version.as_u64(), properties))
+        },
+    );
     historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
 
     for entry in &mut data.node_versions {

@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Fixed
 
+- **A store with a looped version chain opens again.** A replay before 0.5.0
+  could save a version that named itself as the version before it
+  (Issue #4072). Each later open then counted that chain for good: it never
+  returned, gave no error and used one core. The restore now breaks the loop
+  and warns. Current state is complete, but an as-of read can miss a change of
+  that chain.
 - **A large store opens again.** The load of a data directory had size limits
   that the save did not know, so a store past one closed without an error and
   did not open again. The first one reached was the string table, at 256 MiB

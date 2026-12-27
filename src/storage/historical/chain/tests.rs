@@ -349,6 +349,14 @@ fn follow_next_stops_on_a_link_cycle() {
 }
 
 #[test]
+fn count_since_anchor_stops_on_a_link_cycle() {
+    let mut a = node(10, 100, false);
+    a.prev_version = Some(vid(10));
+    let map = versions(vec![a, node(20, 200, true)]);
+    assert_eq!(count_since_anchor(&map, vid(10)), 2);
+}
+
+#[test]
 fn follow_next_stops_at_a_missing_link() {
     let mut a = node(10, 100, true);
     a.next_version = Some(vid(99));
