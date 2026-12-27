@@ -16,7 +16,8 @@ use crate::encryption::{Cipher, KeyDerivation, create_cipher};
 use super::designation::any_should_seal;
 use super::error::CryptoShredError;
 use super::{
-    DesignationTarget, ErasureAttestation, SealingContext, ShredStatusMap, SubjectId, SubjectKey,
+    DesignationTarget, ErasureAttestation, SealingContext, ShredStatusMap, SubjectCipher,
+    SubjectId, SubjectKey,
 };
 
 /// HKDF component label for the subject-wrapping DEK. Yields HKDF info string
@@ -176,26 +177,38 @@ impl AletheiaDB {
     // ---- PR-1b live data-path integration -------------------------------------
 
     /// Build a prepared [`SealingContext`] for a write transaction, or `None`
-    /// when there is nothing to seal (no active designation) — the cheap common
-    /// case. Fail-closed: when active designations exist but the subject-wrapping
-    /// cipher cannot be built (e.g. encryption misconfigured), returns `Err` so
-    /// the write aborts rather than silently persisting plaintext.
+    /// when the database has no designation — the cheap common case. An erased
+    /// designation counts: its properties take no new value. Fail-closed: when
+    /// active designations exist but the subject-wrapping cipher cannot be built
+    /// (e.g. encryption misconfigured), returns `Err` so the write aborts rather
+    /// than silently persisting plaintext.
     pub(crate) fn sealing_context(&self) -> Result<Option<SealingContext>, CryptoShredError> {
-        if !self.crypto_shred.has_active_designations() {
+        if !self.crypto_shred.has_any_designations() {
             return Ok(None);
         }
+        let cipher = match self.subject_cipher() {
+            Ok(cipher) => Some(cipher),
+            Err(e) if self.crypto_shred.has_active_designations() => return Err(e),
+            Err(_) => None,
+        };
+        Ok(Some(SealingContext::new(
+            Arc::clone(&self.crypto_shred),
+            cipher,
+        )))
+    }
+
+    /// The memoized cipher that seals and unseals values.
+    fn subject_cipher(&self) -> Result<SubjectCipher, CryptoShredError> {
         let cfg = self
             .encryption_config
             .as_ref()
             .ok_or(CryptoShredError::EncryptionNotConfigured)?;
-        let wrap = self
-            .crypto_shred
-            .cached_wrap_cipher(|| self.subject_wrap_cipher())?;
-        Ok(Some(SealingContext::new(
-            Arc::clone(&self.crypto_shred),
-            wrap,
-            cfg.algorithm,
-        )))
+        Ok(SubjectCipher {
+            wrap: self
+                .crypto_shred
+                .cached_wrap_cipher(|| self.subject_wrap_cipher())?,
+            algorithm: cfg.algorithm,
+        })
     }
 
     /// Materialize sealed property values on read (PR-1b read hook).
@@ -214,18 +227,10 @@ impl AletheiaDB {
         if !self.crypto_shred.has_any_designations() {
             return (props, ShredStatusMap::new());
         }
-        let Some(cfg) = self.encryption_config.as_ref() else {
-            return (props, ShredStatusMap::new());
-        };
-        let wrap = match self
-            .crypto_shred
-            .cached_wrap_cipher(|| self.subject_wrap_cipher())
-        {
-            Ok(w) => w,
-            Err(_) => return (props, ShredStatusMap::new()),
-        };
-        self.crypto_shred
-            .unseal_map(entity_id, props, wrap.as_ref(), cfg.algorithm)
+        match self.subject_cipher() {
+            Ok(cipher) => self.crypto_shred.unseal_map(entity_id, props, &cipher),
+            Err(_) => (props, ShredStatusMap::new()),
+        }
     }
 
     /// Unseal a node's designated properties for a read boundary (PR-1b).

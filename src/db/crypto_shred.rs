@@ -96,22 +96,31 @@ pub type ShredStatusMap = std::collections::HashMap<String, ShredStatus>;
 /// (PR-1b write plumbing).
 ///
 /// Built once per write transaction — only when the database has at least one
-/// active designation — from the shared [`CryptoShredState`], the memoized
-/// subject-wrapping cipher, and the configured AEAD algorithm. Cloning is cheap
-/// (two `Arc` clones + a `Copy` enum), so attaching it to a transaction is
-/// effectively free; a database with no active designations attaches `None` and
-/// pays nothing.
+/// designation, active or erased — from the shared [`CryptoShredState`] and the
+/// [`SubjectCipher`]. An erased subject needs the context too: it refuses a new
+/// value for a property whose key is gone. Cloning is cheap, so attaching it to
+/// a transaction is effectively free; a database with no designation attaches
+/// `None` and pays nothing.
 #[derive(Clone)]
 pub struct SealingContext {
     state: Arc<CryptoShredState>,
-    wrap_cipher: Arc<dyn Cipher>,
-    algorithm: Algorithm,
+    /// `None` if it cannot be built and every subject is erased. Nothing can be
+    /// sealed then, and nothing needs to be.
+    cipher: Option<SubjectCipher>,
+}
+
+/// The cipher that unwraps subject keys, and the AEAD algorithm that values are
+/// sealed with.
+#[derive(Clone)]
+pub(crate) struct SubjectCipher {
+    pub(crate) wrap: Arc<dyn Cipher>,
+    pub(crate) algorithm: Algorithm,
 }
 
 impl std::fmt::Debug for SealingContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SealingContext")
-            .field("algorithm", &self.algorithm)
+            .field("can_seal", &self.cipher.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -119,16 +128,8 @@ impl std::fmt::Debug for SealingContext {
 impl SealingContext {
     /// Construct a sealing context from its parts.
     #[must_use]
-    pub(crate) fn new(
-        state: Arc<CryptoShredState>,
-        wrap_cipher: Arc<dyn Cipher>,
-        algorithm: Algorithm,
-    ) -> Self {
-        Self {
-            state,
-            wrap_cipher,
-            algorithm,
-        }
+    pub(crate) fn new(state: Arc<CryptoShredState>, cipher: Option<SubjectCipher>) -> Self {
+        Self { state, cipher }
     }
 
     /// Seal the designated property values of an entity (see
@@ -142,14 +143,10 @@ impl SealingContext {
         is_node: bool,
         entity_id: u64,
         props: PropertyMap,
+        stored: impl FnOnce() -> Option<PropertyMap>,
     ) -> Result<PropertyMap, CryptoShredError> {
-        self.state.seal_map(
-            is_node,
-            entity_id,
-            props,
-            self.wrap_cipher.as_ref(),
-            self.algorithm,
-        )
+        self.state
+            .seal_map(is_node, entity_id, props, stored, self.cipher.as_ref())
     }
 }
 
@@ -622,6 +619,12 @@ impl CryptoShredState {
         // Idempotent re-erase: return the recorded attestation if present.
         if existing.state == SubjectState::Erased {
             if let Some(record) = existing.attestation.as_ref() {
+                // A breadcrumb means that an erase did not finish: the keyring
+                // on disk can still hold the key. Finish it before the
+                // attestation says that the key is destroyed.
+                if self.breadcrumb_path().is_some_and(Path::exists) {
+                    self.finish_erase(&guard)?;
+                }
                 return ErasureAttestation::from_record(record);
             }
             // Crash-recovered tombstone with no attestation: mint one now over
@@ -671,10 +674,7 @@ impl CryptoShredState {
         guard.erase_in_memory(subject_id.as_str(), now, attestation.to_record());
         self.refresh_gates(&guard);
 
-        // Rewrite the keyring durably so the wrapped blob is physically gone.
-        if let Some(path) = self.keyring_path() {
-            keyring::save_keyring(path, &guard)?;
-        }
+        self.finish_erase(&guard)?;
 
         // NOTE (PR-1b): the durable keyring record above IS the erasure record —
         // an erased subject's key is physically gone and its state is `Erased`,
@@ -689,12 +689,19 @@ impl CryptoShredState {
         // lock-order note in CLAUDE.md / seams §6). So erase does NOT call
         // `db.write` in this slice — no lock-order change is required.
 
-        // (e) Clear the breadcrumb — erase is complete.
+        Ok(attestation)
+    }
+
+    /// Rewrite the keyring durably, so that the wrapped key of an erased subject
+    /// is physically gone, then clear the breadcrumb.
+    fn finish_erase(&self, guard: &SubjectKeyring) -> Result<(), CryptoShredError> {
+        if let Some(path) = self.keyring_path() {
+            keyring::save_keyring(path, guard)?;
+        }
         if let Some(bc) = self.breadcrumb_path() {
             keyring::clear_breadcrumb(bc);
         }
-
-        Ok(attestation)
+        Ok(())
     }
 
     /// The designation targets recorded for a subject, active or erased.
@@ -930,10 +937,19 @@ impl CryptoShredState {
     /// **byte-identically** to both the current and historical tiers (seal
     /// exactly once — the envelope carries a random per-encryption nonce).
     ///
+    /// # Values that the write does not change
+    /// An update carries every property of the entity, also those it does not
+    /// change, as they are stored: an already sealed value is an envelope.
+    /// `stored` gives the properties the entity has now. A value equal to the
+    /// stored one is not a new value: an envelope stays as it is (to seal it
+    /// again would make a read return the inner envelope), and the value of an
+    /// erased subject is no reason to refuse the write. A value in clear is
+    /// still sealed if a subject is active.
+    ///
     /// # Fail-closed erase-vs-seal race
     /// If a property key is designated but **every** covering subject has been
-    /// **erased** (no active subject can seal it — its DEK is destroyed), the
-    /// write is **aborted** with [`CryptoShredError::WriteAfterErasure`] rather
+    /// **erased** (no active subject can seal it — its DEK is destroyed), a write
+    /// of a new value is **aborted** with [`CryptoShredError::WriteAfterErasure`] rather
     /// than persisting the erasable value as plaintext. This closes the race in
     /// which an in-flight write buffered before an erasure would otherwise commit
     /// afterward: sealing is impossible (the key is gone), so abort is the only
@@ -950,8 +966,8 @@ impl CryptoShredState {
         is_node: bool,
         entity_id: u64,
         props: PropertyMap,
-        wrap_cipher: &dyn Cipher,
-        algorithm: Algorithm,
+        stored: impl FnOnce() -> Option<PropertyMap>,
+        cipher: Option<&SubjectCipher>,
     ) -> Result<PropertyMap, CryptoShredError> {
         use crate::core::interning::GLOBAL_INTERNER;
         use crate::core::property::PropertyKey;
@@ -961,6 +977,7 @@ impl CryptoShredState {
         if subjects.is_empty() {
             return Ok(props);
         }
+        let stored = stored().unwrap_or_default();
 
         // Plan which keys to seal (resolve interned keys to owned strings first,
         // so re-interning via the builder never nests inside a resolve guard).
@@ -1010,7 +1027,17 @@ impl CryptoShredState {
                     }
                 }
             }
+            let unchanged = stored.get_by_interned_key(key) == Some(value);
             if let Some((subject_id, key_version)) = active {
+                if unchanged
+                    && let (PropertyValue::Bytes(bytes), Some(cipher)) = (value, cipher)
+                    && !matches!(
+                        Self::open_envelope(&mut guard, entity_id, &key_str, bytes, cipher),
+                        OpenedEnvelope::Opaque
+                    )
+                {
+                    continue;
+                }
                 plan.push(SealItem {
                     key: *key,
                     key_str,
@@ -1018,7 +1045,7 @@ impl CryptoShredState {
                     subject_id,
                     key_version,
                 });
-            } else if let Some(subject_id) = designated_by_erased {
+            } else if let Some(subject_id) = designated_by_erased.filter(|_| !unchanged) {
                 // Designated, but only by erased subject(s): sealing is
                 // impossible (key gone). Fail closed — abort the commit.
                 return Err(CryptoShredError::WriteAfterErasure(subject_id));
@@ -1029,10 +1056,13 @@ impl CryptoShredState {
             return Ok(props);
         }
 
+        let cipher = cipher.ok_or_else(|| {
+            CryptoShredError::Crypto("the subject-wrapping key is not available".to_string())
+        })?;
         let mut builder = PropertyMapBuilder::from_map(props);
         for item in plan {
-            let dek = Self::dek_from_guard(&mut guard, &item.subject_id, wrap_cipher)?;
-            let cipher = create_cipher(algorithm, &Zeroizing::new(*dek.expose_bytes()));
+            let dek = Self::dek_from_guard(&mut guard, &item.subject_id, cipher.wrap.as_ref())?;
+            let cipher = create_cipher(cipher.algorithm, &Zeroizing::new(*dek.expose_bytes()));
             let context = seal_context(entity_id, &item.key_str);
             let sealed = envelope::seal_property_value(
                 &item.value,
@@ -1063,83 +1093,100 @@ impl CryptoShredState {
         &self,
         entity_id: u64,
         props: PropertyMap,
-        wrap_cipher: &dyn Cipher,
-        algorithm_hint: Algorithm,
+        cipher: &SubjectCipher,
     ) -> (PropertyMap, ShredStatusMap) {
         use crate::core::interning::GLOBAL_INTERNER;
-        use crate::core::property::PropertyKey;
 
         let mut statuses = ShredStatusMap::new();
+        let mut unsealed = Vec::new();
         let mut guard = self.lock_keyring();
-
-        // Collect envelope-bearing keys whose subject the keyring recognizes.
-        struct SealedItem {
-            key: PropertyKey,
-            key_str: String,
-            header: envelope::EnvelopeHeader,
-            bytes: std::sync::Arc<[u8]>,
-        }
-        let mut sealed: Vec<SealedItem> = Vec::new();
         for (key, value) in props.iter() {
-            let PropertyValue::Bytes(b) = value else {
+            let PropertyValue::Bytes(bytes) = value else {
                 continue;
             };
-            if !envelope::is_envelope(b) {
-                continue;
-            }
-            let Ok(header) = envelope::parse_header(b) else {
-                continue;
-            };
-            if guard.get(&header.subject_id).is_none() {
-                // Looks like an envelope but no such subject — treat as opaque
-                // user bytes, never as ours.
+            if !envelope::is_envelope(bytes) {
                 continue;
             }
             let Some(key_str) = GLOBAL_INTERNER.resolve_with(*key, |s| s.to_string()) else {
                 continue;
             };
-            sealed.push(SealedItem {
-                key: *key,
-                key_str,
-                header,
-                bytes: std::sync::Arc::clone(b),
-            });
+            match Self::open_envelope(&mut guard, entity_id, &key_str, bytes, cipher) {
+                OpenedEnvelope::Value(value) => unsealed.push((*key, value)),
+                OpenedEnvelope::Erased { subject_id } => {
+                    statuses.insert(key_str, ShredStatus::Erased { subject_id });
+                }
+                OpenedEnvelope::Opaque => {}
+            }
         }
-
-        if sealed.is_empty() {
+        if unsealed.is_empty() {
             return (props, statuses);
         }
 
         let mut builder = PropertyMapBuilder::from_map(props);
-        for item in sealed {
-            let is_erased = guard
-                .get(&item.header.subject_id)
-                .is_some_and(|e| e.state == keyring::SubjectState::Erased);
-            if is_erased {
-                // Key destroyed: leave opaque ciphertext, report erased.
-                statuses.insert(
-                    item.key_str,
-                    ShredStatus::Erased {
-                        subject_id: item.header.subject_id,
-                    },
-                );
-                continue;
-            }
-            // Active subject: unseal to plaintext. On any failure leave the
-            // opaque ciphertext (never fabricate a plaintext value).
-            let Ok(dek) = Self::dek_from_guard(&mut guard, &item.header.subject_id, wrap_cipher)
-            else {
-                continue;
-            };
-            let algorithm = algorithm_from_id(item.header.algorithm_id).unwrap_or(algorithm_hint);
-            let cipher = create_cipher(algorithm, &Zeroizing::new(*dek.expose_bytes()));
-            let context = seal_context(entity_id, &item.key_str);
-            if let Ok(value) =
-                envelope::unseal_property_value(&item.bytes, &context, cipher.as_ref())
-            {
-                builder = builder.insert_by_key(item.key, value);
-            }
+        for (key, value) in unsealed {
+            builder = builder.insert_by_key(key, value);
         }
         (builder.build(), statuses)
     }
+
+    /// Open the envelope that `key` of an entity holds.
+    ///
+    /// Versions up to 0.5.0 sealed a sealed value again at each update of
+    /// another property, so this opens each layer. Every layer is
+    /// authenticated for the same entity and key.
+    fn open_envelope(
+        guard: &mut SubjectKeyring,
+        entity_id: u64,
+        key: &str,
+        bytes: &[u8],
+        cipher: &SubjectCipher,
+    ) -> OpenedEnvelope {
+        let context = seal_context(entity_id, key);
+        let mut opened = OpenedEnvelope::Opaque;
+        let mut layer: Arc<[u8]> = Arc::from(bytes);
+        // Each layer is shorter than the one around it.
+        while envelope::is_envelope(&layer) {
+            let Ok(header) = envelope::parse_header(&layer) else {
+                break;
+            };
+            let subject_id = header.subject_id;
+            let Some(entry) = guard.get(&subject_id) else {
+                // Not one of ours: opaque user bytes.
+                break;
+            };
+            if entry.state == keyring::SubjectState::Erased {
+                return OpenedEnvelope::Erased { subject_id };
+            }
+            let Ok(dek) = Self::dek_from_guard(guard, &subject_id, cipher.wrap.as_ref()) else {
+                break;
+            };
+            let algorithm = algorithm_from_id(header.algorithm_id).unwrap_or(cipher.algorithm);
+            let subject_cipher = create_cipher(algorithm, &Zeroizing::new(*dek.expose_bytes()));
+            let Ok(value) =
+                envelope::unseal_property_value(&layer, &context, subject_cipher.as_ref())
+            else {
+                break;
+            };
+            let inner = match &value {
+                PropertyValue::Bytes(inner) => Some(Arc::clone(inner)),
+                _ => None,
+            };
+            opened = OpenedEnvelope::Value(value);
+            match inner {
+                Some(inner) => layer = inner,
+                None => break,
+            }
+        }
+        opened
+    }
+}
+
+/// What [`CryptoShredState::open_envelope`] found.
+enum OpenedEnvelope {
+    /// The plaintext: the subject is active.
+    Value(PropertyValue),
+    /// The key is destroyed.
+    Erased { subject_id: String },
+    /// Not an envelope of this property, or one that fails authentication.
+    Opaque,
 }

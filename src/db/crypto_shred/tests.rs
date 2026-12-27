@@ -11,7 +11,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::config::{AletheiaDBConfig, WalConfigBuilder};
-use crate::core::property::PropertyValue;
+use crate::core::property::{PropertyMap, PropertyMapBuilder, PropertyValue};
 use crate::db::AletheiaDB;
 use crate::encryption::config::EncryptionConfig;
 use crate::encryption::{Algorithm, create_cipher};
@@ -664,9 +664,9 @@ fn designate_without_encryption_is_failed_precondition() {
 
 // ── Slice 5: subject-keyring re-wrap (rewrap_keyring) focused unit tests ──
 
-use super::CryptoShredState;
 use super::subject::SUBJECT_KEY_LEN;
 use super::wrap_aad;
+use super::{CryptoShredState, SubjectCipher};
 
 /// Recover a subject's DEK bytes by unwrapping its on-disk wrapped blob under
 /// `cipher` at `key_version` (test helper — the DEK is compared for equality
@@ -908,4 +908,123 @@ fn rewrap_keyring_refreshes_memoized_wrap_cipher_to_new(/* Slice 5 FIX 1 */) {
         Arc::ptr_eq(&cached, &c_new),
         "re-wrap must refresh the memoized wrap cipher to the NEW cipher"
     );
+}
+
+// ── carried values: seal_map with the stored map, and nested envelopes ──
+
+fn one(value: PropertyValue) -> PropertyMap {
+    PropertyMapBuilder::new().insert("email", value).build()
+}
+
+/// A state with node 1 designated under `subject`, and its cipher.
+fn sealing_state(subject: &str) -> (CryptoShredState, SubjectCipher) {
+    let state = CryptoShredState::open(None).unwrap();
+    let cipher = SubjectCipher {
+        wrap: test_cipher_arc(1),
+        algorithm: Algorithm::Aes256Gcm,
+    };
+    designate_node_1(&state, subject, &cipher);
+    (state, cipher)
+}
+
+fn designate_node_1(state: &CryptoShredState, subject: &str, cipher: &SubjectCipher) {
+    state
+        .designate(
+            &SubjectId::new(subject).unwrap(),
+            vec![DesignationTarget::WholeNode(1)],
+            cipher.wrap.as_ref(),
+        )
+        .unwrap();
+}
+
+/// Versions up to 0.5.0 stored such values, so a read opens each layer.
+#[test]
+fn a_value_that_was_sealed_several_times_is_readable() {
+    let (state, cipher) = sealing_state("s");
+    let mut stored = one("secret".into());
+    for _ in 0..3 {
+        // No stored map: seal whatever is there.
+        stored = state
+            .seal_map(true, 1, stored, || None, Some(&cipher))
+            .unwrap();
+    }
+
+    let (read, statuses) = state.unseal_map(1, stored.clone(), &cipher);
+    assert_eq!(read, one("secret".into()));
+    assert!(statuses.is_empty());
+
+    // It gets no further layer.
+    let carried = state
+        .seal_map(
+            true,
+            1,
+            stored.clone(),
+            || Some(stored.clone()),
+            Some(&cipher),
+        )
+        .unwrap();
+    assert_eq!(carried, stored);
+}
+
+/// A value whose inner layer belongs to an erased subject is erased.
+#[test]
+fn an_erased_value_sealed_again_under_another_subject_reads_as_erased() {
+    let (state, cipher) = sealing_state("first");
+    let stored = state
+        .seal_map(true, 1, one("secret".into()), || None, Some(&cipher))
+        .unwrap();
+    designate_node_1(&state, "second", &cipher);
+    state
+        .erase(
+            &SubjectId::new("first").unwrap(),
+            crate::crypto_profile::SignatureScheme::Ed25519MlDsa87,
+        )
+        .unwrap();
+    let nested = state
+        .seal_map(true, 1, stored, || None, Some(&cipher))
+        .unwrap();
+
+    let (read, statuses) = state.unseal_map(1, nested.clone(), &cipher);
+    assert_eq!(read, nested);
+    assert_eq!(
+        statuses.get("email"),
+        Some(&super::ShredStatus::Erased {
+            subject_id: "first".to_string()
+        })
+    );
+}
+
+/// A stored value in clear is sealed by the next write, also when it imitates
+/// an envelope.
+#[test]
+fn an_unchanged_value_in_clear_is_sealed() {
+    let (state, cipher) = sealing_state("s");
+    let mut imitation = b"SUBJ\x01\x01\x01\x00\x00\x00\x01\x00s".to_vec();
+    imitation.extend_from_slice(b"secret in clear");
+    for clear in [
+        one("secret".into()),
+        one(PropertyValue::Bytes(Arc::from(imitation))),
+    ] {
+        let sealed = state
+            .seal_map(
+                true,
+                1,
+                clear.clone(),
+                || Some(clear.clone()),
+                Some(&cipher),
+            )
+            .unwrap();
+        assert_ne!(sealed, clear);
+        assert_eq!(state.unseal_map(1, sealed, &cipher).0, clear);
+    }
+}
+
+/// Without the wrapping key nothing can be sealed, so the write must fail.
+#[test]
+fn sealing_without_the_wrapping_key_fails() {
+    let (state, _) = sealing_state("s");
+    assert!(matches!(
+        state.seal_map(true, 1, one("secret".into()), || None, None),
+        Err(CryptoShredError::Crypto(_))
+    ));
 }

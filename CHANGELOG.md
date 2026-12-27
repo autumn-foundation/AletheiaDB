@@ -32,6 +32,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Fixed
 
+- **Crypto-shred: a write no longer stores an erased subject's data in clear.**
+  A new value for a designated property of an erased subject was refused only
+  while some other subject was active. With none, the write stored the value in
+  clear, and any reader got it. It is now always refused
+  (`FAILED_PRECONDITION`).
+- **Crypto-shred: an update no longer makes sealed properties unreadable.** An
+  update of one property of a designated node or edge sealed the values of the
+  others again, and a read then returned bytes, not the value. A sealed value
+  now stays as it is. Values that an earlier version sealed several times are
+  readable again.
+- Crypto-shred: an update of a property outside the designation works after the
+  erasure. It was refused while another subject was active.
+- Crypto-shred: a retry of `erase_subject` after a failed save of the keyring
+  returned a signed attestation while the key was still on disk. It now finishes
+  the erasure first.
 - **A store with a looped version chain opens again.** A replay before 0.5.0
   could save a version that named itself as the version before it
   (Issue #4072). Each later open then counted that chain for good: it never
