@@ -14,7 +14,7 @@ use tracing;
 use crate::core::error::Result;
 use crate::core::graph::Node;
 use crate::core::interning::GLOBAL_INTERNER;
-use crate::core::namespace::{NamespaceScope, ResolvedScope};
+use crate::core::namespace::{NAMESPACE_KEY, NamespaceScope, ResolvedScope};
 use crate::core::property::numeric::cmp_int_float;
 use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
@@ -4175,7 +4175,11 @@ impl ProjectedKey {
 
 impl ProjectIterator {
     /// Create a new ProjectIterator that projects specific properties from the results.
+    ///
+    /// The namespace of a node is stored among its properties, so it is kept
+    /// too: without it, the projected node would say it is in `default`.
     pub fn new(input: Box<dyn ResultIterator>, mut properties: Vec<String>) -> Self {
+        properties.push(NAMESPACE_KEY.to_string());
         // Deduplicate properties to prevent errors when projecting same property multiple times
         properties.sort();
         properties.dedup();

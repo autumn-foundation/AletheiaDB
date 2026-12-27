@@ -328,6 +328,8 @@ struct ShapeCtx<'a> {
     /// Whether the history wrapper is an edge history (selects the
     /// `get_edge_at_time` fetch tool) rather than a node history.
     history_is_edge: bool,
+    /// Whether the history wrapper shows a namespace other than `default`.
+    history_shows_namespace: bool,
     /// The time the entities were read at; `None` for a current read.
     read_at: Option<&'a ReadPoint>,
 }
@@ -608,11 +610,13 @@ fn derive_ctx<'a>(value: &Value, source: &'a PageSource<'_>) -> ShapeCtx<'a> {
     match source.tool {
         "get_node_history" => ShapeCtx {
             history_parent_id: value.get("node_id").cloned(),
+            history_shows_namespace: value.get("namespace").is_some(),
             ..ShapeCtx::default()
         },
         "get_edge_history" => ShapeCtx {
             history_parent_id: value.get("edge_id").cloned(),
             history_is_edge: true,
+            history_shows_namespace: value.get("namespace").is_some(),
             ..ShapeCtx::default()
         },
         _ => ShapeCtx {
@@ -678,7 +682,26 @@ fn is_history_version(map: &Map<String, Value>) -> bool {
 ///
 /// In the last two cases a plain `get_node` would return the *current* state,
 /// not the version that the row showed.
+///
+/// These tools read only the `default` namespace unless told otherwise, so the
+/// handle of an entity that shows another one asks for every namespace
+/// (Issue #4234). It does not name the namespace: a read that names one with no
+/// registry entry is refused, and the id is enough to find the entity.
 fn entity_fetch_handle(map: &Map<String, Value>, ctx: &ShapeCtx<'_>) -> Value {
+    let mut handle = default_namespace_handle(map, ctx);
+    let outside_default = if is_history_version(map) {
+        ctx.history_shows_namespace
+    } else {
+        map.contains_key("namespace")
+    };
+    if outside_default {
+        handle["arguments"]["namespace"] = json!("all");
+    }
+    handle
+}
+
+/// [`entity_fetch_handle`] for an entity in the `default` namespace.
+fn default_namespace_handle(map: &Map<String, Value>, ctx: &ShapeCtx<'_>) -> Value {
     let field = |key: &str| map.get(key).cloned().unwrap_or(Value::Null);
     if is_history_version(map) {
         return at_time_handle(
@@ -845,6 +868,7 @@ fn child_ctx<'a>(map: &Map<String, Value>, inherited: &ShapeCtx<'a>) -> ShapeCtx
             return ShapeCtx {
                 history_parent_id: Some(id.clone()),
                 history_is_edge: false,
+                history_shows_namespace: map.contains_key("namespace"),
                 read_at: inherited.read_at,
             };
         }
@@ -852,6 +876,7 @@ fn child_ctx<'a>(map: &Map<String, Value>, inherited: &ShapeCtx<'a>) -> ShapeCtx
             return ShapeCtx {
                 history_parent_id: Some(id.clone()),
                 history_is_edge: true,
+                history_shows_namespace: map.contains_key("namespace"),
                 read_at: inherited.read_at,
             };
         }

@@ -72,3 +72,55 @@ fn decode_rejects_malformed_tokens() {
     // Valid hex, right field count, but a non-numeric field.
     assert!(ChangeCursor::decode(&crate::core::hex::encode(b"1:2:0:3:x")).is_err());
 }
+
+/// A full accumulator rejects a version it would evict before the namespace is
+/// resolved, and still keeps the smallest cursors.
+#[test]
+fn consider_version_resolves_no_namespace_for_a_version_it_would_evict() {
+    let window = TimeRange::new(Timestamp::from(0), Timestamp::from(1_000)).unwrap();
+    let label = GLOBAL_INTERNER.intern("ConsiderVersion").unwrap();
+    let namespace = crate::core::namespace::intern_namespace(&Namespace::default());
+    let resolved = std::cell::Cell::new(0);
+    let offer = |acc: &mut BoundedChanges, tx: i64| {
+        let start = Timestamp::from(tx);
+        let temporal = BiTemporalInterval::new(TimeRange::from(start), TimeRange::from(start));
+        let id = u64::try_from(tx).unwrap();
+        consider_version(
+            acc,
+            None,
+            id,
+            id,
+            EntityKind::Node,
+            &temporal,
+            label,
+            true,
+            &window,
+            None,
+            None,
+            || {
+                resolved.set(resolved.get() + 1);
+                namespace
+            },
+        );
+    };
+
+    let mut acc = BoundedChanges::new(2);
+    for tx in [20, 30, 40, 50, 10] {
+        offer(&mut acc, tx);
+    }
+
+    assert_eq!(resolved.get(), 3, "40 and 50 sort after a full page");
+    let mut kept: Vec<i64> = acc
+        .into_vec()
+        .iter()
+        .map(|change| change.cursor.tx_wallclock)
+        .collect();
+    kept.sort_unstable();
+    assert_eq!(kept, vec![10, 20]);
+
+    let mut unbounded = BoundedChanges::new(usize::MAX);
+    for tx in [20, 30, 40] {
+        offer(&mut unbounded, tx);
+    }
+    assert_eq!(unbounded.into_vec().len(), 3);
+}
