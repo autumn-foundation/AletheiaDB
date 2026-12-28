@@ -219,14 +219,7 @@ pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Best-effort fsync of a directory so a preceding `rename`/`create` in it is
-/// durable across a crash. Errors are swallowed: not every filesystem supports
-/// directory fsync, and a failed dir-sync must never fail the enclosing write.
-pub(crate) fn fsync_dir(dir: &std::path::Path) {
-    if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
-    }
-}
+pub(crate) use crate::core::durable_fs::fsync_dir;
 
 /// Load graph, temporal, and vector indexes in parallel for faster startup.
 ///

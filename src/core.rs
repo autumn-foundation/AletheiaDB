@@ -29,6 +29,7 @@ pub mod changefeed;
 pub mod changefeed_subscription;
 pub mod commit_clock;
 pub mod constraint;
+pub(crate) mod durable_fs;
 pub mod error;
 pub mod error_code;
 pub mod graph;
