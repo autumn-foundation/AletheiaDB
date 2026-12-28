@@ -200,7 +200,7 @@ pub struct WriteTransaction {
     pub(crate) changefeed: Option<Arc<crate::core::changefeed_subscription::ChangefeedBroadcaster>>,
 
     /// GDPR crypto-shred sealing context (Issue #3359, PR-1b). `None` unless the
-    /// parent database has at least one **active** erasure designation, so a
+    /// parent database has at least one erasure designation, active or erased, so a
     /// database that never used crypto-shred pays nothing. When present, the
     /// apply hook (`apply_node_write`/`apply_edge_write`) replaces designated
     /// property values with sealed `SUBJ` envelopes before they reach either the
@@ -458,7 +458,7 @@ impl WriteTransaction {
     /// so the WAL segment, the current tier, and the historical tier all receive
     /// **byte-identical** sealed ciphertext (each envelope is sealed exactly once;
     /// its random per-encryption nonce is shared across every tier). No-op when no
-    /// sealing context is attached (no active designation) or when no buffered
+    /// sealing context is attached (no designation) or when no buffered
     /// entity carries a designated key.
     ///
     /// # Errors
@@ -485,7 +485,17 @@ impl WriteTransaction {
             };
             if let Some(props_ref) = op.properties_mut() {
                 let props = std::mem::take(props_ref);
-                *props_ref = ctx.seal_map(is_node, entity_id, props)?;
+                let current = &self.current;
+                let stored = || {
+                    if is_node {
+                        let id = NodeId::new_unchecked(entity_id);
+                        current.get_node(id).ok().map(|node| node.properties)
+                    } else {
+                        let id = EdgeId::new_unchecked(entity_id);
+                        current.get_edge(id).ok().map(|edge| edge.properties)
+                    }
+                };
+                *props_ref = ctx.seal_map(is_node, entity_id, props, stored)?;
             }
         }
         Ok(())
@@ -673,7 +683,7 @@ impl WriteTransaction {
         // plaintext) but BEFORE WAL logging + apply, so every tier (WAL segment,
         // current, historical) records byte-identical sealed ciphertext. Runs
         // outside the `current_timestamp` critical section, keeping the keyring
-        // lock off the timestamp-held path. Fail-closed. No-op without an active
+        // lock off the timestamp-held path. Fail-closed. No-op without a
         // designation.
         #[cfg(feature = "audit-export")]
         self.seal_buffer()?;

@@ -225,7 +225,7 @@ impl AletheiaDB {
             .with_changefeed(Arc::clone(&self.changefeed))
             .with_provenance_chain(self.chain.clone());
             // GDPR crypto-shred (Issue #3359, PR-1b): attach the seal context when
-            // the database has active designations (fail-closed on cipher-build).
+            // the database has designations (fail-closed on cipher-build).
             #[cfg(feature = "audit-export")]
             let tx = match self.sealing_context()? {
                 Some(ctx) => tx.with_sealing_context(ctx),
@@ -478,7 +478,7 @@ impl AletheiaDB {
             .with_changefeed(Arc::clone(&self.changefeed))
             .with_provenance_chain(self.chain.clone());
             // GDPR crypto-shred (Issue #3359, PR-1b): attach the seal context when
-            // the database has active designations (fail-closed on cipher-build).
+            // the database has designations (fail-closed on cipher-build).
             #[cfg(feature = "audit-export")]
             let tx = match self.sealing_context()? {
                 Some(ctx) => tx.with_sealing_context(ctx),

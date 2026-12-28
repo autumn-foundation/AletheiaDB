@@ -218,6 +218,24 @@ Understand these boundaries before relying on it for compliance.
    erased node). A value written **before** the designation is still stored
    in clear (limit 1) and stays unique.
 
+## Writes after an erasure
+
+An erased subject cannot seal a value, because its key is gone. So a write that
+gives a **new value** to a designated property of an erased subject is refused
+with `FAILED_PRECONDITION`, on every surface. If the subject was designated as a
+whole node or edge, this covers all its properties, also new ones. Tell the jobs
+that sync personal data about the erasure, or they get this error.
+
+These writes still work:
+
+- An update of a property outside the designation. The erased property keeps its
+  sealed value and its erased marker.
+- A write that keeps a value as it is stored.
+- A replace that leaves the designated property out, and a delete.
+
+If `erase_subject` fails with an I/O error, call it again. It returns an
+attestation only when the key is gone from the disk.
+
 ## Master-key rotation & the subject keyring (Slice 5)
 
 Each active subject's random DEK is stored **wrapped** in
