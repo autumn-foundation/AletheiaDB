@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the walk first reached at the depth limit was not followed again from a
   shorter path. On a dense graph most reads lost nodes. This affected current,
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+### Changed
+
+- **A question about the past no longer builds an index to answer once.** On a
+  store with more than 4,096 vectors, the first as-of vector search near a past
+  time built an HNSW of that time. The search now scans the snapshot, with exact
+  results, and builds the HNSW after 64 searches of the same group of snapshots.
+  On 8,000 documents, 25 past-time searches run 98% fewer instructions. The top
+  10 can differ from before where the HNSW missed a hit.
+  `exact_search_limit = 0` still builds at the first search.
 
 ## [0.6.0] - 2026-12-27
 

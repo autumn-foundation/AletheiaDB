@@ -2825,7 +2825,10 @@ impl AletheiaMcpServer {
     ) -> PagePositions {
         let mut start = Self::cursor_payload(page, filters);
         start.after = page.after;
-        PagePositions::Cursor { start, rows }
+        PagePositions::Cursor {
+            start: Box::new(start),
+            rows,
+        }
     }
 
     /// [`Self::success_page`] with the scan position of each row.
@@ -4957,7 +4960,7 @@ impl AletheiaMcpServer {
         let mut start = Self::cursor_payload(&page.cursor, filters);
         start.off = page.window.offset as u64;
         let positions = PagePositions::Cursor {
-            start,
+            start: Box::new(start),
             rows: CursorRows::Offset,
         };
         self.positioned_page(obj, "results", &results, &positions)
@@ -9693,7 +9696,7 @@ impl AletheiaMcpServer {
         }
         let scan = match self.query_scan_arg(&args) {
             Ok(scan) => scan,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Issue #3349: real declarative (AQL/Cypher) namespace scoping. Parse the
@@ -10083,7 +10086,7 @@ impl AletheiaMcpServer {
         let execution = match language {
             "aql" => {
                 if let Err(result) = self.refuse_aql_params(req) {
-                    return result;
+                    return result.into();
                 }
                 self.db
                     .execute_aql_reconciled_limited(&req.query, scope.clone(), engine_limits)
@@ -10097,7 +10100,7 @@ impl AletheiaMcpServer {
                             scope.clone(),
                             engine_limits,
                         ),
-                        Err(result) => return result,
+                        Err(result) => return result.into(),
                     }
                 }
                 #[cfg(not(feature = "cypher"))]
@@ -10174,17 +10177,19 @@ impl AletheiaMcpServer {
     }
 
     /// Refuse `$param` bindings on an AQL statement.
-    fn refuse_aql_params(&self, req: &QueryRequest) -> Result<(), CallToolResult> {
+    fn refuse_aql_params(&self, req: &QueryRequest) -> ToolResult<()> {
         if req.params.as_ref().is_none_or(|p| p.is_empty()) {
             return Ok(());
         }
-        Err(self.query_error(
-            "invalid_request",
-            "AQL does not support parameter bindings; inline literal values or use language \
-             \"cypher\" with $params.",
-            None,
-            Some("aql"),
-        ))
+        Err(self
+            .query_error(
+                "invalid_request",
+                "AQL does not support parameter bindings; inline literal values or use language \
+                 \"cypher\" with $params.",
+                None,
+                Some("aql"),
+            )
+            .into())
     }
 
     /// Bind the parameters of a Cypher statement, parse it, and refuse a
@@ -10194,7 +10199,7 @@ impl AletheiaMcpServer {
     fn plan_cypher_request(
         &self,
         req: &QueryRequest,
-    ) -> Result<crate::cypher::CypherExecution, CallToolResult> {
+    ) -> ToolResult<crate::cypher::CypherExecution> {
         let params =
             self.json_to_cypher_params(req.params.as_ref())
                 .map_err(|(parameter, reason)| {
@@ -10208,7 +10213,7 @@ impl AletheiaMcpServer {
         let plan = crate::cypher::plan_cypher_with_params(&req.query, params)
             .map_err(|e| self.map_query_error(e.into(), "cypher"))?;
         match plan.write_clause() {
-            Some(clause) => Err(self.read_only_violation(clause, "cypher")),
+            Some(clause) => Err(self.read_only_violation(clause, "cypher").into()),
             None => Ok(plan),
         }
     }

@@ -150,7 +150,7 @@ after.
 - **As-of search over `exact_search_limit`.** At 8,000 nodes, 10 searches at
   different times cost 32,237M instructions, 3,224M each, because each builds
   an HNSW of its anchor snapshot. An exact search at 2,000 nodes costs 7.3M
-  with its file reads. A scan until a snapshot has had enough searches to pay
-  for its index looks cheaper, but it needs its own measurement.
+  with its file reads. Done since: see
+  [asof-vector-search.md](asof-vector-search.md).
 - `find_drift_in` loads the full state at the first snapshot, but it needs only
   the nodes that change in the range.
