@@ -291,3 +291,29 @@ fn test_hindsight_find_similar_excludes_removed_modified_nodes() {
         "Removed node should not be found in similarity search, but it was found as a zombie candidate from modified_nodes"
     );
 }
+
+/// The as-of search adds the excluded nodes to `k`, which must not overflow.
+#[test]
+fn test_hindsight_temporal_search_accepts_max_k() {
+    let db = AletheiaDB::new().unwrap();
+    let config =
+        TemporalVectorConfig::default_with_hnsw(HnswConfig::new(2, DistanceMetric::Cosine));
+    db.enable_temporal_vector_index("vec", config).unwrap();
+    let ids: Vec<_> = [[1.0f32, 0.0], [0.9, 0.1]]
+        .iter()
+        .map(|v| {
+            let props = PropertyMapBuilder::new().insert_vector("vec", v).build();
+            db.create_node("Node", props).unwrap()
+        })
+        .collect();
+    let now = time::now();
+
+    let mut hindsight = Hindsight::new(&db).at(now, now);
+    hindsight.remove_node(ids[0]);
+
+    let hits = hindsight
+        .find_similar("vec", &[1.0, 0.0], usize::MAX)
+        .unwrap();
+    let found: Vec<_> = hits.iter().map(|(id, _)| *id).collect();
+    assert_eq!(found, vec![ids[1]]);
+}

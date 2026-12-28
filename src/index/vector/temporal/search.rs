@@ -143,7 +143,7 @@ impl Searcher {
                     return anchor.search(query, k);
                 }
                 // Ask for more: the filter can skip some anchor hits.
-                let search_k = k.saturating_mul(2).max(k + 10);
+                let search_k = k.saturating_mul(2).max(k.saturating_add(10));
                 let mut hits = match added {
                     Some(added) => added.search(query, search_k)?,
                     None => Vec::new(),

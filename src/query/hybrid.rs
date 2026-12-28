@@ -129,10 +129,10 @@ pub fn traverse_and_rank<G: GraphView + ?Sized>(
     let edge_ids = db.get_outgoing_edges_with_label(start, edge_label);
 
     // Use a min-heap to track top-k candidates efficiently (O(N log k) instead of O(N log N))
-    let mut top_k_heap = BinaryHeap::with_capacity(k);
+    let mut top_k_heap = BinaryHeap::with_capacity(k.min(edge_ids.len()));
 
     // Pre-allocate visited set for cycle detection
-    let mut visited = HashSet::with_capacity(edge_ids.len().min(k * 2));
+    let mut visited = HashSet::with_capacity(edge_ids.len().min(k.saturating_mul(2)));
 
     for edge_id in edge_ids {
         // Zero-copy: only get target NodeId, not full Edge (Issue #190)
