@@ -1,0 +1,118 @@
+counts 8 6
+node 0 ns=default name=str "s-all"; n=int 11; email=str "s1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 out=[0, 1, 3] in=[3]
+  v1 id=0 Person valid 1798471531260387..open tx 1798471531260463..1798471531263248 name=str "s-all"; n=int 1; email=str "s1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 prov=None
+    asof name=str "s-all"; n=int 1; email=str "s1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10
+  v2 id=10 Person valid 1798471531263202..open tx 1798471531263248..1798471531263584 name=str "s-all"; n=int 10; email=str "s1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 prov=None
+    asof name=str "s-all"; n=int 10; email=str "s1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10
+  v3 id=12 Person valid 1798471531263546..open tx 1798471531263584..open name=str "s-all"; n=int 11; email=str "s1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 prov=None
+    asof name=str "s-all"; n=int 11; email=str "s1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10
+node 1 ns=default name=str "s-backdated"; n=int 20; email=str "s2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4 out=[] in=[0]
+  v1 id=1 Person valid 1700000000000000..open tx 1798471531261042..1798471531263956 name=str "s-backdated"; n=int 2; email=str "s2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4 prov=None
+    asof name=str "s-backdated"; n=int 2; email=str "s2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4
+  v2 id=14 Person valid 1710000000000000..open tx 1798471531263956..open name=str "s-backdated"; n=int 20; email=str "s2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4 prov=None
+    asof name=str "s-backdated"; n=int 20; email=str "s2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4
+node 2 ns=default name=str "s-sourced"; n=int 3; #2 out=[] in=[1]
+  v1 id=2 Company valid 1798471531261330..open tx 1798471531261351..open name=str "s-sourced"; n=int 3; #2 prov=Some("Some(\"crm\")/Some(0.75)/Some(\"imported\")/Some(\"c-1\")/Some(\"alice\")")
+    asof name=str "s-sourced"; n=int 3; #2
+node 3 ns=agent-a name=str "s-scoped"; n=int 4; #3 out=[] in=[]
+  v1 id=3 Note valid 1798471531261573..open tx 1798471531261598..open name=str "s-scoped"; n=int 4; #3 prov=None
+    asof name=str "s-scoped"; n=int 4; #3
+node 4 absent
+  v1 id=4 Company valid 1798471531261816..open tx 1798471531261830..1798471531264686 name=str "s-deleted"; n=int 5; #2 prov=None
+    asof name=str "s-deleted"; n=int 5; #2
+  v2 id=19 Company valid 1798471531264668..1798471531264668 tx 1798471531264686..open name=str "s-deleted"; n=int 5; #2 prov=None
+    asof ERR
+node 5 absent
+  v1 id=5 Company valid 1700000000000000..open tx 1798471531262082..1798471531264935 name=str "s-retracted"; n=int 6; #2 prov=None
+    asof name=str "s-retracted"; n=int 6; #2
+  v2 id=20 Company valid 1700000000000000..1720000000000000 tx 1798471531264935..open name=str "s-retracted"; n=int 6; #2 prov=None
+    asof name=str "s-retracted"; n=int 6; #2
+node 6 ns=default name=str "t-all"; n=int 11; email=str "t1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 out=[4, 5, 7] in=[7]
+  v1 id=21 PersonTail valid 1798471531269992..open tx 1798471531270040..1798471531272607 name=str "t-all"; n=int 1; email=str "t1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 prov=None
+    asof name=str "t-all"; n=int 1; email=str "t1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10
+  v2 id=31 PersonTail valid 1798471531272565..open tx 1798471531272607..1798471531273275 name=str "t-all"; n=int 10; email=str "t1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 prov=None
+    asof name=str "t-all"; n=int 10; email=str "t1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10
+  v3 id=33 PersonTail valid 1798471531273225..open tx 1798471531273275..open name=str "t-all"; n=int 11; email=str "t1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10 prov=None
+    asof name=str "t-all"; n=int 11; email=str "t1@example.com"; f=float 1.5; neg=float -0.25; b=bool true; unicode=str "Zoë ✓"; nothing=null; bytes=bytes [0, 1, 255]; embedding=vec [1.0, 0.0, 0.0, 0.0]; #10
+node 7 ns=default name=str "t-backdated"; n=int 20; email=str "t2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4 out=[] in=[4]
+  v1 id=22 PersonTail valid 1700000000000000..open tx 1798471531270387..1798471531273641 name=str "t-backdated"; n=int 2; email=str "t2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4 prov=None
+    asof name=str "t-backdated"; n=int 2; email=str "t2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4
+  v2 id=35 PersonTail valid 1710000000000000..open tx 1798471531273641..open name=str "t-backdated"; n=int 20; email=str "t2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4 prov=None
+    asof name=str "t-backdated"; n=int 20; email=str "t2@example.com"; embedding=vec [0.0, 1.0, 0.0, 0.0]; #4
+node 8 ns=default name=str "t-sourced"; n=int 3; #2 out=[] in=[5]
+  v1 id=23 Company valid 1798471531270631..open tx 1798471531270646..open name=str "t-sourced"; n=int 3; #2 prov=Some("Some(\"crm\")/Some(0.75)/Some(\"imported\")/Some(\"c-1\")/Some(\"alice\")")
+    asof name=str "t-sourced"; n=int 3; #2
+node 9 ns=agent-a name=str "t-scoped"; n=int 4; #3 out=[] in=[]
+  v1 id=24 Note valid 1798471531270912..open tx 1798471531270931..open name=str "t-scoped"; n=int 4; #3 prov=None
+    asof name=str "t-scoped"; n=int 4; #3
+node 10 absent
+  v1 id=25 Company valid 1798471531271163..open tx 1798471531271177..1798471531274454 name=str "t-deleted"; n=int 5; #2 prov=None
+    asof name=str "t-deleted"; n=int 5; #2
+  v2 id=40 Company valid 1798471531274436..1798471531274436 tx 1798471531274454..open name=str "t-deleted"; n=int 5; #2 prov=None
+    asof ERR
+node 11 absent
+  v1 id=26 Company valid 1700000000000000..open tx 1798471531271392..1798471531274686 name=str "t-retracted"; n=int 6; #2 prov=None
+    asof name=str "t-retracted"; n=int 6; #2
+  v2 id=41 Company valid 1700000000000000..1720000000000000 tx 1798471531274686..open name=str "t-retracted"; n=int 6; #2 prov=None
+    asof name=str "t-retracted"; n=int 6; #2
+node 12 absent
+node 13 absent
+edge 0 0->1 since=int 2016; #1
+  v1 id=6 KNOWS valid 1798471531262288..open tx 1798471531262314..1798471531264214 since=int 2015; #1
+  v2 id=16 KNOWS valid 1798471531264189..open tx 1798471531264214..open since=int 2016; #1
+edge 1 0->2 role=str "Engineer"; #1
+  v1 id=7 WORKS_AT valid 1798471531262549..open tx 1798471531262566..open role=str "Engineer"; #1
+edge 2 absent
+  v1 id=8 WORKS_AT valid 1798471531262761..open tx 1798471531262775..1798471531264486 role=str "Analyst"; #1
+  v2 id=18 WORKS_AT valid 1798471531264471..1798471531264471 tx 1798471531264486..open role=str "Analyst"; #1
+edge 3 0->0 #0
+  v1 id=9 SELF valid 1798471531263012..open tx 1798471531263028..open #0
+edge 4 6->7 since=int 2016; #1
+  v1 id=27 KNOWS valid 1798471531271584..open tx 1798471531271601..1798471531273988 since=int 2015; #1
+  v2 id=37 KNOWS valid 1798471531273960..open tx 1798471531273988..open since=int 2016; #1
+edge 5 6->8 role=str "Engineer"; #1
+  v1 id=28 WORKS_AT valid 1798471531271790..open tx 1798471531271805..open role=str "Engineer"; #1
+edge 6 absent
+  v1 id=29 WORKS_AT valid 1798471531272044..open tx 1798471531272061..1798471531274244 role=str "Analyst"; #1
+  v2 id=39 WORKS_AT valid 1798471531274230..1798471531274230 tx 1798471531274244..open role=str "Analyst"; #1
+edge 7 6->6 #0
+  v1 id=30 SELF valid 1798471531272355..open tx 1798471531272369..open #0
+edge 8 absent
+edge 9 absent
+out@0 []
+out@1 [(0, 0), (0, 1), (0, 3), (1, 2)]
+out@2 [(0, 0), (0, 1), (0, 3), (1, 2)]
+out@3 []
+out@4 []
+out@5 []
+out@6 []
+out@7 []
+out@8 [(0, 0), (0, 1), (0, 3)]
+out@9 []
+out@10 []
+out@11 [(0, 0), (0, 1), (0, 3)]
+out@12 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5), (6, 7), (7, 6)]
+out@13 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5), (6, 7), (7, 6)]
+out@14 []
+out@15 []
+out@16 [(0, 0), (0, 1), (0, 3)]
+out@17 [(0, 0), (0, 1), (0, 3)]
+out@18 [(0, 0), (0, 1), (0, 3)]
+out@19 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5), (6, 7)]
+out@20 []
+out@21 []
+out@22 [(0, 0)]
+out@23 [(0, 0), (0, 1), (0, 3), (1, 2)]
+out@24 [(0, 0), (0, 1)]
+out@25 [(0, 0), (0, 1), (1, 2)]
+out@26 [(0, 0), (0, 1), (0, 3)]
+out@27 [(0, 0), (0, 1), (0, 3), (1, 2)]
+out@28 [(0, 0), (0, 1), (0, 3), (6, 4)]
+out@29 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5), (6, 7), (7, 6)]
+out@30 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5)]
+out@31 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5), (7, 6)]
+out@32 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5), (6, 7)]
+out@33 [(0, 0), (0, 1), (0, 3), (6, 4), (6, 5), (6, 7), (7, 6)]
+knn [(0, "0.9950"), (1, "0.0995"), (6, "0.9950"), (7, "0.0995")]
+duplicate Person refused=true
+duplicate PersonTail refused=true
