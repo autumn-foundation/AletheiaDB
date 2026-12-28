@@ -10,7 +10,7 @@ use crate::encryption::audit::{AuditEvent, EncryptionAuditLogger};
 use crate::encryption::cipher::Cipher;
 use crate::encryption::config::EncryptionConfig;
 use crate::encryption::error::KeyProviderError;
-use crate::encryption::factory::create_cipher;
+use crate::encryption::factory::{Algorithm, create_cipher};
 use crate::encryption::key_derivation::{
     CHECKPOINT_DEK_CONTEXT, COLD_DEK_CONTEXT, INDEX_DEK_CONTEXT, KeyDerivation, WAL_DEK_CONTEXT,
 };
@@ -107,6 +107,25 @@ impl EncryptionManager {
         config: &EncryptionConfig,
         audit: EncryptionAuditLogger,
     ) -> Result<Self, KeyProviderError> {
+        Self::build(config, audit, |_| config.algorithm)
+    }
+
+    /// [`from_config`](Self::from_config) for an algorithm that depends on what
+    /// the key can read. `choose` gets a function that makes the WAL cipher for
+    /// an algorithm. The key provider is asked for the key once.
+    pub(crate) fn from_config_choosing(
+        config: &EncryptionConfig,
+        choose: impl FnOnce(&dyn Fn(Algorithm) -> Arc<dyn Cipher>) -> Algorithm,
+    ) -> Result<Self, KeyProviderError> {
+        let audit = EncryptionAuditLogger::from_audit_config(&config.audit);
+        Self::build(config, audit, choose)
+    }
+
+    fn build(
+        config: &EncryptionConfig,
+        audit: EncryptionAuditLogger,
+        choose: impl FnOnce(&dyn Fn(Algorithm) -> Arc<dyn Cipher>) -> Algorithm,
+    ) -> Result<Self, KeyProviderError> {
         // 1. Create the key provider via central dispatch (Issue #3587). A
         //    provider that fails to construct (e.g. a missing passphrase/token
         //    env var, or a feature-gated backend not compiled in) is audited
@@ -168,7 +187,7 @@ impl EncryptionManager {
             .map_err(|e| KeyProviderError::Provider(Box::new(e)))?;
 
         // 4. Create ciphers.
-        let algorithm = config.algorithm;
+        let algorithm = choose(&|algorithm| Arc::from(create_cipher(algorithm, &wal_dek)));
         Ok(Self {
             wal_cipher: Arc::from(create_cipher(algorithm, &wal_dek)),
             index_cipher: Arc::from(create_cipher(algorithm, &index_dek)),

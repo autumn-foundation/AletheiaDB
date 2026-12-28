@@ -953,6 +953,38 @@ fn encrypted_segment_cut_inside_a_frame() {
     }
 }
 
+/// Issue #4272: a crash can tear the only entry of an encrypted segment, so one
+/// unreadable frame is a torn tail. Two whole frames, with none readable, are
+/// the wrong key or cipher, and recovery must not drop them.
+#[test]
+fn an_encrypted_segment_with_no_readable_frame_is_torn_only_with_one_frame() {
+    let cipher = aes_cipher();
+    let written = aes_cipher_new();
+    let read = |frames: &[Vec<u8>]| {
+        let dir = TempDir::new().unwrap();
+        write_encrypted_header(&dir.path().join("0.log"));
+        append_bytes(&dir.path().join("0.log"), &frames.concat());
+        read_entries_from_dir_with_cipher(dir.path(), LSN(1), Some(&cipher))
+    };
+    let frame = |lsn| encrypted_frame(lsn, &written);
+
+    assert_eq!(read(&[frame(1)]).expect("torn first entry").len(), 0);
+    // The rest of the batch did not reach the disk: zeros, or a cut frame.
+    let torn = read(&[frame(1), vec![0; 64]]).expect("torn first entry, then zeros");
+    assert_eq!(torn.len(), 0);
+    let torn = read(&[frame(1), frame(2)[..20].to_vec()]).expect("torn, then a cut frame");
+    assert_eq!(torn.len(), 0);
+
+    let error = read(&[frame(1), frame(2)])
+        .expect_err("wrong key")
+        .to_string();
+    assert!(error.contains("another key or cipher"), "{error}");
+
+    // The key reads the segment, so a longer unreadable tail stays a torn tail.
+    let entries = read(&[encrypted_frame(1, &cipher), frame(2), frame(3)]).expect("torn tail");
+    assert_eq!(entries.len(), 1);
+}
+
 // ---- Issue #3617: keyversioned (v16) segments & dual-generation replay ----
 
 use crate::encryption::wal_encryption::WalKeyring;
