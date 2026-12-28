@@ -258,3 +258,46 @@ fn the_worker_uses_the_settings_and_stops() {
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(versions_in_memory(&db), 12);
 }
+
+/// A small change to a long vector is stored as the difference to the version
+/// before it. Its files need the whole vector, also when that version is on disk.
+#[test]
+fn an_index_save_after_a_flush_reads_the_versions_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = database(&dir);
+    let mut vector = vec![0.5f32; 128];
+    let props = |v: &[f32]| {
+        PropertyMapBuilder::new()
+            .insert_vector("embedding", v)
+            .build()
+    };
+    let (node, edge) = db
+        .write(|tx| {
+            let node = tx.create_node("Doc", props(&vector))?;
+            let edge = tx.create_edge(node, node, "SELF", props(&vector))?;
+            Ok::<_, crate::Error>((node, edge))
+        })
+        .unwrap();
+    for change in [0.25, 0.75] {
+        vector[3] = change;
+        db.write(|tx| {
+            tx.update_node(node, props(&vector))?;
+            tx.update_edge(edge, props(&vector))
+        })
+        .unwrap();
+    }
+    db.flush_history().unwrap();
+    db.persist_indexes().unwrap();
+    drop(db);
+
+    let db = database(&dir);
+    let historical = db.historical.read();
+    let head = historical.get_current_node_version(node).unwrap();
+    let node_props = historical.reconstruct_node_properties(head).unwrap();
+    let head = historical.get_current_edge_version(edge).unwrap();
+    let edge_props = historical.reconstruct_edge_properties(head).unwrap();
+    for props in [node_props, edge_props] {
+        let saved = props.get("embedding").and_then(|v| v.as_vector());
+        assert_eq!(saved, Some(vector.as_slice()));
+    }
+}

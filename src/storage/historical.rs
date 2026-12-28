@@ -3888,7 +3888,10 @@ impl HistoricalStorage {
                 .map(|version| Arc::new(version.clone())),
         );
 
-        HistoricalStorageSnapshot::new(lsn, node_versions, edge_versions)
+        let snapshot = HistoricalStorageSnapshot::new(lsn, node_versions, edge_versions);
+        #[cfg(not(target_arch = "wasm32"))]
+        let snapshot = snapshot.with_cold_tier(self.tiered_storage.clone());
+        snapshot
     }
 
     /// **Test-only helper**: Remove a node version from hot storage.

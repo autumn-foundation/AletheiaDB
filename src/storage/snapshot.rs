@@ -39,6 +39,8 @@ use crate::core::graph::{Edge, Node};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::id::VersionId;
 use crate::core::version::{EdgeVersion, NodeVersion};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::tiered_storage::TieredStorage;
 use crate::storage::wal::LSN;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
@@ -206,6 +208,10 @@ pub struct HistoricalStorageSnapshot {
     /// The versions by id, made at the first lookup.
     #[cfg(not(target_arch = "wasm32"))]
     by_id: VersionsById,
+    /// The disk tier, which has the versions that left memory before the
+    /// snapshot (ADR-0089).
+    #[cfg(not(target_arch = "wasm32"))]
+    cold: Option<Arc<TieredStorage>>,
 }
 
 /// See [`HistoricalStorageSnapshot::find_node_version`].
@@ -229,14 +235,24 @@ impl HistoricalStorageSnapshot {
             edge_versions,
             #[cfg(not(target_arch = "wasm32"))]
             by_id: VersionsById::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            cold: None,
         }
     }
 
-    /// The node version `id`, if the snapshot has it.
+    /// The snapshot, with `cold` as the place of the versions that were not in
+    /// memory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_cold_tier(mut self, cold: Option<Arc<TieredStorage>>) -> Self {
+        self.cold = cold;
+        self
+    }
+
+    /// The node version `id`, from the snapshot or else from disk.
     ///
     /// # Errors
     ///
-    /// Does not fail.
+    /// Returns an error if the cold tier cannot be read.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn find_node_version(&self, id: VersionId) -> Result<Option<Arc<NodeVersion>>> {
         let versions = self.node_versions.iter();
@@ -244,7 +260,12 @@ impl HistoricalStorageSnapshot {
             .by_id
             .nodes
             .get_or_init(|| versions.map(|v| (v.id, Arc::clone(v))).collect());
-        Ok(by_id.get(&id).cloned())
+        if let Some(version) = by_id.get(&id) {
+            return Ok(Some(Arc::clone(version)));
+        }
+        self.cold
+            .as_ref()
+            .map_or(Ok(None), |cold| cold.get_node_version_cold(id))
     }
 
     /// Edge form of [`find_node_version`](Self::find_node_version).
@@ -255,7 +276,12 @@ impl HistoricalStorageSnapshot {
             .by_id
             .edges
             .get_or_init(|| versions.map(|v| (v.id, Arc::clone(v))).collect());
-        Ok(by_id.get(&id).cloned())
+        if let Some(version) = by_id.get(&id) {
+            return Ok(Some(Arc::clone(version)));
+        }
+        self.cold
+            .as_ref()
+            .map_or(Ok(None), |cold| cold.get_edge_version_cold(id))
     }
 
     /// Get LSN at which snapshot was taken

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `persist_indexes` works again after a history flush. It failed when a node or
+  edge had a small change to a long vector and the version before it was on disk.
 - CI: the nightly workflow runs its tests. The nightly-Rust job filled the
   runner disk while it compiled, and the Miri job stopped at its first test but
   reported success. Miri now checks the WAL ring buffer and the vector
