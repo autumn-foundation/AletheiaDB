@@ -7,7 +7,7 @@ by the current code.
 
 ## `aletheiadb-0.2.0/` and later: one fixture per release
 
-Each release has two data directories, `plain/` and `encrypted/` (key:
+Each release has two data directories, `plain/` and `encrypted/` (AES-256-GCM, key:
 `test-key.hex`, a test value). [`generator.rs`](generator.rs) writes them, built
 against the published crate:
 

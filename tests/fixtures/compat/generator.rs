@@ -9,6 +9,7 @@ mod state;
 use aletheiadb::api::transaction::WriteRequestOptions;
 use aletheiadb::core::namespace::Namespace;
 use aletheiadb::encryption::config::EncryptionConfig;
+use aletheiadb::encryption::factory::Algorithm;
 use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
 use aletheiadb::*;
 use std::path::Path;
@@ -116,7 +117,11 @@ fn main() -> R<()> {
     let dir = Path::new(&args[2]);
     let encryption = match args[1].as_str() {
         "plain" => EncryptionConfig::disabled(),
-        "encrypted" => EncryptionConfig::file_based(&args[3]),
+        // Not `Auto`, which depends on the CPU of the machine that runs this.
+        "encrypted" => EncryptionConfig {
+            algorithm: Algorithm::Aes256Gcm,
+            ..EncryptionConfig::file_based(&args[3])
+        },
         other => return Err(format!("unknown setup {other}").into()),
     };
     let db = state::open(dir, encryption)?;
