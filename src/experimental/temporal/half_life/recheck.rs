@@ -141,6 +141,28 @@ pub(super) struct Standing {
     pub(super) confirmed_by: usize,
 }
 
+/// A run of time over which one fact held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Lifespan {
+    /// Valid time at which it began.
+    pub(super) since: Timestamp,
+    /// Transaction time of the first write that dated a fact from `since`.
+    pub(super) recorded: Timestamp,
+    /// How long it lasted, or has lasted so far.
+    pub(super) observed: Observation,
+}
+
+/// What one entity's history says about a cohort.
+#[derive(Debug, Default)]
+pub(super) struct Measured {
+    pub(super) lifespans: Vec<Lifespan>,
+    /// The fact that stands now, if any.
+    pub(super) standing: Option<Standing>,
+    /// Property values, or for a property cohort entities, left out because a
+    /// crypto-shred erasure means they cannot be compared.
+    pub(super) erased: usize,
+}
+
 /// Which part of an entity's record a cohort measures.
 struct Tracked<'a> {
     /// The property, or `None` for the whole record.
@@ -181,11 +203,12 @@ fn lifespans(
     versions: &[VersionInfo],
     tracked: &Tracked<'_>,
     now: i64,
-) -> (Vec<Observation>, Option<Standing>) {
+) -> (Vec<Lifespan>, Option<Standing>) {
     let start = |v: &VersionInfo| v.temporal.valid_time().start();
 
-    // Valid start to the write that says what is true from there on.
-    let mut timeline: BTreeMap<Timestamp, usize> = BTreeMap::new();
+    // Valid start to the first write that dated a fact from there, and the one
+    // that now says what is true from there on.
+    let mut timeline: BTreeMap<Timestamp, (usize, usize)> = BTreeMap::new();
     // The state the next write is applied to. Updates are patches, so what a
     // write shares with it was carried over, not stated.
     let mut head: Option<&VersionInfo> = None;
@@ -200,7 +223,10 @@ fn lifespans(
             break;
         }
         if head.is_none_or(|h| !tracked.same(h, version) || tracked.same_record(h, version)) {
-            timeline.insert(valid.start(), index);
+            timeline
+                .entry(valid.start())
+                .and_modify(|(_, last)| *last = index)
+                .or_insert((index, index));
         }
         if at_head {
             head = Some(version);
@@ -208,34 +234,89 @@ fn lifespans(
     }
 
     let until = gone_from.unwrap_or(i64::MAX);
-    let mut observations = Vec::new();
-    let mut running: Option<Standing> = None;
-    for (&from, &index) in &timeline {
+    let mut ended = Vec::new();
+    let mut running: Option<(Standing, Timestamp)> = None;
+    let lifespan = |(run, recorded): (Standing, Timestamp), observed| Lifespan {
+        since: run.since,
+        recorded,
+        observed,
+    };
+    for (&from, &(first, index)) in &timeline {
         if from.wallclock() > now || from.wallclock() >= until {
             break;
         }
         let version = &versions[index];
-        if let Some(run) = &mut running {
+        if let Some((run, recorded)) = &mut running {
             if tracked.same(&versions[run.confirmed_by], version) {
                 run.confirmed_by = index;
                 continue;
             }
-            observations.push(Observation::event(from.wallclock() - run.since.wallclock()));
+            let lasted = from.wallclock() - run.since.wallclock();
+            ended.push(lifespan((*run, *recorded), Observation::event(lasted)));
         }
-        running = tracked.stated(version).then_some(Standing {
-            since: from,
-            confirmed_by: index,
-        });
+        running = tracked.stated(version).then_some((
+            Standing {
+                since: from,
+                confirmed_by: index,
+            },
+            versions[first].temporal.transaction_time().start(),
+        ));
     }
     if let Some(run) = running {
-        let since = run.since.wallclock();
-        observations.push(if until <= now {
+        let since = run.0.since.wallclock();
+        let observed = if until <= now {
             Observation::event(until - since)
         } else {
             Observation::censored(now - since)
-        });
+        };
+        ended.push(lifespan(run, observed));
     }
-    (observations, running.filter(|_| gone_from.is_none()))
+    let standing = running.filter(|_| gone_from.is_none()).map(|run| run.0);
+    (ended, standing)
+}
+
+/// What `versions`, one entity's history from its first write, says about
+/// `cohort` as of valid time `now`. `is_erased` marks a value that can no longer
+/// be compared.
+pub(super) fn measure(
+    versions: &[VersionInfo],
+    cohort: &Cohort,
+    now: i64,
+    is_erased: impl Fn(&PropertyValue) -> bool,
+) -> Measured {
+    let key = match cohort {
+        Cohort::NodeProperty { key, .. } => Some(key.as_str()),
+        Cohort::NodeLabel(_) | Cohort::EdgeType(_) => None,
+    };
+    let mut erased = 0;
+    let mut skip = HashSet::new();
+    for (name, value) in versions.iter().flat_map(|v| v.properties.iter()) {
+        if skip.contains(name) {
+            continue;
+        }
+        if GLOBAL_INTERNER.resolve_with(*name, is_reserved_property_key) != Some(false) {
+            skip.insert(*name);
+        } else if is_erased(value) {
+            skip.insert(*name);
+            let measured =
+                key.is_none_or(|k| GLOBAL_INTERNER.resolve_with(*name, |n| n == k) == Some(true));
+            if measured {
+                erased += 1;
+                if key.is_some() {
+                    return Measured {
+                        erased,
+                        ..Measured::default()
+                    };
+                }
+            }
+        }
+    }
+    let (lifespans, standing) = lifespans(versions, &Tracked { key, skip }, now);
+    Measured {
+        lifespans,
+        standing,
+        erased,
+    }
 }
 
 /// When a fact confirmed at age `confirmed` falls to `floor`, as an age, and
@@ -289,34 +370,11 @@ impl<'q> Scheduler<'q> {
                 .retain(|v| v.temporal.transaction_time().start() <= as_of);
         }
         let versions = &history.versions;
-        let key = match &self.query.cohort {
-            Cohort::NodeProperty { key, .. } => Some(key.as_str()),
-            Cohort::NodeLabel(_) | Cohort::EdgeType(_) => None,
-        };
-
-        let mut skip = HashSet::new();
-        for (name, value) in versions.iter().flat_map(|v| v.properties.iter()) {
-            if skip.contains(name) {
-                continue;
-            }
-            if GLOBAL_INTERNER.resolve_with(*name, is_reserved_property_key) != Some(false) {
-                skip.insert(*name);
-            } else if is_erased(value) {
-                skip.insert(*name);
-                let measured = key
-                    .is_none_or(|k| GLOBAL_INTERNER.resolve_with(*name, |n| n == k) == Some(true));
-                if measured {
-                    self.erased += 1;
-                    if key.is_some() {
-                        return;
-                    }
-                }
-            }
-        }
-
-        let (observations, standing) = lifespans(versions, &Tracked { key, skip }, self.now);
-        self.observations.extend(observations);
-        if let Some(standing) = standing {
+        let measured = measure(versions, &self.query.cohort, self.now, is_erased);
+        self.erased += measured.erased;
+        self.observations
+            .extend(measured.lifespans.iter().map(|l| l.observed));
+        if let Some(standing) = measured.standing {
             let version = &versions[standing.confirmed_by];
             self.standing.push((
                 LineageRef::new(entity, version.version_id),

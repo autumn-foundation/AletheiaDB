@@ -31,6 +31,16 @@
 //!   node over ranges at, inside, before and after the history, plus as-of
 //!   searches and drift scans. Two builds that print the same digest gave the
 //!   same answers. Times are digested as snapshot numbers.
+//! - `recall`: compares as-of searches with a scan of the harness's own write
+//!   log. Prints recall@10, and the hits that are wrong for their time: a
+//!   node with no vector then, or the score of another vector.
+//!
+//! `LEDGER_SET=search` replaces the audit session with as-of searches only,
+//! an incident review: 5 questions, each at its own past time (`0`), and 20
+//! questions about one past time (`1`). `2` is not in the mix: it asks
+//! `LEDGER_REPEAT` questions about one past time, to find where a snapshot
+//! has had enough searches to pay for an HNSW. `run` prints how many snapshot
+//! HNSWs the searches built.
 //!
 //! ```text
 //! cargo build --profile bench --example ledger_vector_history_workload
@@ -42,8 +52,10 @@
 //!
 //! Env vars: `LEDGER_NODES` (default 2000), `LEDGER_DIMS` (default 128),
 //! `LEDGER_COMMITS` (default 3000), `LEDGER_QUERY_ITERS` (default 10),
-//! `LEDGER_ONLY` (`0`..`3`: run one step of the session only).
-//! Baselines and results: `docs/performance/ledger/vector-history.md`.
+//! `LEDGER_ONLY` (`0`..`3`: run one step of the session only), `LEDGER_SET`,
+//! `LEDGER_REPEAT` (default 100).
+//! Baselines and results: `docs/performance/ledger/vector-history.md` and
+//! `docs/performance/ledger/asof-vector-search.md`.
 
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::temporal::{TimeRange, Timestamp, time};
@@ -312,6 +324,114 @@ fn run_queries(fx: &Fixture, iters: usize, only: Option<usize>) -> usize {
     rows
 }
 
+/// Searches at different past times, and searches at one past time.
+const REVIEW_MOMENTS: usize = 5;
+const REVIEW_QUESTIONS: usize = 20;
+
+/// The `LEDGER_SET=search` session. Not inlined, and named so that
+/// `--toggle-collect='*run_queries*'` finds it too.
+#[inline(never)]
+fn run_queries_as_of(fx: &Fixture, iters: usize, only: Option<usize>, repeat: usize) -> usize {
+    let search = |probe: usize, at: Timestamp| {
+        fx.db
+            .find_similar_as_of_in(PROPERTY, &fx.question(probe), 10, at)
+            .expect("find_similar_as_of_in")
+            .len()
+    };
+    let mut rows = 0;
+    for i in 0..iters {
+        // What did we know at each of these moments?
+        if only.is_none_or(|o| o == 0) {
+            for m in 0..REVIEW_MOMENTS {
+                rows += search(i * 37 + m, fx.at(2 * m + 1, 2 * REVIEW_MOMENTS));
+            }
+        }
+        // Many questions about the moment of the incident.
+        if only.is_none_or(|o| o == 1) {
+            for q in 0..REVIEW_QUESTIONS {
+                rows += search(i * 41 + q, fx.at(3, 4));
+            }
+        }
+        if only == Some(2) {
+            for q in 0..repeat {
+                rows += search(i * 43 + q, fx.at(3, 4));
+            }
+        }
+    }
+    rows
+}
+
+/// Compares as-of searches with a scan of the write log.
+fn recall(fx: &Fixture) {
+    const K: usize = 10;
+    const MOMENTS: usize = 12;
+    const QUESTIONS: usize = 8;
+    let snapshots = snapshot_times(fx);
+    let mut state: BTreeMap<NodeId, Arc<[f32]>> = BTreeMap::new();
+    let mut applied = 0;
+    let (mut found, mut wanted, mut worst, mut wrong) = (0_usize, 0_usize, K, 0_usize);
+    for m in 0..MOMENTS {
+        let at = fx.at(m + 1, MOMENTS);
+        // The search answers from the newest snapshot at or before `at`.
+        let Some(shown) = snapshots.partition_point(|t| *t <= at).checked_sub(1) else {
+            continue;
+        };
+        let commits = fx.log.partition_point(|c| c.before < snapshots[shown]);
+        for commit in &fx.log[applied..commits] {
+            for (node, vector) in &commit.vectors {
+                match vector {
+                    Some(v) => state.insert(*node, Arc::clone(v)),
+                    None => state.remove(node),
+                };
+            }
+        }
+        applied = commits;
+        for q in 0..QUESTIONS {
+            let question = fx.question(m * QUESTIONS + q);
+            let mut truth: Vec<(NodeId, f32)> = state
+                .iter()
+                .map(|(node, v)| (*node, cosine_similarity(&question, v).expect("cosine")))
+                .collect();
+            truth.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            truth.truncate(K);
+            let hits = fx
+                .db
+                .find_similar_as_of_in(PROPERTY, &question, K, at)
+                .expect("find_similar_as_of_in");
+            let got = truth
+                .iter()
+                .filter(|(node, _)| hits.iter().any(|(hit, _)| hit == node))
+                .count();
+            found += got;
+            wanted += truth.len();
+            worst = worst.min(got);
+            wrong += hits
+                .iter()
+                .filter(|(node, score)| {
+                    state.get(node).is_none_or(|v| {
+                        (cosine_similarity(&question, v).expect("cosine") - score).abs() > 1e-4
+                    })
+                })
+                .count();
+        }
+    }
+    println!(
+        "recall: searches={} recall@{K}={:.4} worst={worst}/{K} wrong_hits={wrong} live={} builds={}",
+        MOMENTS * QUESTIONS,
+        found as f64 / wanted as f64,
+        state.len(),
+        hnsw_builds(fx)
+    );
+}
+
+/// Snapshot HNSWs built since the database was made.
+fn hnsw_builds(fx: &Fixture) -> u64 {
+    fx.db
+        .temporal_vector_tier_stats(PROPERTY)
+        .expect("temporal vector index")
+        .hnsw_builds
+}
+
 /// Time ranges that start or end on, between, before and after snapshots.
 fn ranges(fx: &Fixture, snapshots: &[Timestamp]) -> Vec<TimeRange> {
     let n = snapshots.len();
@@ -480,12 +600,21 @@ fn main() {
     match std::env::var("LEDGER_MODE").as_deref() {
         Ok("verify") => verify(&fx),
         Ok("dump") => dump(&fx),
+        Ok("recall") => recall(&fx),
         _ => {
             let only = std::env::var("LEDGER_ONLY")
                 .ok()
                 .and_then(|s| s.parse().ok());
-            let rows = run_queries(&fx, iters, only);
-            println!("rows={rows} nodes={nodes} dims={dims} commits={commits} iters={iters}");
+            let rows = if std::env::var("LEDGER_SET").as_deref() == Ok("search") {
+                run_queries_as_of(&fx, iters, only, env_usize("LEDGER_REPEAT", 100))
+            } else {
+                run_queries(&fx, iters, only)
+            };
+            println!(
+                "rows={rows} nodes={nodes} dims={dims} commits={commits} iters={iters} \
+                 hnsw_builds={}",
+                hnsw_builds(&fx)
+            );
         }
     }
 }

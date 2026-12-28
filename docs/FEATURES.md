@@ -1108,6 +1108,12 @@ kind of fact is recorded, corrects a recent count for it, and tells when the win
 will have settled. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#nowcast-how-much-of-last-week-have-i-not-heard-about-yet).
 
+**Volatility shift (experimental, `semantic-temporal`):**
+`volatility_shift(&VolatilityShiftQuery)` answers "is this kind of fact changing
+faster than it used to?". It compares facts of equal age before and after a date
+in valid time, and says whether the difference is larger than chance. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`

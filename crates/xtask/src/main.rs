@@ -238,10 +238,8 @@ enum ReleaseCmd {
         #[arg(long)]
         name: String,
     },
-    /// Publish to crates.io with the committed lockfile.
+    /// Publish to crates.io with the trusted-publishing token and committed lockfile.
     Publish,
-    /// Check the crates.io token is set, naming the secret if not.
-    CheckToken,
     /// Work out the version bump and set the `bump_type` output.
     BumpType {
         /// major, minor, patch, or auto.
@@ -523,9 +521,6 @@ fn release(root: &Path, cmd: ReleaseCmd) -> Result<()> {
         ReleaseCmd::Notes { tag } => release::notes(root, &release::resolve_tag(tag.as_deref())?),
         ReleaseCmd::Asset { target, name } => release::build_asset(root, &target, &name),
         ReleaseCmd::Publish => release::publish(root),
-        ReleaseCmd::CheckToken => {
-            release::check_token(std::env::var("CARGO_REGISTRY_TOKEN").ok().as_deref())
-        }
         ReleaseCmd::BumpType { requested } => release::bump_type(root, &requested).map(|_| ()),
         ReleaseCmd::Version { output } => release::version(root, &output).map(|_| ()),
         ReleaseCmd::Edge(cmd) => edge(root, cmd),

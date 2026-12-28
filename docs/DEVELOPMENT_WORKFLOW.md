@@ -460,7 +460,14 @@ GitHub Actions run on every PR:
 3. Create release PR
 4. After merge, tag release: `git tag v0.x.0`
 5. Push tag: `git push origin v0.x.0`
-6. GitHub Actions builds and publishes to crates.io
+6. GitHub Actions attaches the binaries and publishes the crate through Trusted Publishing.
+
+The `aletheiadb` crate requires Trusted Publishing. Its crates.io configuration
+trusts the `autumn-foundation/AletheiaDB` repository, the `release.yml` workflow,
+and the `crates-io` environment. That environment accepts release tags matching
+`v*.*.*`. The publishing job exchanges its GitHub OIDC identity for a short-lived
+crates.io credential and uses the committed lockfile.
+[crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing)
 
 ### Edge builds
 

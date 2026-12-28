@@ -255,10 +255,9 @@ fn removing_a_property_ends_its_lifespan() {
         key: Some("pop"),
         skip: HashSet::new(),
     };
-    assert_eq!(
-        lifespans(&versions, &tracked, now.wallclock()),
-        (vec![Observation::event(30 * DAY)], None)
-    );
+    let (found, standing) = lifespans(&versions, &tracked, now.wallclock());
+    assert_eq!((found.len(), standing), (1, None));
+    assert_eq!(found[0].observed, Observation::event(30 * DAY));
 }
 
 // ---- scope and bounds --------------------------------------------------
@@ -451,7 +450,8 @@ fn measure(
         key,
         skip: HashSet::new(),
     };
-    let (observations, standing) = lifespans(&history.versions, &tracked, today.wallclock());
+    let (found, standing) = lifespans(&history.versions, &tracked, today.wallclock());
+    let observations = found.iter().map(|l| l.observed).collect();
     (observations, standing, history)
 }
 
