@@ -711,6 +711,7 @@ impl AletheiaDB {
         // Encryption: the durable authority wins, then a pending disable or
         // enable sets the at-rest ciphers (Issue #3616).
         startup::apply_encryption_authority(&mut config)?;
+        startup::resolve_stored_algorithm(&mut config)?;
         startup::resolve_key_derivation(&mut config)?;
         config.encryption.algorithm = config
             .crypto_profile
@@ -720,6 +721,8 @@ impl AletheiaDB {
         config.crypto_profile.check_config(&config).into_result()?;
         let resume = startup::resolve_resume_ciphers(&mut config)?;
         let keys = startup::AtRestKeys::build(&config)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        startup::check_keys_match_files(&config, &keys)?;
 
         let persistence = startup::PersistenceParts::build(&config, &resume, &keys);
         let (wal, entries) = startup::open_wal(&config, &resume, &keys, &persistence, &dir_lock)?;

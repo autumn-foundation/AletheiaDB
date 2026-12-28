@@ -20,6 +20,8 @@ use crate::db::AletheiaDB;
 use crate::encryption::EncryptionManager;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::config::EncryptionConfig;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::encryption::factory::{Algorithm, algorithm_from_id};
 use crate::index::temporal::{TemporalIndexConfig, TemporalIndexes};
 use crate::query::planner::Statistics;
 use crate::storage::current::CurrentStorage;
@@ -166,6 +168,31 @@ pub(super) fn apply_encryption_authority(config: &mut AletheiaDBConfig) -> Resul
     Ok(())
 }
 
+/// Resolves `Auto` to the cipher that the index files name (Issue #4272).
+///
+/// `Auto` follows the CPU, so a directory that moved to another CPU type would
+/// be read with the wrong cipher. With no encrypted index file, `Auto` stays.
+pub(super) fn resolve_stored_algorithm(config: &mut AletheiaDBConfig) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if config.encryption.enabled
+        && config.encryption.algorithm == Algorithm::Auto
+        && config.persistence.enabled
+    {
+        let stored = crate::storage::index_persistence::reencrypt::index_algorithm_id_in_dir(
+            &config.persistence.data_dir.join("indexes"),
+        )
+        .map_err(|e| StorageError::PersistenceError(e.to_string()))?
+        .and_then(algorithm_from_id);
+        if let Some(algorithm) = stored {
+            config.encryption.algorithm = algorithm;
+        }
+    }
+    // The ephemeral wasm profile has no stored files.
+    #[cfg(target_arch = "wasm32")]
+    let _ = config;
+    Ok(())
+}
+
 /// Resolves the KDF the database derives its keys with (ADR-0073 Phase 3).
 ///
 /// Runs after the encryption authority applies and before any key is
@@ -275,6 +302,64 @@ impl AtRestKeys {
             provisioned_key_version,
         })
     }
+}
+
+/// Refuses a key or a cipher that does not match the stored data (Issue #4272).
+///
+/// Without this, recovery takes a WAL in which nothing decrypts for a torn
+/// tail and index files that do not decrypt for damaged ones. The open then
+/// succeeds with an empty database, and the next save replaces the index files.
+///
+/// Runs before the WAL opens, so a refused open changes no file. A pending key
+/// change has files under two keys, and its ledger has its own key check.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn check_keys_match_files(config: &AletheiaDBConfig, keys: &AtRestKeys) -> Result<()> {
+    use crate::storage::index_persistence::reencrypt::any_index_file_decrypts;
+    use crate::storage::wal::segment_reader::{WalCipherProbe, probe_wal_cipher};
+
+    let Some(manager) = &keys.manager else {
+        return Ok(());
+    };
+    let data_dir = &config.persistence.data_dir;
+    if config.persistence.enabled && data_dir.join("rotation.state").exists() {
+        return Ok(());
+    }
+    let refused = match probe_wal_cipher(&config.wal.wal_dir, manager.wal_cipher()) {
+        WalCipherProbe::Matches => return Ok(()),
+        WalCipherProbe::Mismatch {
+            segment,
+            others_match: true,
+        } => {
+            return Err(StorageError::Encryption(format!(
+                "WAL segment {} does not decrypt, but other segments do. It was written with \
+                 another key or another encryption.algorithm. To open the database without the \
+                 writes in it, move this segment and all later ones out of the WAL directory. \
+                 No file was changed",
+                segment.display(),
+            ))
+            .into());
+        }
+        WalCipherProbe::Mismatch { segment, .. } => segment,
+        WalCipherProbe::Unknown if !config.persistence.enabled => return Ok(()),
+        WalCipherProbe::Unknown => {
+            let indexes = data_dir.join("indexes");
+            match any_index_file_decrypts(&indexes, manager.index_cipher())
+                .map_err(|e| StorageError::PersistenceError(e.to_string()))?
+            {
+                Some(false) => indexes,
+                Some(true) | None => return Ok(()),
+            }
+        }
+    };
+    Err(StorageError::Encryption(format!(
+        "nothing in {} decrypts with this key and {}. Either the key is wrong, or \
+         encryption.algorithm is not the cipher that wrote the data. \"auto\" follows the CPU \
+         when no index file names the cipher: for data from another CPU type, set \
+         \"aes-256-gcm\" or \"chacha20-poly1305\". No file was changed",
+        refused.display(),
+        manager.wal_cipher().algorithm_name(),
+    ))
+    .into())
 }
 
 /// The WAL entries that startup needs, sorted by LSN.

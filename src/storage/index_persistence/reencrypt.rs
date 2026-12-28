@@ -490,6 +490,12 @@ impl IndexKeyRotation {
 /// Read only the header bytes of `path` and return its `key_version`, or `None`
 /// for a plaintext file or a file too short to carry a header.
 fn peek_key_version(path: &Path) -> Result<Option<u32>, RotationError> {
+    Ok(peek_enc_header(path)?.map(|h| u32::from_le_bytes([h[6], h[7], h[8], h[9]])))
+}
+
+/// Read the encrypted-index header of `path`, or `None` for a plaintext file or
+/// a file too short to carry one.
+fn peek_enc_header(path: &Path) -> Result<Option<[u8; ENC_HEADER_LEN]>, RotationError> {
     use std::io::Read;
     let mut header = [0u8; ENC_HEADER_LEN];
     let mut file = std::fs::File::open(path)?;
@@ -507,7 +513,7 @@ fn peek_key_version(path: &Path) -> Result<Option<u32>, RotationError> {
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(index_file_key_version(&header[..filled]))
+    Ok(is_encrypted_index(&header[..filled]).then_some(header))
 }
 
 /// The maximum `key_version` stamped across the persisted index files under
@@ -532,6 +538,49 @@ pub(crate) fn max_index_key_version_in_dir(
         }
     }
     Ok(max)
+}
+
+/// The algorithm id in the header of the persisted index files, or `None` when
+/// no index file is encrypted (Issue #4272).
+///
+/// The manifest decides when the files differ: a save writes it last.
+pub(crate) fn index_algorithm_id_in_dir(indexes_dir: &Path) -> Result<Option<u8>, RotationError> {
+    let mut files = Vec::new();
+    if indexes_dir.exists() {
+        collect_index_files(indexes_dir, &mut files)?;
+    }
+    let manifest = indexes_dir.join("manifest.idx");
+    files.sort_by_key(|path| *path != manifest);
+    match files.first() {
+        Some(path) => Ok(peek_enc_header(path)?.map(|h| h[5])),
+        None => Ok(None),
+    }
+}
+
+/// Whether `cipher` decrypts at least one index file under `indexes_dir`, or
+/// `None` when no index file is encrypted (Issue #4272).
+///
+/// One file is enough: a file that fails on its own is damaged, and recovery
+/// handles that. Tries the smallest files first, because an index file can be
+/// very large.
+pub(crate) fn any_index_file_decrypts(
+    indexes_dir: &Path,
+    cipher: &Arc<dyn Cipher>,
+) -> Result<Option<bool>, RotationError> {
+    let mut files = Vec::new();
+    if indexes_dir.exists() {
+        collect_index_files(indexes_dir, &mut files)?;
+    }
+    if files.is_empty() {
+        return Ok(None);
+    }
+    files.sort_by_cached_key(|path| std::fs::metadata(path).map_or(u64::MAX, |m| m.len()));
+    for path in files {
+        if decrypt_index_bytes(&std::fs::read(&path)?, &path, Some(cipher)).is_ok() {
+            return Ok(Some(true));
+        }
+    }
+    Ok(Some(false))
 }
 
 /// Progress of a plaintext → `AEIX` wrap pass (Issue #3616 PR3 enable).

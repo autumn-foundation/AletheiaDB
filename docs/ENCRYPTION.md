@@ -290,22 +290,37 @@ path = "/etc/aletheiadb/master.key"
 
 | Algorithm | When to Use |
 |-----------|-------------|
-| `auto` | **Recommended.** Selects AES-256-GCM on x86/x86_64 with AES-NI hardware, ChaCha20-Poly1305 otherwise. |
+| `auto` | **Recommended.** For a new database, selects AES-256-GCM on x86/x86_64 with AES-NI hardware, ChaCha20-Poly1305 otherwise. |
 | `aes-256-gcm` | Force AES-256-GCM. Best performance on CPUs with AES-NI. |
 | `chacha20-poly1305` | Force ChaCha20-Poly1305. Consistent performance without hardware acceleration. |
 
 Both algorithms provide authenticated encryption (AEAD), ensuring both
 confidentiality and integrity of encrypted data.
 
-> **Name the algorithm if the data directory can move to another CPU type.**
-> `auto` is resolved again at each open. A directory written on x86_64 uses
-> AES-256-GCM, but `auto` on ARM (Apple Silicon, Graviton) selects
-> ChaCha20-Poly1305 and cannot read it. When the WAL has one segment, that open
-> does not fail: the database is empty, and it replaces the index snapshot.
-> Close it, do not write to it, and open it again with
-> `algorithm = "aes-256-gcm"`. A database that `encryption enable` encrypted, or
-> that was restored from an encrypted backup, keeps its algorithm in
-> `encryption.state` and is not affected.
+`auto` applies to a new database. An existing one keeps the cipher that its
+index files name, so an encrypted data directory can move between x86_64 and
+ARM. Before the first index snapshot nothing names the cipher: to move a
+directory that has only a WAL, set the algorithm that wrote it.
+
+### Wrong Key or Cipher
+
+An open with a wrong key, or with an `algorithm` that did not write the data,
+fails and changes no file. Before this check, such an open could succeed with
+an empty database (up to 0.6.0, Issue #4272).
+
+The check reads the WAL first, then the index files:
+
+- A WAL segment in which two or more whole entries are present and none
+  decrypts: the open is refused.
+- No such segment, and no entry that decrypts: the open is refused if there are
+  encrypted index files and none decrypts.
+- Only one entry, which does not decrypt, and no index files: the open
+  succeeds. A crash in the first write of a new database looks the same.
+
+If 0.6.0 or earlier wrote to a directory under the wrong cipher, its WAL has
+segments under two ciphers. The error names the segment. Those writes were
+never readable together with the older data; to open the database without them,
+move that segment and all later ones out of the WAL directory.
 
 ### Programmatic Configuration
 

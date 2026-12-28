@@ -11,7 +11,6 @@ mod state;
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::encryption::config::EncryptionConfig;
-use aletheiadb::encryption::factory::Algorithm;
 use std::path::{Path, PathBuf};
 
 fn compat_dir() -> PathBuf {
@@ -36,14 +35,12 @@ fn releases_needing_a_fixture(changelog: &str, current: &str) -> Vec<String> {
         .collect()
 }
 
-/// The fixtures are AES-256-GCM. The default, `Auto`, picks the cipher from the
-/// CPU of the reader, and picks ChaCha20-Poly1305 on ARM.
+/// The fixtures are AES-256-GCM. The default, `Auto`, must find that in the
+/// files, also on ARM, where it picks ChaCha20-Poly1305 for a new database
+/// (Issue #4272).
 fn encryption(setup: &str) -> EncryptionConfig {
     match setup {
-        "encrypted" => EncryptionConfig {
-            algorithm: Algorithm::Aes256Gcm,
-            ..EncryptionConfig::file_based(compat_dir().join("test-key.hex"))
-        },
+        "encrypted" => EncryptionConfig::file_based(compat_dir().join("test-key.hex")),
         _ => EncryptionConfig::disabled(),
     }
 }

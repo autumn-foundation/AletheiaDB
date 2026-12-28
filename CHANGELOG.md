@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runner disk while it compiled, and the Miri job stopped at its first test but
   reported success. Miri now checks the WAL ring buffer and the vector
   serialization, and fails when it finds a problem.
+- **An encrypted database no longer opens empty with a wrong key or cipher**
+  (Issue #4272). `algorithm = "auto"` followed the CPU, so a directory written
+  on x86_64 and opened on ARM used the wrong cipher. With one WAL segment, that
+  open succeeded with no data, and so did an open with a wrong key. `auto` now
+  uses the cipher that the index files name, and a key or cipher that does not
+  match is an error that changes no file.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in

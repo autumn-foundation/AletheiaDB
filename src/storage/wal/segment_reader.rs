@@ -885,6 +885,86 @@ fn segment_key_version(path: &Path) -> Option<u32> {
     }
 }
 
+/// What the encrypted WAL segments say about a WAL cipher (Issue #4272).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WalCipherProbe {
+    /// The cipher decrypts a frame, and no segment says otherwise.
+    Matches,
+    /// `segment` holds two or more whole frames, and none decrypts.
+    Mismatch {
+        segment: std::path::PathBuf,
+        /// Another segment does decrypt, so the WAL has two keys or ciphers.
+        others_match: bool,
+    },
+    /// No segment holds enough encrypted frames to tell.
+    Unknown,
+}
+
+/// Check `cipher` against the encrypted segments in `wal_dir`, before replay.
+///
+/// Replay takes a final segment in which nothing decrypts for a torn tail, and
+/// keeps nothing. That is right for one frame: a crash tore the first write. It
+/// is wrong for a key or a cipher that does not match. The two differ in what
+/// follows: a torn frame has no whole frame after it, because its missing part
+/// reads as zeros or as the end of the file.
+///
+/// Reads up to the first good frame of each segment. A segment that cannot be
+/// read is left for replay, which reports it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn probe_wal_cipher(
+    wal_dir: &Path,
+    cipher: &Arc<dyn crate::encryption::cipher::Cipher>,
+) -> WalCipherProbe {
+    let mut others_match = false;
+    let mut mismatch = None;
+    for (_, path) in sorted_segment_paths(wal_dir) {
+        match probe_segment_cipher(&path, cipher) {
+            Some(true) => others_match = true,
+            Some(false) => mismatch = mismatch.or(Some(path)),
+            None => {}
+        }
+    }
+    match mismatch {
+        Some(segment) => WalCipherProbe::Mismatch {
+            segment,
+            others_match,
+        },
+        None if others_match => WalCipherProbe::Matches,
+        None => WalCipherProbe::Unknown,
+    }
+}
+
+/// `Some(true)` when a frame of the segment decrypts, `Some(false)` when none of
+/// two or more whole frames does, else `None`.
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_segment_cipher(
+    path: &Path,
+    cipher: &Arc<dyn crate::encryption::cipher::Cipher>,
+) -> Option<bool> {
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() < WAL_HEADER_SIZE as u64 {
+        return None;
+    }
+    let bytes = read_segment_bytes(&file).ok()?;
+    let buffer = &bytes[..];
+    if buffer[..4] != WAL_MAGIC || !is_encrypted_version(buffer[4]) {
+        return None;
+    }
+    let (mut offset, _) = decode_header_layout(buffer[4], buffer).ok()?;
+    let mut failed = 0usize;
+    while let Some(len) = peek_u32(buffer, offset).filter(|&len| len != 0) {
+        let Some(frame) = slice_at(buffer, offset + 4, len as usize) else {
+            break;
+        };
+        if crate::encryption::wal_encryption::decrypt_wal_payload(frame, cipher).is_ok() {
+            return Some(true);
+        }
+        failed += 1;
+        offset += 4 + len as usize;
+    }
+    (failed >= 2).then_some(false)
+}
+
 /// Best-effort maximum-LSN scan of a single segment (see [`max_lsn_in_dir`]).
 ///
 /// Never fails on undecodable entry data — returns the maximum LSN of the

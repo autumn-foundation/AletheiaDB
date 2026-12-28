@@ -18,6 +18,7 @@ mod audit_text_forgery;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
 mod cypher_vector_paging;
+mod encryption_wrong_cipher;
 mod history_flush;
 mod looped_history_reopen;
 #[cfg(feature = "cypher")]
