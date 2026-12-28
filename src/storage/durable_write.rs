@@ -65,7 +65,7 @@ pub(crate) fn write_durable(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
         StorageError::io_error(format!("Failed to publish rotation.state: {e}"))
     })?;
     // Make the rename itself durable.
-    crate::storage::index_persistence::fsync_dir(parent);
+    crate::core::durable_fs::fsync_dir(parent);
     Ok(())
 }
 

@@ -585,6 +585,11 @@ impl FlushCoordinator {
                     e
                 )))
             })?;
+        // Commits fsync only the file. Without its directory entry, a power
+        // loss can drop the whole segment, and acknowledged commits with it.
+        if current_len == 0 {
+            crate::core::durable_fs::fsync_parent_dir(&path);
+        }
 
         // Clone handle for sync
         let sync_file = file.try_clone().map_err(|e| {

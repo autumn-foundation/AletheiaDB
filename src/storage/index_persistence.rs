@@ -212,14 +212,10 @@ pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> Result<()> {
     // though the file's data was fsync'd, resurrecting the old target or leaving
     // no target at all (Issue #488 P0.2). Best-effort: a directory that cannot
     // be fsync'd (e.g. some network filesystems) must not fail the write.
-    if let Some(parent) = path.parent() {
-        fsync_dir(parent);
-    }
+    crate::core::durable_fs::fsync_parent_dir(path);
 
     Ok(())
 }
-
-pub(crate) use crate::core::durable_fs::fsync_dir;
 
 /// Load graph, temporal, and vector indexes in parallel for faster startup.
 ///

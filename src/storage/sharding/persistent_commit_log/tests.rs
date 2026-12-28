@@ -363,3 +363,23 @@ fn test_persistent_log_reports_unreadable_existing_log() {
         .expect_err("a directory in place of the log must fail");
     assert!(matches!(err, CommitLogError::IoError(_)), "{err:?}");
 }
+
+/// A commit decision is durable only when the log's directory entry is
+/// (Issue #4055).
+#[cfg(unix)]
+#[test]
+fn a_new_log_fsyncs_its_directory() {
+    use crate::core::durable_fs::recorder::take;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("commit.log");
+    take();
+    drop(PersistentCommitLog::new(&path, CommitLogConfig::default()).unwrap());
+    let syncs = take();
+    assert_eq!(syncs.len(), 1);
+    assert_eq!(syncs[0].dir, dir.path());
+    assert_eq!(syncs[0].names, ["commit.log"]);
+
+    drop(PersistentCommitLog::new(&path, CommitLogConfig::default()).unwrap());
+    assert_eq!(take(), vec![], "opening an existing log creates nothing");
+}
