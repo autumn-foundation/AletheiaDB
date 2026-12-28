@@ -33,12 +33,25 @@ pub const PR_MUTANTS_PER_SHARD: usize = 7;
 /// they can test in time gets a sample (see [`pr_shards`]).
 pub const PR_MAX_SHARDS: usize = 25;
 
-/// Weekly mode: round-robin shards the whole mutant set is split into.
-pub const TOTAL_SHARDS: u64 = 96;
+/// Weekly mode: round-robin shards the whole mutant set is split into. It
+/// must be a multiple of [`JOBS_PER_WEEK`].
+///
+/// A shard must finish in the 350-minute job limit: a cancelled shard stops
+/// at the same place in the tree each time, so the rest is never tested
+/// (Issue #4268). With 28,547 mutants a shard has 24, about 4.3 hours on the
+/// slowest runner. Raise this number when the weekly report names unfinished
+/// shards.
+pub const TOTAL_SHARDS: u64 = 1_200;
 
 /// Weekly mode: shard jobs per run. The `idx` matrix in mutants.yml must list
 /// `0..JOBS_PER_WEEK`; a test checks it.
 pub const JOBS_PER_WEEK: u64 = 12;
+
+/// Weekly mode: weeks until every shard has run once. Also the distance
+/// between the shards of one week.
+pub const ROTATION_WEEKS: u64 = TOTAL_SHARDS / JOBS_PER_WEEK;
+
+const _: () = assert!(TOTAL_SHARDS.is_multiple_of(JOBS_PER_WEEK));
 
 /// The diff the PR mode mutates.
 pub const DIFF_PATH: &str = "mutants-diff.patch";
@@ -92,17 +105,20 @@ pub const fn epoch_week(unix_seconds: u64) -> u64 {
     unix_seconds / SECONDS_PER_WEEK
 }
 
-/// The first shard of `week`'s window. Consecutive weeks walk through every
-/// shard every `TOTAL_SHARDS / JOBS_PER_WEEK` weeks.
+/// The first shard of `week`. Consecutive weeks walk through every shard
+/// every [`ROTATION_WEEKS`] weeks.
 #[must_use]
 pub const fn start_shard(week: u64) -> u64 {
-    (week * JOBS_PER_WEEK) % TOTAL_SHARDS
+    week % ROTATION_WEEKS
 }
 
-/// The shard job `idx` of a window starting at `start` runs.
+/// The shard job `idx` runs in the week that starts at `start`. The shards of
+/// one week are [`ROTATION_WEEKS`] apart, so together they test every
+/// `ROTATION_WEEKS`-th mutant of the list. Adjacent shards would test groups
+/// of neighbors in a few files.
 #[must_use]
 pub const fn rotating_shard(start: u64, idx: u64) -> u64 {
-    (start + idx) % TOTAL_SHARDS
+    (start + idx * ROTATION_WEEKS) % TOTAL_SHARDS
 }
 
 /// True when a cargo-mutants exit code is a result: 0 all caught, 2 missed
@@ -298,7 +314,7 @@ pub fn shard_summary(out: &Path, shard: u64, idx: u64) -> String {
     text
 }
 
-/// Run weekly job `idx` of the window starting at `start`, then write its
+/// Run weekly job `idx` of the week that starts at shard `start`, then write its
 /// summary whatever the outcome.
 ///
 /// # Errors
