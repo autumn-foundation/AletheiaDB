@@ -28,6 +28,7 @@ mod query_node_labels;
 mod query_null_semantics;
 mod query_range_comparisons;
 mod relationship_rows;
+mod release_compat;
 mod replica_changefeed;
 mod replica_restart_constraints;
 mod scoped_traverse_deleted_edge;

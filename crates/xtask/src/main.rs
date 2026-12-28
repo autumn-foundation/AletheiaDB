@@ -252,6 +252,12 @@ enum ReleaseCmd {
         #[arg(long, default_value = "version")]
         output: String,
     },
+    /// Write the compat fixture of a published release: the data directory
+    /// that later builds must open.
+    CompatFixture {
+        /// The published version, such as `0.6.0`.
+        version: String,
+    },
     /// The rolling `edge` prerelease of trunk (ADR-0075).
     #[command(subcommand)]
     Edge(EdgeCmd),
@@ -523,6 +529,7 @@ fn release(root: &Path, cmd: ReleaseCmd) -> Result<()> {
         ReleaseCmd::Publish => release::publish(root),
         ReleaseCmd::BumpType { requested } => release::bump_type(root, &requested).map(|_| ()),
         ReleaseCmd::Version { output } => release::version(root, &output).map(|_| ()),
+        ReleaseCmd::CompatFixture { version } => release::compat::write_fixture(root, &version),
         ReleaseCmd::Edge(cmd) => edge(root, cmd),
     }
 }

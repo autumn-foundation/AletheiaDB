@@ -41,6 +41,7 @@ __pycache__
 
 # Test artifacts
 *.log
+!/tests/fixtures/compat/**/*.log
 /test_data
 /data
 
