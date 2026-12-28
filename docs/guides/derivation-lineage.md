@@ -249,7 +249,7 @@ empty slice) reproduces today's behavior exactly.
   immutable and survive supersession/retraction within a process, but do **not
   yet survive a process restart**. Rehydrating lineage from a persisted log is a
   tracked follow-up; the record shape is deliberately serialisation-friendly for
-  that work. This mirrors the honest attribution caveat in #3427.
+  that work.
 - **Cold tier**: reference validation and status resolution consult hot-tier
   history and current state; a source version already cold-migrated is not
   resolvable for a *new* declaration until it is warmed.

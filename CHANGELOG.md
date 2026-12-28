@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The daemon records which API key made a write.** `aletheia-daemon` checked
+  the key and then stored the version without `provenance.principal`, on every
+  write route and `/mcp` write tool, so history and a signed audit export could
+  not say who made a change. Creates, updates, deletes and retracts now carry
+  the key's name, as on the stdio MCP server. Versions already stored stay
+  without one.
+- `apply_batch` records the caller on the nodes and edges that it deletes. No
+  MCP server did.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in

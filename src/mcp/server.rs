@@ -744,6 +744,22 @@ impl AletheiaMcpServer {
         }
     }
 
+    /// This server, acting for one caller whose key the transport has already
+    /// verified.
+    ///
+    /// A server that shares one instance between callers uses this for each
+    /// request: the clone keeps the shared cursors, limits and in-flight
+    /// count, stamps `principal` on what it writes, and checks its role like
+    /// [`with_auth`](Self::with_auth) does. The key is not verified again, so
+    /// do not keep the clone after the request.
+    #[must_use]
+    pub fn for_principal(&self, principal: Principal) -> Self {
+        Self {
+            auth: SessionAuth::Verified(principal),
+            ..self.clone()
+        }
+    }
+
     /// The verified session principal, if any.
     ///
     /// Re-verifies the session credential against the store, so a revoked
