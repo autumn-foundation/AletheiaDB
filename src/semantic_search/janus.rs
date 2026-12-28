@@ -34,7 +34,7 @@
 #![allow(clippy::collapsible_if)]
 
 use crate::AletheiaDB;
-use crate::core::error::Result;
+use crate::core::error::{Result, existing_node};
 use crate::core::id::NodeId;
 
 /// The result of a Janus analysis.
@@ -83,7 +83,9 @@ impl<'a> JanusDetector<'a> {
         for edge_id in edges {
             let neighbor_id = self.db.get_edge_target(edge_id)?;
             // Get neighbor node
-            let neighbor = self.db.get_node(neighbor_id)?;
+            let Some(neighbor) = existing_node(self.db.get_node(neighbor_id))? else {
+                continue; // orphaned edge
+            };
             #[allow(clippy::collapsible_if)]
             if let Some(prop) = neighbor.get_property(property) {
                 if let Some(vec) = prop.as_vector() {

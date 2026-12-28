@@ -49,7 +49,7 @@
 //! ```
 
 use crate::AletheiaDB;
-use crate::core::error::{Error, Result};
+use crate::core::error::{Error, Result, existing_node};
 use crate::core::id::NodeId;
 use crate::core::vector::cosine_similarity;
 use std::cmp::Ordering;
@@ -305,7 +305,9 @@ impl<'a> SemanticNavigator<'a> {
                 let neighbor = self.db.get_edge_target(edge_id)?;
 
                 // Calculate tentative_g_score
-                let neighbor_node = self.db.get_node(neighbor)?;
+                let Some(neighbor_node) = existing_node(self.db.get_node(neighbor))? else {
+                    continue; // orphaned edge
+                };
                 let neighbor_vec = neighbor_node
                     .properties
                     .get(vector_prop)

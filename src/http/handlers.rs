@@ -17,6 +17,7 @@
 
 use crate::api::transaction::WriteOps;
 use crate::auth::AccessClass;
+use crate::core::error::existing_node;
 use crate::core::{Node, NodeId};
 use crate::http::auth::AuthContext;
 use crate::http::config::{
@@ -545,13 +546,17 @@ async fn handle_find_neighbors(
             .chain(incoming_iter)
             .flatten()
             .filter(|&neighbor_id| seen_ids.insert(neighbor_id))
+            // An orphaned edge leads to a deleted node, which takes no place
+            // in the page (Issue #4263).
+            .filter(|&neighbor_id| db.current.contains_node(neighbor_id.as_u64()))
             .skip(offset_val)
             .take(scan_limit);
 
         for neighbor_id in combined_iter {
-            let node = db
-                .get_node(neighbor_id)
-                .map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
+            let node = existing_node(db.get_node(neighbor_id))
+                .map_err(|e| AletheiaHttpError::from_db_error(&e))?;
+            // Deleted since the check above.
+            let Some(node) = node else { continue };
             // Issue #3348: keep only neighbor nodes whose provenance passes.
             if let Some(filter) = &prov_filter
                 && !filter.matches(node_provenance(&db, &node).as_ref())

@@ -20,7 +20,7 @@
 //! - **Ambiguity Resolution**: Disambiguate "Apple" (Fruit) vs "Apple" (Tech) by checking which cluster lights up.
 
 use crate::AletheiaDB;
-use crate::core::error::Result;
+use crate::core::error::{Result, existing_node};
 use crate::core::id::NodeId;
 use crate::core::vector::ops::cosine_similarity;
 use std::collections::HashMap;
@@ -137,7 +137,9 @@ impl<'a> TelepathyEngine<'a> {
                     let target = edge.target;
 
                     // Calculate semantic weight
-                    let target_vec = get_vector(target)?;
+                    let Some(target_vec) = existing_node(get_vector(target))? else {
+                        continue; // orphaned edge
+                    };
 
                     let weight = match (&source_vec, &target_vec) {
                         (Some(a), Some(b)) => {

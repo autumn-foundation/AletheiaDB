@@ -23,6 +23,7 @@ mod looped_history_reopen;
 #[cfg(feature = "cypher")]
 mod order_by_alias;
 mod ordered_property_index;
+mod orphaned_edge_reads;
 mod persist_on_shutdown;
 mod query_float_equality;
 mod query_node_labels;

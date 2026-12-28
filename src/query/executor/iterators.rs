@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[cfg(feature = "observability")]
 use tracing;
 
-use crate::core::error::Result;
+use crate::core::error::{Result, existing_node};
 use crate::core::graph::Node;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{NAMESPACE_KEY, NamespaceScope, ResolvedScope};
@@ -1848,8 +1848,8 @@ impl TraversalIterator {
     /// Fetch the traversal target node, reconstructed at the query's bi-temporal
     /// coordinate under a temporal context (Issue #3622 F3), or current state
     /// otherwise. `Ok(None)` means the node is not valid/visible at the
-    /// coordinate and the row must be skipped (openCypher #3225); other errors
-    /// propagate.
+    /// coordinate, or is deleted and left an orphaned edge (Issue #4263), and
+    /// the row must be skipped (openCypher #3225); other errors propagate.
     fn fetch_target_node(&self, node_id: NodeId) -> Result<Option<Node>> {
         match self.temporal_context {
             Some((valid_time, tx_time)) => {
@@ -1863,7 +1863,20 @@ impl TraversalIterator {
                     Err(e) => Err(e),
                 }
             }
-            None => self.current.get_node(node_id).map(Some),
+            None => existing_node(self.current.get_node(node_id)),
+        }
+    }
+
+    /// Whether `node_id` exists at the traversal's coordinate, without a read
+    /// of its properties. The edges of a node that does not exist lead nowhere.
+    fn node_exists(&self, node_id: NodeId) -> bool {
+        match self.temporal_context {
+            Some((valid_time, tx_time)) => self
+                .historical
+                .read()
+                .find_node_version_at_time(node_id, valid_time, tx_time)
+                .is_some(),
+            None => self.current.contains_node(node_id.as_u64()),
         }
     }
 
@@ -2048,8 +2061,9 @@ impl ResultIterator for TraversalIterator {
                 // Expansion and yielding are INDEPENDENT so a range like `*1..3`
                 // both emits intermediate-depth nodes AND keeps exploring to the
                 // maximum depth. First expand (if we have not reached the max
-                // depth), enqueuing unvisited neighbors one hop deeper.
-                if current_depth < self.depth {
+                // depth), enqueuing unvisited neighbors one hop deeper. The
+                // input row already proves that the start node exists.
+                if current_depth < self.depth && (current_depth == 0 || self.node_exists(node_id)) {
                     // Borrow the scratch buffer out of `self` for the loop
                     // (the loop body needs `&mut self`), then hand it back
                     // with its capacity for the next expansion.
@@ -2115,7 +2129,8 @@ impl ResultIterator for TraversalIterator {
                     // predicate in one WHERE see mutually consistent state. A
                     // node not valid at the coordinate is excluded (openCypher
                     // #3225: a node no longer valid there does not continue the
-                    // traversal). Current-state traversal is unchanged.
+                    // traversal). A deleted node that kept its edges is
+                    // excluded in the same way (Issue #4263).
                     let node = match self.fetch_target_node(node_id) {
                         Ok(Some(node)) => node,
                         Ok(None) => continue,

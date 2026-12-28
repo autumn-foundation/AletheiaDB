@@ -112,6 +112,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `namespace`, tested every node of the namespace. It now reads the label index
   when that is cheaper. On 10,000 nodes, a page of a label that 1% of them have
   runs 81% fewer instructions. The results are the same.
+- **A deleted node no longer fails every query that reaches it** (Issue #4263). A
+  plain `delete_node` or `bulk_delete_nodes` keeps the edges of the node. A
+  current-state hop over such an edge failed the whole query with "Node not
+  found", and HTTP `find_neighbors` answered 500. Both now leave the deleted node
+  out and return the live ones, as `AS OF` now did. A variable-length hop no
+  longer goes through a deleted node, now or at a past time. `SemanticPathfinder`
+  and the navigator, synapse, janus, telepathy and gestalt searches
+  follow the same rule.
 
 ## [0.6.0] - 2026-12-27
 
