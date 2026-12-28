@@ -12,7 +12,7 @@
 //! The rules and their limits are in
 //! `docs/plans/2026-12-25-recheck-schedule.md`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
     Cohort, DEFAULT_STALENESS_LIMIT, HalfLifeOptions, KmCurve, Observation, VolatilityStats,
@@ -275,6 +275,73 @@ fn lifespans(
     (ended, standing)
 }
 
+/// Keys no comparison may use, engine bookkeeping and erased values, and those of
+/// them that were erased.
+fn incomparable(
+    versions: &[VersionInfo],
+    is_erased: impl Fn(&PropertyValue) -> bool,
+) -> (HashSet<InternedString>, Vec<InternedString>) {
+    let mut skip = HashSet::new();
+    let mut erased = Vec::new();
+    for (name, value) in versions.iter().flat_map(|v| v.properties.iter()) {
+        if skip.contains(name) {
+            continue;
+        }
+        if GLOBAL_INTERNER.resolve_with(*name, is_reserved_property_key) != Some(false) {
+            skip.insert(*name);
+        } else if is_erased(value) {
+            skip.insert(*name);
+            erased.push(*name);
+        }
+    }
+    (skip, erased)
+}
+
+/// What one entity's history says about each of its properties.
+#[derive(Debug, Default)]
+pub(super) struct MeasuredProperties {
+    /// Each property by name, with its lifespans and the value that stands now.
+    pub(super) properties: Vec<(String, Vec<Lifespan>, Option<Standing>)>,
+    /// Valid time at which the entity was deleted or retracted, if it was.
+    pub(super) gone_from: Option<i64>,
+    /// Properties left out because a crypto-shred erasure means their values
+    /// cannot be compared.
+    pub(super) erased: usize,
+}
+
+/// [`measure`] for every property of the entity.
+pub(super) fn measure_properties(
+    versions: &[VersionInfo],
+    now: i64,
+    is_erased: impl Fn(&PropertyValue) -> bool,
+) -> MeasuredProperties {
+    let (skip, erased) = incomparable(versions, is_erased);
+    let keys: BTreeSet<String> = versions
+        .iter()
+        .flat_map(|v| v.properties.iter())
+        .filter(|(name, _)| !skip.contains(name))
+        .filter_map(|(name, _)| GLOBAL_INTERNER.resolve_with(*name, str::to_owned))
+        .collect();
+    let mut tracked = Tracked { key: None, skip };
+    let (record, _) = lifespans(versions, &tracked, now);
+    // The last run of the whole record only ends with the entity.
+    let gone_from = record
+        .last()
+        .filter(|last| !last.observed.censored)
+        .map(|last| last.since.wallclock() + last.observed.duration_micros);
+    let mut properties = Vec::with_capacity(keys.len());
+    for key in &keys {
+        tracked.key = Some(key);
+        let (lifespans, standing) = lifespans(versions, &tracked, now);
+        properties.push((key.clone(), lifespans, standing));
+    }
+    MeasuredProperties {
+        properties,
+        gone_from,
+        erased: erased.len(),
+    }
+}
+
 /// What `versions`, one entity's history from its first write, says about
 /// `cohort` as of valid time `now`. `is_erased` marks a value that can no longer
 /// be compared.
@@ -288,28 +355,16 @@ pub(super) fn measure(
         Cohort::NodeProperty { key, .. } => Some(key.as_str()),
         Cohort::NodeLabel(_) | Cohort::EdgeType(_) => None,
     };
-    let mut erased = 0;
-    let mut skip = HashSet::new();
-    for (name, value) in versions.iter().flat_map(|v| v.properties.iter()) {
-        if skip.contains(name) {
-            continue;
-        }
-        if GLOBAL_INTERNER.resolve_with(*name, is_reserved_property_key) != Some(false) {
-            skip.insert(*name);
-        } else if is_erased(value) {
-            skip.insert(*name);
-            let measured =
-                key.is_none_or(|k| GLOBAL_INTERNER.resolve_with(*name, |n| n == k) == Some(true));
-            if measured {
-                erased += 1;
-                if key.is_some() {
-                    return Measured {
-                        erased,
-                        ..Measured::default()
-                    };
-                }
-            }
-        }
+    let (skip, erased) = incomparable(versions, is_erased);
+    let measured = |name: &InternedString| {
+        key.is_none_or(|k| GLOBAL_INTERNER.resolve_with(*name, |n| n == k) == Some(true))
+    };
+    let erased = erased.iter().filter(|name| measured(name)).count();
+    if key.is_some() && erased > 0 {
+        return Measured {
+            erased,
+            ..Measured::default()
+        };
     }
     let (lifespans, standing) = lifespans(versions, &Tracked { key, skip }, now);
     Measured {

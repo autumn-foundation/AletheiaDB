@@ -151,10 +151,12 @@ use crate::core::namespace::is_reserved_property_key;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{Timestamp, time};
 
+pub mod loose_ends;
 pub mod nowcast;
 pub mod recheck;
 pub mod shift;
 
+pub use loose_ends::{Companion, LooseEnd, LooseEnds, LooseEndsQuery};
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
 pub use shift::{ShiftPeriod, ShiftVerdict, VolatilityShift, VolatilityShiftQuery};
@@ -1158,12 +1160,7 @@ impl AletheiaDB {
     /// - A storage error if a version's properties cannot be rebuilt.
     pub fn nowcast(&self, query: &NowcastQuery) -> Result<Nowcast> {
         validate_scan(&query.cohort, &query.options)?;
-        // Nothing is known of what will be recorded by a future time.
-        let now = analysis_now_us(None);
-        let now = query
-            .options
-            .as_of_transaction_time
-            .map_or(now, |t| t.wallclock().min(now));
+        let now = known_until(&query.options);
         query.validate(now)?;
         let mut caster = nowcast::Caster::new(query, now);
         (caster.sampled, caster.entities_skipped) =
@@ -1193,18 +1190,44 @@ impl AletheiaDB {
     /// - A storage error if a version's properties cannot be rebuilt.
     pub fn volatility_shift(&self, query: &VolatilityShiftQuery) -> Result<VolatilityShift> {
         validate_scan(&query.cohort, &query.options)?;
-        // Nothing is known of what will change by a future time.
-        let now = analysis_now_us(None);
-        let now = query
-            .options
-            .as_of_transaction_time
-            .map_or(now, |t| t.wallclock().min(now));
+        let now = known_until(&query.options);
         let mut comparer = shift::Comparer::new(query, now)?;
         (comparer.sampled, comparer.entities_skipped) =
             self.each_history(&query.cohort, &query.options, |_, history, is_erased| {
                 comparer.add(history, is_erased)
             })?;
         Ok(comparer.finish())
+    }
+
+    /// List the properties that should have changed by now because another one
+    /// did: the work email still on record after the employer changed.
+    ///
+    /// Which properties change together is learned from the history of the
+    /// cohort. To settle one that is still right, write its value again. See
+    /// [`loose_ends`](mod@loose_ends) for the rules and their limits.
+    ///
+    /// Reads across namespaces, and rebuilds the history of every entity in the
+    /// cohort, also with [`LooseEndsQuery::entity`] set. It reads every property
+    /// on its own, so it costs several times a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a property cohort or an empty cohort name, a
+    ///   `window` that is shorter than a microsecond or reaches past the end of
+    ///   representable time, a `min_share` outside `(0, 1]`, a `min_lift` that is
+    ///   not a number of at least 1, or a zero `limit`, `min_events` or
+    ///   `max_entities`.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn loose_ends(&self, query: &LooseEndsQuery) -> Result<LooseEnds> {
+        validate_scan(&query.cohort, &query.options)?;
+        let mut finder = loose_ends::Finder::new(query, known_until(&query.options))?;
+        (finder.sampled, finder.entities_skipped) = self.each_history(
+            &query.cohort,
+            &query.options,
+            |entity, history, is_erased| finder.add(entity, history, is_erased),
+        )?;
+        finder.finish()
     }
 
     /// Hand `visit` the complete history of each entity in the cohort, and a
@@ -1423,6 +1446,15 @@ fn analysis_now_us(as_of: Option<Timestamp>) -> i64 {
         Some(t) => t.wallclock(),
         None => time::now().wallclock(),
     }
+}
+
+/// [`analysis_now_us`] for an analysis that cannot forecast: nothing is known of
+/// what will happen by a future `as_of`, so one reads as now.
+fn known_until(options: &HalfLifeOptions) -> i64 {
+    let now = analysis_now_us(None);
+    options
+        .as_of_transaction_time
+        .map_or(now, |t| t.wallclock().min(now))
 }
 
 /// The label/type/property-label string a cohort scopes to.

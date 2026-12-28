@@ -33,6 +33,9 @@ These read-only products fall out of that one measurement:
 - **Volatility shifts** (`volatility_shift`) — whether facts change faster, or
   slower, since a date. See
   [below](#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
+- **Loose ends** (`loose_ends`) — which facts stayed as they were when a fact that
+  usually changes with them did. See
+  [below](#loose-ends-which-facts-should-have-changed-with-this-one).
 
 It is a **pure read** over already-stored history: no writes, no storage-format
 change. Its result is fully determined by `(cohort, options, as-of transaction
@@ -221,6 +224,44 @@ if shift.verdict == ShiftVerdict::Faster {
 It reads across namespaces and costs as much as a cold `knowledge_half_life`. The
 rules and limits are in the [design plan](../plans/2026-12-27-volatility-shift.md).
 
+## Loose ends: which facts should have changed with this one?
+
+Alice's employer changes. Her work email stays on record, and no age-based read calls
+it stale: it is as old as it was yesterday. The history of everyone else shows that a
+new employer comes with a new email. Loose ends learns such pairs and lists what was
+left behind:
+
+```rust
+use aletheiadb::core::id::EntityId;
+use aletheiadb::experimental::temporal::half_life::{Cohort, LooseEndsQuery};
+
+let query = LooseEndsQuery::new(Cohort::NodeLabel("Person".into()))
+    .for_entity(EntityId::Node(alice));
+for end in db.loose_ends(&query)?.items {
+    // end.property: "email"; end.because: "employer"; end.share: 0.9
+    // end.due_by: until then the change may still be on its way
+}
+```
+
+- Leave out `for_entity` to list everything left behind in the cohort, latest change
+  first.
+- `companions` holds the pairs that were found, with their counts. By default a pair
+  needs 20 changes, 80% of them with a change of the other property within 30 days, and
+  twice the share that any other moment has (`background`). That last test keeps out a
+  property that changes all the time.
+- **To settle a loose end that is still right, write its value again in an update that
+  changes nothing else.** An update is a patch, so a value written along with a changed
+  one reads as carried over.
+- Pick a `window` that is short compared to how often the properties change. If a price
+  changes monthly, a 30-day window catches one at any moment and shows nothing.
+- It learns from what was recorded. If nobody ever updates the email, there is no pair
+  to find.
+
+It reads across namespaces. It rebuilds the history of the whole cohort, also for one
+entity: 10,000 nodes with 20 properties and 5 updates each took 0.7 seconds, against 0.1
+for `knowledge_half_life`. The rules and limits are in the
+[design plan](../plans/2026-12-28-loose-ends.md).
+
 ## Semantics & caveats
 
 - Cohort statistics are computed once per `(cohort, as-of)` and served from a
@@ -236,7 +277,8 @@ rules and limits are in the [design plan](../plans/2026-12-27-volatility-shift.m
 - Source: `src/experimental/temporal/half_life.rs`,
   `src/experimental/temporal/half_life/recheck.rs`,
   `src/experimental/temporal/half_life/nowcast.rs`,
-  `src/experimental/temporal/half_life/shift.rs`
+  `src/experimental/temporal/half_life/shift.rs`,
+  `src/experimental/temporal/half_life/loose_ends.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)
 - [Belief-Revision Audit](belief-revision.md) — the shared event oracle
 - [Temporal Drift Alarms demo](drift-alarms-demo.md)

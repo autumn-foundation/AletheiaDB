@@ -1118,6 +1118,12 @@ faster than it used to?". It compares facts of equal age before and after a date
 in valid time, and says whether the difference is larger than chance. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
 
+**Loose ends (experimental, `semantic-temporal`):**
+`loose_ends(&LooseEndsQuery)` answers "this fact changed, so which others should have
+changed with it?". It learns which properties of a label or edge type change together,
+and lists those left behind when their companion moved. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#loose-ends-which-facts-should-have-changed-with-this-one).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`
