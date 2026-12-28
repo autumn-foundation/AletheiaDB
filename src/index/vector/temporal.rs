@@ -14,9 +14,9 @@
 //!   reads them through a bounded cache.
 //!
 //! A snapshot is a change record: the vectors that changed since the snapshot
-//! before it. A commit and an open build no HNSW. An as-of search scans a
-//! small snapshot, or builds an HNSW when it first needs one. See
-//! [`SnapshotTierConfig`].
+//! before it. A commit and an open build no HNSW. An as-of search scans the
+//! snapshot. A large snapshot gets an HNSW when enough searches have asked for
+//! it. See [`SnapshotTierConfig`].
 //!
 //! # Snapshot Strategy
 //!
@@ -105,7 +105,7 @@ pub use observer::VectorIndexObserver;
 pub use stats::{MemoryStats, SnapshotInfo, SnapshotTierStats};
 
 // Internal imports
-use search::{CacheKey, CacheValue, SearchCache, Searcher};
+use search::{CacheKey, CacheValue, LargeSearch, SearchCache, Searcher};
 use snapshot::{SnapshotMetadata, VectorState};
 use timeline::{ChangeSet, SnapshotMeta, SnapshotTimeline, StateSource, VectorMap, apply_changes};
 
@@ -696,6 +696,31 @@ impl TemporalVectorIndex {
         len <= self.tiers.exact_search_limit && search::exact_supported(&self.hnsw_config)
     }
 
+    /// True if a snapshot over the exact limit can still be scanned. A limit
+    /// of 0 asks for an HNSW at the first search.
+    fn scans_large(&self) -> bool {
+        self.tiers.exact_search_limit > 0 && search::exact_supported(&self.hnsw_config)
+    }
+
+    /// Position of the first snapshot of the group of `meta`, which is at
+    /// `pos`. The group can have lost its first snapshots to the retention.
+    fn anchor_pos(&self, pos: usize, meta: SnapshotMeta) -> usize {
+        pos - (meta.id % self.config.full_snapshot_interval.max(1)).min(pos)
+    }
+
+    /// True if a range search must scan the state that it holds of a snapshot
+    /// over the exact limit. Counts the scan.
+    fn take_large_scan(&self, timestamp: Timestamp) -> bool {
+        if !self.scans_large() {
+            return false;
+        }
+        let timeline = self.timeline.read();
+        let anchor = timeline
+            .position_of(timestamp)
+            .and_then(|pos| timeline.meta(self.anchor_pos(pos, timeline.meta(pos)?)));
+        anchor.is_some_and(|anchor| self.cache.lock().take_scan(anchor.id))
+    }
+
     /// Build an HNSW of `vectors` and count the build.
     fn build_hnsw<'a>(
         &self,
@@ -725,23 +750,39 @@ impl TemporalVectorIndex {
                 return Ok(None);
             };
             let meta = timeline.meta(pos).ok_or_else(|| missing_snapshot(pos))?;
-            let cached = self.cache.lock().get(CacheKey::Snapshot(meta.id));
-            if let Some(CacheValue::Searcher(s)) = cached {
-                return Ok(Some(s));
+            let small = self.exact_for(meta.len);
+            let cached = match self.cache.lock().get(CacheKey::Snapshot(meta.id)) {
+                Some(CacheValue::Searcher(s)) => Some(s),
+                _ => None,
+            };
+            if let Some(s) = &cached
+                && (small || matches!(**s, Searcher::Hnsw { .. }))
+            {
+                return Ok(cached);
             }
-            if self.exact_for(meta.len) {
-                (meta, Plan::Exact(timeline.state_at(pos)?))
+            let anchor_pos = self.anchor_pos(pos, meta);
+            let anchor_meta = timeline
+                .meta(anchor_pos)
+                .ok_or_else(|| missing_snapshot(anchor_pos))?;
+            let next = if small {
+                LargeSearch::Scan
             } else {
-                let interval = self.config.full_snapshot_interval.max(1);
-                let anchor_pos = pos - (meta.id % interval).min(pos);
-                let anchor_meta = timeline
-                    .meta(anchor_pos)
-                    .ok_or_else(|| missing_snapshot(anchor_pos))?;
-                let cached = self.cache.lock().get(CacheKey::Anchor(anchor_meta.id));
-                let anchor = match cached {
-                    Some(CacheValue::Anchor(hnsw)) => Anchor::Cached(hnsw),
-                    _ => Anchor::Build(anchor_meta.id, timeline.state_at(anchor_pos)?),
-                };
+                let mut cache = self.cache.lock();
+                if self.scans_large() {
+                    cache.next_large_search(anchor_meta.id)
+                } else {
+                    cache.anchor_or_build(anchor_meta.id)
+                }
+            };
+            let anchor = match next {
+                LargeSearch::Scan => None,
+                LargeSearch::Anchor(hnsw) => Some(Anchor::Cached(hnsw)),
+                LargeSearch::Build => Some(Anchor::Build(
+                    anchor_meta.id,
+                    timeline.state_at(anchor_pos)?,
+                )),
+            };
+            if let Some(anchor) = anchor {
                 let mut delta = ChangeSet::default();
                 for p in anchor_pos + 1..=pos {
                     for (node, vector) in timeline.changes_at(p)?.iter() {
@@ -749,6 +790,10 @@ impl TemporalVectorIndex {
                     }
                 }
                 (meta, Plan::Hnsw { anchor, delta })
+            } else if cached.is_some() {
+                return Ok(cached);
+            } else {
+                (meta, Plan::Exact(timeline.state_at(pos)?))
             }
         };
 
@@ -873,7 +918,8 @@ impl TemporalVectorIndex {
     /// # Performance
     ///
     /// - The search scans a snapshot with at most `exact_search_limit` vectors.
-    /// - For a larger snapshot, the first search builds an HNSW. The cache
+    /// - It scans a larger snapshot too, until its group has had enough
+    ///   searches to pay for an HNSW. The search then builds one, and the cache
     ///   keeps it.
     /// - The search reads a snapshot on disk from the spill file.
     ///
@@ -954,7 +1000,7 @@ impl TemporalVectorIndex {
     /// # Performance
     ///
     /// The state moves forward one change record at a time. The search scans
-    /// a small snapshot and uses the cached HNSW path for a large one.
+    /// it, or uses the HNSW of a large snapshot that has one.
     pub fn find_similar_in_range(
         &self,
         query_embedding: &[f32],
@@ -963,7 +1009,7 @@ impl TemporalVectorIndex {
     ) -> Result<TemporalSearchResults> {
         let mut results: TemporalSearchResults = Vec::new();
         self.for_each_in_range(time_range, |meta, state, _, _| {
-            let hits = if self.exact_for(meta.len) {
+            let hits = if self.exact_for(meta.len) || self.take_large_scan(meta.timestamp) {
                 search::exact_search(&self.hnsw_config, state, query_embedding, k)?
             } else {
                 match self.searcher_at(meta.timestamp)? {
