@@ -1364,17 +1364,18 @@ pub(crate) fn load_indexes_startup(
                 }
 
                 // Initialize ID generators BEFORE inserting entities to prevent collisions.
-                // IdGenerator uses AtomicU64, so reset_to is lock-free and thread-safe.
+                // Never lower a generator: the open raised the version generator above
+                // the ids in the cold tier, which can be higher than all of these.
                 // Note: IDs start at 0, so a single node with NodeId(0) yields max_node_id == 0.
                 // Seed the generator whenever any entity was found, not only when the max > 0.
                 if !graph_data.nodes.is_empty() {
-                    node_id_gen.reset_to(max_node_id + 1);
+                    node_id_gen.ensure_at_least(max_node_id + 1);
                 }
                 if !graph_data.edges.is_empty() {
-                    edge_id_gen.reset_to(max_edge_id + 1);
+                    edge_id_gen.ensure_at_least(max_edge_id + 1);
                 }
                 if !graph_data.nodes.is_empty() || !graph_data.edges.is_empty() {
-                    version_id_gen.reset_to(max_version_id + 1);
+                    version_id_gen.ensure_at_least(max_version_id + 1);
                 }
 
                 // Restore nodes with explicit error tracking

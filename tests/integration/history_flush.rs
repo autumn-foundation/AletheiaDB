@@ -442,7 +442,7 @@ fn run(ops: &[Op]) {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 24,
+        cases: 48,
         max_shrink_iters: 200,
         ..ProptestConfig::default()
     })]
@@ -467,6 +467,41 @@ fn a_backfilled_slice_stays_in_the_change_feed() {
         UpdateNode { node: 0, valid: 1 },
         UpdateEdge { edge: 0, valid: 7 },
         UpdateEdge { edge: 0, valid: 0 },
+    ]);
+}
+
+#[test]
+fn a_flush_between_versions_of_one_transaction_keeps_the_newest() {
+    use Op::*;
+    run(&[
+        CreateNode { valid: 0 },
+        UpdateTwice {
+            node: 0,
+            first: 8,
+            second: 8,
+        },
+        Flush { keep: 2 },
+        Persist,
+        Crash,
+        UpdateNode { node: 0, valid: 9 },
+        Reopen,
+    ]);
+}
+
+#[test]
+fn a_write_after_a_restart_gets_an_id_that_the_cold_tier_does_not_have() {
+    use Op::*;
+    run(&[
+        CreateNode { valid: 0 },
+        UpdateTwice {
+            node: 0,
+            first: 1,
+            second: 2,
+        },
+        Flush { keep: 0 },
+        Persist,
+        Reopen,
+        UpdateNode { node: 0, valid: 3 },
     ]);
 }
 

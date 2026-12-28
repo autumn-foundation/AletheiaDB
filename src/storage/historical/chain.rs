@@ -239,8 +239,9 @@ pub(super) fn group_by_entity<K: Copy + Eq + Hash, V>(
 /// A current-format file (Issue #3387) persists exact links and
 /// transaction-time closures. For such a file, this function only finds the
 /// head: it follows `next_version` from the last sorted version, because a
-/// structural version can sort after its same-transaction successor. A
-/// legacy file has no links and open transaction times. For such a file,
+/// structural version can sort after its same-transaction successor. If the
+/// links lead to a version that is not in memory (it is in the cold tier), the
+/// head is the last version with no next version. A legacy file has no links and open transaction times. For such a file,
 /// this function sets the links, closes each transaction time at the next
 /// version's start, and makes the last sorted version the head.
 ///
@@ -266,7 +267,7 @@ pub(super) fn rebuild_chain<K: Copy + Eq + Hash, V: EntityVersion>(
         return;
     };
     let head = if persisted {
-        follow_next(versions, last, version_ids.len())
+        find_head(versions, &version_ids, last)
     } else {
         last
     };
@@ -320,6 +321,35 @@ fn close_legacy_tx<V: EntityVersion>(
             *version.temporal_mut() = closed;
         }
     }
+}
+
+/// Find the head of a chain with persisted links. `last` is the last version
+/// of `sorted`.
+///
+/// One transaction can write more than one version, and a flush can move a
+/// version from between them to the cold tier. The links then end at a version
+/// that has a successor and is not the head. The head never leaves memory, and
+/// it is the only version with no successor.
+fn find_head<V: EntityVersion>(
+    versions: &FastHashMap<VersionId, V>,
+    sorted: &[VersionId],
+    last: VersionId,
+) -> VersionId {
+    let has_no_next = |vid: &VersionId| {
+        versions
+            .get(vid)
+            .is_some_and(|v| v.next_version().is_none())
+    };
+    let end = follow_next(versions, last, sorted.len());
+    if has_no_next(&end) {
+        return end;
+    }
+    sorted
+        .iter()
+        .rev()
+        .copied()
+        .find(has_no_next)
+        .unwrap_or(end)
 }
 
 /// Follow `next_version` links from `start` to the end of the chain. Stops
