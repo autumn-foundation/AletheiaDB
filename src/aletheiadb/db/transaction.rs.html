@@ -225,7 +225,7 @@
 <a href=#225 id=225 data-nosnippet>225</a>            .with_changefeed(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.changefeed))
 <a href=#226 id=226 data-nosnippet>226</a>            .with_provenance_chain(<span class="self">self</span>.chain.clone());
 <a href=#227 id=227 data-nosnippet>227</a>            <span class="comment">// GDPR crypto-shred (Issue #3359, PR-1b): attach the seal context when
-<a href=#228 id=228 data-nosnippet>228</a>            // the database has active designations (fail-closed on cipher-build).
+<a href=#228 id=228 data-nosnippet>228</a>            // the database has designations (fail-closed on cipher-build).
 <a href=#229 id=229 data-nosnippet>229</a>            </span><span class="attr">#[cfg(feature = <span class="string">"audit-export"</span>)]
 <a href=#230 id=230 data-nosnippet>230</a>            </span><span class="kw">let </span>tx = <span class="kw">match </span><span class="self">self</span>.sealing_context()<span class="question-mark">? </span>{
 <a href=#231 id=231 data-nosnippet>231</a>                <span class="prelude-val">Some</span>(ctx) =&gt; tx.with_sealing_context(ctx),
@@ -478,7 +478,7 @@
 <a href=#478 id=478 data-nosnippet>478</a>            .with_changefeed(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.changefeed))
 <a href=#479 id=479 data-nosnippet>479</a>            .with_provenance_chain(<span class="self">self</span>.chain.clone());
 <a href=#480 id=480 data-nosnippet>480</a>            <span class="comment">// GDPR crypto-shred (Issue #3359, PR-1b): attach the seal context when
-<a href=#481 id=481 data-nosnippet>481</a>            // the database has active designations (fail-closed on cipher-build).
+<a href=#481 id=481 data-nosnippet>481</a>            // the database has designations (fail-closed on cipher-build).
 <a href=#482 id=482 data-nosnippet>482</a>            </span><span class="attr">#[cfg(feature = <span class="string">"audit-export"</span>)]
 <a href=#483 id=483 data-nosnippet>483</a>            </span><span class="kw">let </span>tx = <span class="kw">match </span><span class="self">self</span>.sealing_context()<span class="question-mark">? </span>{
 <a href=#484 id=484 data-nosnippet>484</a>                <span class="prelude-val">Some</span>(ctx) =&gt; tx.with_sealing_context(ctx),
