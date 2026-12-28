@@ -3950,3 +3950,33 @@ fn a_version_comes_back_from_disk_as_it_was() {
     assert_same!(store.get_node_version(anchor.id), &anchor);
     assert_same!(store.get_edge_version(edge.id), &edge);
 }
+
+#[test]
+fn a_table_kind_survives_its_byte() {
+    for (byte, kind) in [
+        (0, ColdTableKind::Node),
+        (1, ColdTableKind::Edge),
+        (2, ColdTableKind::NodeLink),
+        (3, ColdTableKind::EdgeLink),
+    ] {
+        assert_eq!(kind.as_u8(), byte);
+        assert_eq!(ColdTableKind::from_u8(byte), Some(kind));
+    }
+    assert!(ColdTableKind::from_u8(4).is_none());
+}
+
+#[test]
+fn a_nested_array_is_read_up_to_the_depth_limit() {
+    let limit = crate::core::property::MAX_RECURSION_DEPTH;
+    let encoded = encode_nested_array(&[PropertyValue::Int(1)]);
+    assert!(decode_nested_array(&encoded, limit).is_ok());
+    let error = decode_nested_array(&encoded, limit + 1).unwrap_err();
+    assert!(error.to_string().contains("too deep"), "{error}");
+}
+
+#[test]
+fn only_an_array_with_arrays_or_sparse_vectors_needs_the_extension() {
+    let inner = PropertyValue::array(vec![PropertyValue::Int(1)]);
+    assert!(!needs_array_extension(&[PropertyValue::Int(1)]));
+    assert!(needs_array_extension(&[PropertyValue::Int(1), inner]));
+}

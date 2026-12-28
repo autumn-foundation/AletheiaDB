@@ -348,3 +348,15 @@ fn a_commit_event_finds_versions_that_a_flush_moved_first() {
     assert_eq!(flush(&mut h, &FlushRules::ALL).0, 1);
     assert_eq!(events(&h), before);
 }
+
+#[test]
+fn a_map_gives_memory_back_only_when_most_of_it_is_empty() {
+    let mut map: FastHashMap<u64, u64> = (0..10_000).map(|i| (i, i)).collect();
+    let full = map.capacity();
+    shrink(&mut map);
+    assert_eq!(map.capacity(), full);
+    map.retain(|k, _| *k < 10);
+    shrink(&mut map);
+    assert!(map.capacity() < full / 4);
+    assert_eq!(map.len(), 10);
+}

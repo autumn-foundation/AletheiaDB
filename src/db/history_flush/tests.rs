@@ -216,3 +216,45 @@ fn a_database_without_a_cold_tier_has_no_flusher() {
     let error = db.flush_history().unwrap_err();
     assert!(matches!(error, Error::FailedPrecondition(_)), "{error}");
 }
+
+#[test]
+fn a_report_adds_the_edges_of_every_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = database(&dir);
+    let node = node_with_versions(&db, 1);
+    let rev = |rev: i64| PropertyMapBuilder::new().insert("rev", rev).build();
+    let start = Some(at(SECOND));
+    let edge = db
+        .create_edge_with_valid_time(node, node, "CALLS", rev(0), start)
+        .unwrap();
+    for number in 1..26 {
+        db.update_edge_with_valid_time(edge, rev(number), start)
+            .unwrap();
+    }
+    let report = db.flush_history().unwrap();
+    assert_eq!(report.node_versions_moved, 0);
+    assert_eq!(report.edge_versions_moved, 25);
+}
+
+#[test]
+fn the_worker_uses_the_settings_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = durable_config_for_data_dir(dir.path());
+    config.historical.enable_cold_storage_in(dir.path());
+    config.historical.flush_interval = Duration::from_millis(5);
+    config.historical.max_hot_versions = 3;
+    let db = AletheiaDB::with_unified_config(config).unwrap();
+    assert!(db.history_flush_stats().unwrap().automatic);
+    node_with_versions(&db, 9);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while versions_in_memory(&db) > 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(versions_in_memory(&db), 3);
+
+    db.history_flush.as_ref().unwrap().stop_worker();
+    assert!(!db.history_flush_stats().unwrap().automatic);
+    node_with_versions(&db, 9);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(versions_in_memory(&db), 12);
+}

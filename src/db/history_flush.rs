@@ -423,9 +423,8 @@ impl AletheiaDB {
         };
         let flusher = Arc::new(HistoryFlusher::new(self, config));
         let worker = config.auto_flush.then(|| {
+            // The pass applies the other settings: see `automatic_rules`.
             let policy = MigrationPolicy {
-                age_threshold: config.migration_age_threshold,
-                batch_size: config.flush_batch_size,
                 run_interval: config.flush_interval,
                 ..MigrationPolicy::default()
             };

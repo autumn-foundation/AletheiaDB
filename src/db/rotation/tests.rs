@@ -740,6 +740,32 @@ fn an_open_finishes_a_rotation_that_stopped_in_the_cold_tier() {
 }
 
 #[test]
+fn a_rotation_without_cold_work_leaves_the_cold_keys_alone() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let old_key = root.join("old.key");
+    let new_key = root.join("new.key");
+    crate::encryption::FileKeyProvider::generate_key_file(&old_key).unwrap();
+    crate::encryption::FileKeyProvider::generate_key_file(&new_key).unwrap();
+
+    let db = build_db_with_cold(root, &old_key);
+    let manager = db.persistence_manager.as_ref().unwrap();
+    let enc_cfg = db.encryption_config.clone().unwrap();
+    let tiered = db.historical.read().tiered_storage_arc().unwrap();
+    let cold = tiered.cold_storage();
+    for (cold_in_scope, version) in [(false, Some(1)), (true, Some(2))] {
+        let source = KeyProviderConfig::File {
+            path: new_key.clone(),
+        };
+        let ledger = super::RotationLedger::forward_scope(2, source, true, cold_in_scope, false);
+        super::write_ledger(manager, &ledger).unwrap();
+        super::install_pending_cold_generation(manager, &enc_cfg, cold).unwrap();
+        assert_eq!(cold.current_cold_key_version(), version);
+    }
+    super::clear_rotation_state(manager);
+}
+
+#[test]
 fn a_running_database_finishes_a_pending_cold_rotation() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
