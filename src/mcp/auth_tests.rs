@@ -771,6 +771,45 @@ fn authenticated_apply_batch_stamps_principal_on_creates_and_updates() {
     );
 }
 
+/// Batch deletes name the caller too, on the node, on a cascaded edge, and on
+/// an edge that the batch deletes itself.
+#[test]
+fn authenticated_apply_batch_stamps_principal_on_deletes() {
+    let (server, _store, _id) = server_with_role(Role::Writer);
+    let (batch, is_error) = dispatch(
+        &server,
+        "apply_batch",
+        json!({"operations": [
+            {"op": "create_node", "label": "Person", "ref": "a"},
+            {"op": "create_node", "label": "Person", "ref": "b"},
+            {"op": "create_edge", "source_id": "$a", "target_id": "$b", "label": "KNOWS"},
+            {"op": "create_edge", "source_id": "$b", "target_id": "$b", "label": "SELF"},
+        ]}),
+    );
+    assert!(!is_error, "{batch}");
+    let a_id = batch["ref_map"]["a"].as_u64().expect("a id");
+    let cascaded = batch["results"][2]["edge_id"].as_u64().expect("edge id");
+    let deleted = batch["results"][3]["edge_id"].as_u64().expect("edge id");
+
+    let (batch, is_error) = dispatch(
+        &server,
+        "apply_batch",
+        json!({"operations": [
+            {"op": "delete_node", "node_id": a_id, "detach": true},
+            {"op": "delete_edge", "edge_id": deleted},
+        ]}),
+    );
+    assert!(!is_error, "{batch}");
+
+    let versions = [
+        last_node_version(&server, a_id),
+        last_edge_version(&server, cascaded),
+        last_edge_version(&server, deleted),
+    ];
+    let principals = versions.map(|v| v["provenance"]["principal"].clone());
+    assert_eq!(principals, ["test-writer"; 3].map(|p| json!(p)));
+}
+
 // ============================================================================
 // 5b. Destructive-op principal stamping (Issue #3427, Phase C route-through)
 //
