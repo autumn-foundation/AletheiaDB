@@ -45,7 +45,7 @@
 //! | Mode | Latency | Throughput | ACID |
 //! |------|---------|------------|------|
 //! | Synchronous | ~1.5ms | ~600/sec | ✅ Full |
-//! | GroupCommit | ~10-50ms | ~100K+/sec | ✅ Full |
+//! | GroupCommit | ~1ms + fsync | up to ~40K/sec | ✅ Full |
 //! | Async | <100ns | ~500K+/sec | ❌ Eventual |
 //!
 //! See [`DurabilityMode`] for details.

@@ -621,13 +621,9 @@ fn index_persistence_root(data_dir: &Path) -> std::path::PathBuf {
 fn build_restore_config(persistence_dir: &Path, wal_dir: std::path::PathBuf) -> AletheiaDBConfig {
     use crate::config::WalConfigBuilder;
 
-    let wal_builder =
-        WalConfigBuilder::new()
-            .wal_dir(wal_dir)
-            .durability_mode(DurabilityMode::GroupCommit {
-                max_delay_ms: 10,
-                max_batch_size: 200,
-            });
+    let wal_builder = WalConfigBuilder::new()
+        .wal_dir(wal_dir)
+        .durability_mode(DurabilityMode::group_commit_default());
 
     AletheiaDBConfig::builder()
         .wal(wal_builder.build())

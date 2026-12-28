@@ -113,12 +113,10 @@ fn data_dir() -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir().join("bolt_recovery_workload_data"))
 }
 
-/// `setup` writes through `AletheiaDB::open()`'s durable, `GroupCommit`
-/// (`max_delay_ms: 10`) WAL — a single sequential caller pays the full
-/// ~10ms batch-window latency per commit (~100 ops/sec), so this fans writes
-/// out across `threads` concurrent callers to actually fill each commit
-/// batch, matching how GroupCommit reaches its documented ~100K+/sec
-/// throughput. Only `setup`'s wall time benefits; `recover`'s single-
+/// `setup` writes through `AletheiaDB::open()`'s durable, `GroupCommit` WAL — a
+/// single sequential caller pays the batch wait and an fsync per commit, so
+/// this fans writes out across `threads` concurrent callers that share each
+/// flush. Only `setup`'s wall time benefits; `recover`'s single-
 /// threaded WAL replay (the thing under profile) is unaffected by this.
 fn make_nodes_parallel(db: &AletheiaDB, count: usize, prefix: &str, threads: usize) -> Vec<NodeId> {
     let chunk = count.div_ceil(threads.max(1));

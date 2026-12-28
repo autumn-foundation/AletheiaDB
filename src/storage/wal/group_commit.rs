@@ -658,11 +658,28 @@ pub struct GroupCommitConfig {
     pub acquire_timeout_ms: u64,
 }
 
+/// Longest time a commit waits for others to join its flush, in milliseconds,
+/// when the caller sets no durability mode.
+///
+/// The single source of the default: [`DurabilityMode::group_commit_default`]
+/// and [`GroupCommitConfig::default`] both read it, and every config that opens
+/// a database goes through one of them.
+///
+/// A longer wait delays every commit. At 1 ms, commits still group, because
+/// those that arrive during a flush share the next one (Issue #4267).
+///
+/// [`DurabilityMode::group_commit_default`]: super::DurabilityMode::group_commit_default
+pub const DEFAULT_GROUP_COMMIT_MAX_DELAY_MS: u64 = 1;
+
+/// Number of waiting commits that starts a flush at once, when the caller sets
+/// no durability mode.
+pub const DEFAULT_GROUP_COMMIT_MAX_BATCH_SIZE: usize = 200;
+
 impl Default for GroupCommitConfig {
     fn default() -> Self {
         Self {
-            max_delay_ms: 10,
-            max_batch_size: 200,
+            max_delay_ms: DEFAULT_GROUP_COMMIT_MAX_DELAY_MS,
+            max_batch_size: DEFAULT_GROUP_COMMIT_MAX_BATCH_SIZE,
             timeout_multiplier: 50,
             timeout_base_ms: 5000,
             timeout_min_ms: 10000,
