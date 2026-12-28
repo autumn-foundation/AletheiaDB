@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_MIN_Z"],"enum":["ShiftVerdict"],"struct":["ShiftPeriod","VolatilityShift","VolatilityShiftQuery"]};
