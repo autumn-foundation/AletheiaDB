@@ -99,6 +99,7 @@ What other options were evaluated?
 | [ADR-0087](0087-one-query-uses-several-cores.md) | One Query Uses Several Cores | 2026-12-26 | query, performance |
 | [ADR-0083](0083-replica-records-its-constraints.md) | A Replica Records Its Unique Constraints With the Index Snapshot | 2026-12-25 | replication, persistence, durability |
 | [ADR-0088](0088-ordered-property-indexes.md) | Ordered Property Indexes, and Index Definitions That Survive a Restart | 2026-12-26 | index, query-engine, performance, api |
+| [ADR-0089](0089-history-flush-to-cold-tier.md) | Old History Moves From Memory to the Cold Tier | 2026-12-28 | storage, memory, durability, api |
 
 ### Proposed
 

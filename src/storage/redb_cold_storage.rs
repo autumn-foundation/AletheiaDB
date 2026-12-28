@@ -55,12 +55,15 @@ use crate::core::changefeed::{
     BoundedChanges, ChangeCursor, EntityKind, RawChange, consider_version,
 };
 use crate::core::error::{Result, StorageError};
-use crate::core::id::VersionId;
+use crate::core::id::{STRUCTURAL_VERSION_TAG, VersionId, strip_structural_tag};
 use crate::core::namespace::{
     NamespaceId, intern_namespace, namespace_of, unresolved_namespace_id,
 };
+use crate::core::property::{PropertyKey, PropertyValue};
 use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, TimeRange, Timestamp};
-use crate::core::version::{EdgeVersion, EntityVersion, NodeVersion, TemporalVersion, VersionData};
+use crate::core::version::{
+    EdgeVersion, EntityVersion, NodeVersion, TemporalVersion, VectorDelta, VersionData,
+};
 use crate::storage::wal::LSN;
 use arc_swap::ArcSwapOption;
 use rayon::prelude::*;
@@ -76,9 +79,11 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 
 mod keyring;
+mod links;
 
 pub use keyring::ColdKeyring;
 use keyring::{parse_cold_wrapper, wrap_cold_value};
+use links::{ColdRecord, EDGE_LINKS_TABLE, NODE_LINKS_TABLE};
 
 // Table definitions with static lifetimes
 const NODE_VERSIONS_TABLE: redb::TableDefinition<'static, u64, &'static [u8]> =
@@ -157,13 +162,25 @@ const COLD_ROTATION_RECORD_VERSION: u8 = 1;
 enum ColdTableKind {
     Node,
     Edge,
+    NodeLink,
+    EdgeLink,
 }
 
 impl ColdTableKind {
+    /// Every table with encrypted values, in the order of a key change.
+    const ALL: [Self; 4] = [Self::Node, Self::Edge, Self::NodeLink, Self::EdgeLink];
+
+    /// A link goes with a version, so the statistics count only the version.
+    fn is_link(self) -> bool {
+        matches!(self, Self::NodeLink | Self::EdgeLink)
+    }
+
     fn as_u8(self) -> u8 {
         match self {
             ColdTableKind::Node => 0,
             ColdTableKind::Edge => 1,
+            ColdTableKind::NodeLink => 2,
+            ColdTableKind::EdgeLink => 3,
         }
     }
 
@@ -171,6 +188,8 @@ impl ColdTableKind {
         match v {
             0 => Some(ColdTableKind::Node),
             1 => Some(ColdTableKind::Edge),
+            2 => Some(ColdTableKind::NodeLink),
+            3 => Some(ColdTableKind::EdgeLink),
             _ => None,
         }
     }
@@ -179,6 +198,8 @@ impl ColdTableKind {
         match self {
             ColdTableKind::Node => NODE_VERSIONS_TABLE,
             ColdTableKind::Edge => EDGE_VERSIONS_TABLE,
+            ColdTableKind::NodeLink => NODE_LINKS_TABLE,
+            ColdTableKind::EdgeLink => EDGE_LINKS_TABLE,
         }
     }
 }
@@ -446,6 +467,8 @@ const PARALLEL_COMPRESSION_THRESHOLD: usize = 1_024;
 #[derive(Debug, Default)]
 struct PreparedVersionBatch {
     entries: Vec<(u64, Vec<u8>)>,
+    /// The link of each entry. The sizes below do not count it.
+    links: Vec<(u64, Vec<u8>)>,
     raw_size_bytes: u64,
     compressed_size_bytes: u64,
 }
@@ -455,16 +478,24 @@ impl PreparedVersionBatch {
     fn with_capacity(capacity: usize) -> Self {
         Self {
             entries: Vec::with_capacity(capacity),
+            links: Vec::with_capacity(capacity),
             raw_size_bytes: 0,
             compressed_size_bytes: 0,
         }
     }
 
     #[inline]
-    fn add_entry(&mut self, version_id: VersionId, payload: Vec<u8>, raw_size_bytes: u64) {
+    fn add_entry(
+        &mut self,
+        version_id: VersionId,
+        payload: Vec<u8>,
+        link: Vec<u8>,
+        raw_size_bytes: u64,
+    ) {
         self.raw_size_bytes += raw_size_bytes;
         self.compressed_size_bytes += payload.len() as u64;
         self.entries.push((version_id.as_u64(), payload));
+        self.links.push((version_id.as_u64(), link));
     }
 
     #[inline]
@@ -472,6 +503,7 @@ impl PreparedVersionBatch {
         self.raw_size_bytes += other.raw_size_bytes;
         self.compressed_size_bytes += other.compressed_size_bytes;
         self.entries.append(&mut other.entries);
+        self.links.append(&mut other.links);
     }
 }
 
@@ -1043,6 +1075,11 @@ impl RedbColdStorage {
             write_txn
                 .open_table(METADATA_TABLE)
                 .map_err(map_table_error("Failed to create metadata table"))?;
+            for links in [NODE_LINKS_TABLE, EDGE_LINKS_TABLE] {
+                write_txn
+                    .open_table(links)
+                    .map_err(map_table_error("Failed to create version links"))?;
+            }
             (
                 node_table
                     .len()
@@ -1258,6 +1295,15 @@ impl RedbColdStorage {
         Ok(())
     }
 
+    /// Remove the keyring after [`unwrap_encrypted_cold_values`] has written every
+    /// value as plaintext. The store then reads and writes plaintext.
+    ///
+    /// [`unwrap_encrypted_cold_values`]: Self::unwrap_encrypted_cold_values
+    pub(crate) fn uninstall_cold_keyring(&self) {
+        let _install_guard = self.install_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.keyring.store(None);
+    }
+
     /// Install a new cold DEK generation for a key rotation (Issue #3617 PR3),
     /// keeping the existing generation(s) live so a half-rotated store still reads
     /// old-generation values. Idempotent for an already-present version. Makes the
@@ -1403,16 +1449,7 @@ impl RedbColdStorage {
             && batch_len >= PARALLEL_COMPRESSION_THRESHOLD
     }
 
-    fn prepare_batch<V, EncodeFn>(
-        &self,
-        versions: &[V],
-        encode_version: EncodeFn,
-    ) -> Result<PreparedVersionBatch>
-    where
-        V: EntityVersion + Sync,
-        EncodeFn: Fn(&V) -> Vec<u8> + Sync + Send,
-    {
-        let cold_config = self.config.to_cold_storage_config();
+    fn prepare_batch<V: ColdRecord>(&self, versions: &[V]) -> Result<PreparedVersionBatch> {
         // Resolve the current cold generation ONCE up front so the parallel
         // compression closure is `Sync` (no borrow of `self.keyring`'s lock) and
         // every value in the batch is wrapped under the same `key_version`.
@@ -1428,31 +1465,36 @@ impl RedbColdStorage {
             };
         let cold_generation_ref = &cold_generation;
 
-        // Helper closure: compress then optionally encrypt+`ACV1`-wrap.
-        let compress_and_encrypt = |data: &[u8]| -> Result<Vec<u8>> {
-            let compressed = crate::storage::compression::compress(data, &cold_config)?;
-            match cold_generation_ref {
-                Some((cipher, key_version)) => {
-                    let ciphertext = cipher.encrypt(&compressed, &[]).map_err(
-                        |e| -> crate::core::error::Error {
-                            StorageError::Encryption(format!("Cold storage encryption failed: {e}"))
-                                .into()
-                        },
-                    )?;
-                    Ok(wrap_cold_value(*key_version, &ciphertext))
-                }
-                None => Ok(compressed),
-            }
+        let encrypt = |plain: Vec<u8>| -> Result<Vec<u8>> {
+            let Some((cipher, key_version)) = cold_generation_ref else {
+                return Ok(plain);
+            };
+            let ciphertext =
+                cipher
+                    .encrypt(&plain, &[])
+                    .map_err(|e| -> crate::core::error::Error {
+                        StorageError::Encryption(format!("Cold storage encryption failed: {e}"))
+                            .into()
+                    })?;
+            Ok(wrap_cold_value(*key_version, &ciphertext))
+        };
+        let add = |prepared: &mut PreparedVersionBatch, version: &V| -> Result<()> {
+            let encoded = version.encode();
+            let compressed = self.compress(&encoded)?;
+            prepared.add_entry(
+                version.version_id(),
+                encrypt(compressed)?,
+                encrypt(version.to_link().encode())?,
+                encoded.len() as u64,
+            );
+            Ok(())
         };
 
         if self.should_parallel_compress(versions.len()) {
             versions
                 .par_iter()
                 .try_fold(PreparedVersionBatch::default, |mut prepared, version| {
-                    let encoded = encode_version(version);
-                    let raw_size_bytes = encoded.len() as u64;
-                    let to_store = compress_and_encrypt(&encoded)?;
-                    prepared.add_entry(version.version_id(), to_store, raw_size_bytes);
+                    add(&mut prepared, version)?;
                     Ok::<_, crate::core::error::Error>(prepared)
                 })
                 .try_reduce(PreparedVersionBatch::default, |mut left, right| {
@@ -1462,28 +1504,11 @@ impl RedbColdStorage {
         } else {
             let mut prepared = PreparedVersionBatch::with_capacity(versions.len());
             for version in versions {
-                let encoded = encode_version(version);
-                let raw_size_bytes = encoded.len() as u64;
-                let to_store = compress_and_encrypt(&encoded)?;
-                prepared.add_entry(version.version_id(), to_store, raw_size_bytes);
+                add(&mut prepared, version)?;
             }
 
             Ok(prepared)
         }
-    }
-
-    fn prepare_node_versions_batch(
-        &self,
-        versions: &[NodeVersion],
-    ) -> Result<PreparedVersionBatch> {
-        self.prepare_batch(versions, encode_node_version)
-    }
-
-    fn prepare_edge_versions_batch(
-        &self,
-        versions: &[EdgeVersion],
-    ) -> Result<PreparedVersionBatch> {
-        self.prepare_batch(versions, encode_edge_version)
     }
 
     /// Set the fault injection flag for write operations.
@@ -1907,8 +1932,14 @@ impl RedbColdStorage {
         }
 
         let mut stats = ColdUnwrapStats::default();
-        for table in [ColdTableKind::Node, ColdTableKind::Edge] {
-            self.unwrap_one_table(table, &mut stats)?;
+        for table in ColdTableKind::ALL {
+            let mut link_stats = ColdUnwrapStats::default();
+            let counted = if table.is_link() {
+                &mut link_stats
+            } else {
+                &mut stats
+            };
+            self.unwrap_one_table(table, counted)?;
         }
 
         // Terminal marker: the whole store is now plaintext; drop the format
@@ -2059,7 +2090,7 @@ impl RedbColdStorage {
 
     /// Shared driver for the cold value-migration passes (Issue #3617 PR3 rekey /
     /// Issue #3616 PR3 enable-wrap): resume from the durable cursor, process the
-    /// Node then Edge value tables in bounded batches, and write the terminal
+    /// value tables in bounded batches, and write the terminal
     /// format marker. The `source_mode` selects how each source value's plaintext
     /// is obtained (decrypt-under-own-generation vs treat-bare-as-plaintext).
     fn migrate_cold_values(
@@ -2073,13 +2104,13 @@ impl RedbColdStorage {
         // Resume point: a cursor for THIS target resumes it; any other cursor
         // (stale, from an aborted earlier rotation) is ignored and the pass
         // restarts from the node table (idempotent — already-wrapped values are
-        // skipped). Tables are always processed Node then Edge.
+        // skipped). Tables are always processed in the order of `ColdTableKind::ALL`.
         let (start_table, start_after) = match self.read_cold_rotation_cursor()? {
             Some(c) if c.target_version == target_version => (c.table, Some(c.last_completed_key)),
             _ => (ColdTableKind::Node, None),
         };
 
-        let tables = [ColdTableKind::Node, ColdTableKind::Edge];
+        let tables = ColdTableKind::ALL;
         let start_idx = tables.iter().position(|t| *t == start_table).unwrap_or(0);
         for (i, &table) in tables.iter().enumerate() {
             if i < start_idx {
@@ -2087,13 +2118,19 @@ impl RedbColdStorage {
                 continue;
             }
             let resume_after = if i == start_idx { start_after } else { None };
+            let mut link_stats = ColdReencryptStats::default();
+            let counted = if table.is_link() {
+                &mut link_stats
+            } else {
+                &mut stats
+            };
             self.reencrypt_one_table(
                 table,
                 target_version,
                 target_cipher,
                 source_mode,
                 resume_after,
-                &mut stats,
+                counted,
             )?;
         }
 
@@ -2257,74 +2294,6 @@ impl RedbColdStorage {
     // Logic moved from ColdStorage trait impl
     // ========================================================================
 
-    fn store_entry_internal<V, F>(
-        &self,
-        version: &V,
-        encode_fn: F,
-        table_def: redb::TableDefinition<'static, u64, &'static [u8]>,
-        stats_counter: &AtomicU64,
-    ) -> Result<()>
-    where
-        V: EntityVersion,
-        F: Fn(&V) -> Vec<u8>,
-    {
-        self.check_fail_writes()?;
-
-        let encoded = encode_fn(version);
-        let raw_size = encoded.len();
-        let compressed = self.compress(&encoded)?;
-        let to_store = self.encrypt_if_needed(compressed)?;
-        let stored_size = to_store.len();
-
-        let write_txn = self
-            .db
-            .begin_write()
-            .map_err(map_transaction_error("Failed to begin write transaction"))?;
-
-        {
-            let mut table =
-                write_txn
-                    .open_table(table_def)
-                    .map_err(|e| -> crate::core::error::Error {
-                        StorageError::io_error(format!(
-                            "Failed to open table '{}': {}",
-                            table_def.name(),
-                            e
-                        ))
-                        .into()
-                    })?;
-
-            table
-                .insert(version.version_id().as_u64(), to_store.as_slice())
-                .map_err(map_storage_error("Failed to store version"))?;
-        }
-
-        // Widen the persisted cold-tier extent atomically with the version
-        // write, so it survives restarts (Issue #3389).
-        {
-            let mut delta = ColdTemporalExtentBounds::default();
-            delta.observe_interval(version.temporal());
-            let mut meta = write_txn
-                .open_table(METADATA_TABLE)
-                .map_err(map_table_error("Failed to open metadata table"))?;
-            Self::merge_extent_into_metadata(&mut meta, &delta)?;
-        }
-
-        write_txn
-            .commit()
-            .map_err(map_commit_error("Failed to commit"))?;
-
-        stats_counter.fetch_add(1, Ordering::Relaxed);
-        self.stats
-            .bytes_written_raw
-            .fetch_add(raw_size as u64, Ordering::Relaxed);
-        self.stats
-            .bytes_written_compressed
-            .fetch_add(stored_size as u64, Ordering::Relaxed);
-
-        Ok(())
-    }
-
     fn get_entry_internal<V, F>(
         &self,
         id: VersionId,
@@ -2439,6 +2408,39 @@ impl RedbColdStorage {
         self.scan_entries_internal(decode_edge_version, EDGE_VERSIONS_TABLE)
     }
 
+    /// The highest generator sequence of the stored version ids, or `None` for an
+    /// empty store. A structural version counts without its tag.
+    ///
+    /// It reads the ends of the key ranges, not the versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a table cannot be read.
+    pub(crate) fn highest_version_sequence(&self) -> Result<Option<u64>> {
+        let read_txn = self
+            .db
+            .begin_read()
+            .map_err(map_transaction_error("Failed to begin read transaction"))?;
+        let mut highest = None;
+        for table in [NODE_VERSIONS_TABLE, EDGE_VERSIONS_TABLE] {
+            let table = match read_txn.open_table(table) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) => continue,
+                Err(e) => return Err(map_table_error("Failed to open versions table")(e)),
+            };
+            for keys in [0..STRUCTURAL_VERSION_TAG, STRUCTURAL_VERSION_TAG..u64::MAX] {
+                let last = table
+                    .range(keys)
+                    .map_err(map_storage_error("Failed to read version ids"))?
+                    .next_back()
+                    .transpose()
+                    .map_err(map_storage_error("Failed to read version ids"))?;
+                highest = highest.max(last.map(|(id, _)| strip_structural_tag(id.value())));
+            }
+        }
+        Ok(highest)
+    }
+
     /// Stream-decode a versions table, invoking `emit` on each decoded version.
     ///
     /// Like [`scan_entries_internal`](Self::scan_entries_internal) but never accumulates the
@@ -2451,9 +2453,7 @@ impl RedbColdStorage {
     /// This helper deliberately does **not** increment the `COLD_VERSIONS_DECODED` counter — a
     /// caller that wants its decodes counted (the full-scan changefeed path
     /// [`collect_changes_filtered`](Self::collect_changes_filtered)) increments it inside its own
-    /// `emit`, while a caller that must stay off the counter (the one-time cold-change directory
-    /// seed [`stream_change_cursors`](Self::stream_change_cursors)) simply does not, so the
-    /// changefeed decode-count tests measure only query-time point reads, never the seed.
+    /// `emit`.
     fn scan_versions_into<V, D, E>(
         &self,
         table_def: redb::TableDefinition<'static, u64, &'static [u8]>,
@@ -2725,18 +2725,18 @@ impl RedbColdStorage {
     /// on each — the streaming seed of the in-memory cold-change directory (Issue #3677).
     ///
     /// Unlike a materializing scan this never accumulates a `Vec<NodeVersion>` / `Vec<EdgeVersion>`
-    /// or an uncapped `Vec<ChangeCursor>`: it decodes one cold version at a time, computes its
-    /// cursor, hands it to `emit`, and drops the decoded version. Peak memory is therefore whatever
+    /// or an uncapped `Vec<ChangeCursor>`: it reads one link at a time, computes its cursor, and
+    /// hands it to `emit`. Peak memory is therefore whatever
     /// `emit` retains (the directory caps that at `max_entries`), not `O(N_cold)` decoded versions.
     /// This is the honest one-time `O(N_cold)` seed I/O, run lazily on first changefeed use.
     ///
-    /// It walks the non-counter-incrementing [`scan_versions_into`](Self::scan_versions_into) path
-    /// so the changefeed decode-count tests measure only query-time point reads, never this seed.
+    /// It walks the links ([`for_each_link`](Self::for_each_link)), which the decode counter does
+    /// not count, so the changefeed decode-count tests measure only query-time point reads, never this seed.
     ///
     /// Returns `Err` on any cold I/O / decode failure (the caller then latches the directory
     /// `Degraded` and every query degrades to the full scan — a failed seed is never served as a
     /// complete empty answer).
-    pub(crate) fn stream_change_cursors<E>(&self, mut emit: E) -> Result<()>
+    pub(crate) fn stream_change_cursors<E>(&self, emit: E) -> Result<()>
     where
         E: FnMut(ChangeCursor),
     {
@@ -2745,31 +2745,21 @@ impl RedbColdStorage {
             return Err(StorageError::io_error("Simulated cold-change seed scan failure").into());
         }
 
-        self.scan_versions_into(
-            NODE_VERSIONS_TABLE,
-            decode_node_version,
-            |v: NodeVersion| {
-                emit(ChangeCursor::for_version(
-                    v.temporal.transaction_time().start(),
-                    EntityKind::Node,
-                    v.node_id.as_u64(),
-                    v.id.as_u64(),
-                ));
-            },
-        )?;
-        self.scan_versions_into(
-            EDGE_VERSIONS_TABLE,
-            decode_edge_version,
-            |v: EdgeVersion| {
-                emit(ChangeCursor::for_version(
-                    v.temporal.transaction_time().start(),
-                    EntityKind::Edge,
-                    v.edge_id.as_u64(),
-                    v.id.as_u64(),
-                ));
-            },
-        )?;
-        Ok(())
+        // Both closures below call it.
+        let emit = std::cell::RefCell::new(emit);
+        let visit = |kind, entity: u64, id: VersionId, temporal: &BiTemporalInterval| {
+            let recorded = temporal.transaction_time().start();
+            (emit.borrow_mut())(ChangeCursor::for_version(
+                recorded,
+                kind,
+                entity,
+                id.as_u64(),
+            ));
+        };
+        self.for_each_link(
+            |v| visit(EntityKind::Node, v.node_id.as_u64(), v.id, &v.temporal),
+            |v| visit(EntityKind::Edge, v.edge_id.as_u64(), v.id, &v.temporal),
+        )
     }
 
     /// Derive an entity version's interned [`NamespaceId`] during a cold-tier scan
@@ -2841,12 +2831,7 @@ impl RedbColdStorage {
     /// # }
     /// ```
     pub fn store_node_version(&self, version: &NodeVersion) -> Result<()> {
-        self.store_entry_internal(
-            version,
-            encode_node_version,
-            NODE_VERSIONS_TABLE,
-            &self.stats.node_versions_stored,
-        )
+        self.store_node_versions_batch(std::slice::from_ref(version))
     }
 
     /// Retrieve a node version by its specific `VersionId`.
@@ -2969,12 +2954,7 @@ impl RedbColdStorage {
     /// # }
     /// ```
     pub fn store_edge_version(&self, version: &EdgeVersion) -> Result<()> {
-        self.store_entry_internal(
-            version,
-            encode_edge_version,
-            EDGE_VERSIONS_TABLE,
-            &self.stats.edge_versions_stored,
-        )
+        self.store_edge_versions_batch(std::slice::from_ref(version))
     }
 
     /// Retrieve an edge version by its specific `VersionId`.
@@ -3046,42 +3026,25 @@ impl RedbColdStorage {
         }
     }
 
-    fn delete_entry_internal(
-        &self,
-        id: VersionId,
-        table_def: redb::TableDefinition<'static, u64, &'static [u8]>,
-    ) -> Result<bool> {
+    fn delete_entry_internal<V: ColdRecord>(&self, id: VersionId) -> Result<bool> {
         let write_txn = self
             .db
             .begin_write()
             .map_err(map_transaction_error("Failed to begin write transaction"))?;
-
-        let deleted = {
-            let mut table =
-                write_txn
-                    .open_table(table_def)
-                    .map_err(|e| -> crate::core::error::Error {
-                        StorageError::io_error(format!(
-                            "Failed to open table '{}': {}",
-                            table_def.name(),
-                            e
-                        ))
-                        .into()
-                    })?;
-
-            match table.remove(id.as_u64()) {
-                Ok(Some(_)) => true,
-                Ok(None) => false,
-                Err(e) => {
-                    return Err(map_storage_error("Failed to delete version")(e));
-                }
-            }
+        let remove = |table| -> Result<bool> {
+            let mut table = write_txn
+                .open_table(table)
+                .map_err(map_table_error("Failed to open versions table"))?;
+            let removed = table
+                .remove(id.as_u64())
+                .map_err(map_storage_error("Failed to delete version"))?;
+            Ok(removed.is_some())
         };
-
+        remove(V::LINKS)?;
+        let deleted = remove(V::VERSIONS)?;
         write_txn
             .commit()
             .map_err(map_commit_error("Failed to commit"))?;
-
         Ok(deleted)
     }
 
@@ -3150,7 +3113,7 @@ impl RedbColdStorage {
     /// # }
     /// ```
     pub fn delete_node_version(&self, id: VersionId) -> Result<bool> {
-        self.delete_entry_internal(id, NODE_VERSIONS_TABLE)
+        self.delete_entry_internal::<NodeVersion>(id)
     }
 
     /// Permanently delete an edge version from cold storage.
@@ -3171,52 +3134,43 @@ impl RedbColdStorage {
     /// # }
     /// ```
     pub fn delete_edge_version(&self, id: VersionId) -> Result<bool> {
-        self.delete_entry_internal(id, EDGE_VERSIONS_TABLE)
+        self.delete_entry_internal::<EdgeVersion>(id)
     }
 
-    fn write_prepared_batch_to_table(
+    /// Write `batch` with its links. Returns the number of versions that were not
+    /// in the table: after a crash, a version can move to the cold tier again.
+    fn write_prepared_batch<V: ColdRecord>(
         txn: &redb::WriteTransaction,
-        table_def: redb::TableDefinition<'static, u64, &'static [u8]>,
         batch: &PreparedVersionBatch,
-    ) -> Result<()> {
-        let mut table = txn
-            .open_table(table_def)
-            .map_err(|e| -> crate::core::error::Error {
-                StorageError::io_error(format!(
-                    "Failed to open table '{}': {}",
-                    table_def.name(),
-                    e
-                ))
-                .into()
-            })?;
-
-        for (id, compressed) in &batch.entries {
-            table
-                .insert(*id, compressed.as_slice())
-                .map_err(map_storage_error("Failed to store version"))?;
+    ) -> Result<u64> {
+        let mut added = 0;
+        for (table, entries) in [(V::VERSIONS, &batch.entries), (V::LINKS, &batch.links)] {
+            let mut table = txn
+                .open_table(table)
+                .map_err(map_table_error("Failed to open versions table"))?;
+            added = 0;
+            for (id, value) in entries {
+                let replaced = table
+                    .insert(*id, value.as_slice())
+                    .map_err(map_storage_error("Failed to store version"))?;
+                added += u64::from(replaced.is_none());
+            }
         }
-        Ok(())
+        Ok(added)
     }
 
-    fn store_entries_batch_internal<V, PrepareFn>(
+    fn store_entries_batch_internal<V: ColdRecord>(
         &self,
         versions: &[V],
-        prepare_fn: PrepareFn,
-        table_def: redb::TableDefinition<'static, u64, &'static [u8]>,
         stats_counter: &AtomicU64,
-    ) -> Result<()>
-    where
-        V: EntityVersion,
-        PrepareFn: Fn(&[V]) -> Result<PreparedVersionBatch>,
-    {
+    ) -> Result<()> {
         self.check_fail_writes()?;
 
         if versions.is_empty() {
             return Ok(());
         }
 
-        let prepared = prepare_fn(versions)?;
-        let version_count = prepared.entries.len() as u64;
+        let prepared = self.prepare_batch(versions)?;
         let extent_delta = ColdTemporalExtentBounds::from_versions(versions);
 
         let write_txn = self
@@ -3224,7 +3178,7 @@ impl RedbColdStorage {
             .begin_write()
             .map_err(map_transaction_error("Failed to begin write transaction"))?;
 
-        Self::write_prepared_batch_to_table(&write_txn, table_def, &prepared)?;
+        let added = Self::write_prepared_batch::<V>(&write_txn, &prepared)?;
 
         // Widen the persisted cold-tier extent atomically with the batch so it
         // survives restarts (Issue #3389).
@@ -3239,7 +3193,7 @@ impl RedbColdStorage {
             .commit()
             .map_err(map_commit_error("Failed to commit batch"))?;
 
-        stats_counter.fetch_add(version_count, Ordering::Relaxed);
+        stats_counter.fetch_add(added, Ordering::Relaxed);
         self.stats
             .bytes_written_raw
             .fetch_add(prepared.raw_size_bytes, Ordering::Relaxed);
@@ -3270,12 +3224,7 @@ impl RedbColdStorage {
     /// # }
     /// ```
     pub fn store_node_versions_batch(&self, versions: &[NodeVersion]) -> Result<()> {
-        self.store_entries_batch_internal(
-            versions,
-            |v| self.prepare_node_versions_batch(v),
-            NODE_VERSIONS_TABLE,
-            &self.stats.node_versions_stored,
-        )
+        self.store_entries_batch_internal(versions, &self.stats.node_versions_stored)
     }
 
     /// Store a batch of edge versions efficiently.
@@ -3297,12 +3246,7 @@ impl RedbColdStorage {
     /// # }
     /// ```
     pub fn store_edge_versions_batch(&self, versions: &[EdgeVersion]) -> Result<()> {
-        self.store_entries_batch_internal(
-            versions,
-            |v| self.prepare_edge_versions_batch(v),
-            EDGE_VERSIONS_TABLE,
-            &self.stats.edge_versions_stored,
-        )
+        self.store_entries_batch_internal(versions, &self.stats.edge_versions_stored)
     }
 
     /// Get a snapshot of internal usage statistics.
@@ -3409,12 +3353,31 @@ impl RedbColdStorage {
         edges: &[EdgeVersion],
         lsn: LSN,
     ) -> Result<()> {
+        self.store_batch_internal(nodes, edges, Some(lsn))
+    }
+
+    /// Store node and edge versions in one durable transaction.
+    ///
+    /// Leaves the flushed LSN as it is: the WAL still covers these versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the write or the commit fails. Nothing is stored
+    /// then.
+    pub(crate) fn store_batch(&self, nodes: &[NodeVersion], edges: &[EdgeVersion]) -> Result<()> {
+        self.store_batch_internal(nodes, edges, None)
+    }
+
+    fn store_batch_internal(
+        &self,
+        nodes: &[NodeVersion],
+        edges: &[EdgeVersion],
+        lsn: Option<LSN>,
+    ) -> Result<()> {
         self.check_fail_writes()?;
 
-        let prepared_nodes = self.prepare_node_versions_batch(nodes)?;
-        let prepared_edges = self.prepare_edge_versions_batch(edges)?;
-        let node_count = prepared_nodes.entries.len() as u64;
-        let edge_count = prepared_edges.entries.len() as u64;
+        let prepared_nodes = self.prepare_batch(nodes)?;
+        let prepared_edges = self.prepare_batch(edges)?;
 
         let write_txn = self
             .db
@@ -3422,10 +3385,10 @@ impl RedbColdStorage {
             .map_err(map_transaction_error("Failed to begin write transaction"))?;
 
         // Store node versions
-        Self::write_prepared_batch_to_table(&write_txn, NODE_VERSIONS_TABLE, &prepared_nodes)?;
+        let node_count = Self::write_prepared_batch::<NodeVersion>(&write_txn, &prepared_nodes)?;
 
         // Store edge versions
-        Self::write_prepared_batch_to_table(&write_txn, EDGE_VERSIONS_TABLE, &prepared_edges)?;
+        let edge_count = Self::write_prepared_batch::<EdgeVersion>(&write_txn, &prepared_edges)?;
 
         // Update flushed_lsn and widen the persisted cold-tier extent
         // atomically with the batch (Issue #3389).
@@ -3433,7 +3396,9 @@ impl RedbColdStorage {
             let mut table = write_txn
                 .open_table(METADATA_TABLE)
                 .map_err(map_table_error("Failed to open metadata table"))?;
-            Self::set_flushed_lsn_internal(&mut table, lsn)?;
+            if let Some(lsn) = lsn {
+                Self::set_flushed_lsn_internal(&mut table, lsn)?;
+            }
 
             let mut extent_delta = ColdTemporalExtentBounds::from_versions(nodes);
             extent_delta.merge(&ColdTemporalExtentBounds::from_versions(edges));
@@ -3651,6 +3616,233 @@ const COLD_RECORD_MAGIC_V2: [u8; 4] = [0xA1, 0x37, 0xC0, 0xDE];
 /// the `principal` field).
 const COLD_RECORD_MAGIC_V3: [u8; 4] = [0xB2, 0x48, 0xD1, 0xEF];
 
+/// Magic sequence of a record that also holds what the [`COLD_RECORD_MAGIC_V3`]
+/// payload cannot.
+///
+/// Layout: this magic, the logical counters of the four timestamps as
+/// little-endian `u32` (valid start, valid end, transaction start, transaction
+/// end), the length of the encoded [`ColdExtension`] as a little-endian `u32`
+/// (0 for none), the extension, then the V3 payload.
+///
+/// The older layouts lost data. They keep only the wallclock of a timestamp,
+/// so a version whose commit shared a microsecond with another one came back
+/// with a different interval. They drop the vector deltas of a delta version,
+/// and they replace an array or a sparse vector in an array by null. A version
+/// that has none of these is still written as V3.
+const COLD_RECORD_MAGIC_V4: [u8; 4] = [0xC3, 0x59, 0xE2, 0xF0];
+
+/// Bytes of the logical counters in a V4 record.
+const COLD_RECORD_LOGICALS_LEN: usize = 4 * 4;
+
+/// Logical counters of a version's timestamps: valid start, valid end,
+/// transaction start, transaction end.
+type LogicalCounters = [u32; 4];
+
+/// The version data that only a V4 record holds.
+#[derive(Default, bitcode::Encode, bitcode::Decode)]
+struct ColdExtension {
+    /// Vector deltas, by property key.
+    vector_deltas: Vec<(String, SerializableVectorDelta)>,
+    /// Arrays with an element that the V3 payload cannot hold, by property
+    /// key. Each is an encoded `Vec<SerializablePropertyValue>`, and so is each
+    /// array inside it.
+    arrays: Vec<(String, Vec<u8>)>,
+}
+
+/// Serializable [`VectorDelta`](crate::core::version::VectorDelta).
+#[derive(bitcode::Encode, bitcode::Decode)]
+enum SerializableVectorDelta {
+    Sparse {
+        dimension: usize,
+        indices: Vec<u32>,
+        values: Vec<f32>,
+    },
+    Full(Vec<f32>),
+}
+
+/// What a tagged record holds besides its V3 payload.
+#[derive(Default)]
+struct ColdTag {
+    logicals: LogicalCounters,
+    extension: ColdExtension,
+}
+
+impl ColdExtension {
+    /// The parts of `data` that the V3 payload cannot hold.
+    fn of(data: &VersionData) -> Self {
+        let mut extension = Self::default();
+        match data {
+            VersionData::Anchor { properties, .. } => {
+                extension.add_arrays(properties.iter());
+            }
+            VersionData::Delta { delta } => {
+                extension.add_arrays(delta.changed.iter());
+                extension.vector_deltas = delta
+                    .vector_deltas
+                    .iter()
+                    .map(|(key, value)| (property_key_name(*key), encode_vector_delta(value)))
+                    .collect();
+            }
+        }
+        extension
+    }
+
+    fn add_arrays<'a>(
+        &mut self,
+        properties: impl Iterator<Item = (&'a PropertyKey, &'a PropertyValue)>,
+    ) {
+        for (key, value) in properties {
+            if let PropertyValue::Array(elements) = value
+                && needs_array_extension(elements)
+            {
+                self.arrays
+                    .push((property_key_name(*key), encode_nested_array(elements)));
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.vector_deltas.is_empty() && self.arrays.is_empty()
+    }
+
+    /// Take the array stored for `key`.
+    fn take_array(&mut self, key: &str) -> Option<Vec<u8>> {
+        let index = self.arrays.iter().position(|(name, _)| name == key)?;
+        Some(self.arrays.swap_remove(index).1)
+    }
+}
+
+fn property_key_name(key: PropertyKey) -> String {
+    crate::core::interning::GLOBAL_INTERNER
+        .resolve_with(key, |s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn needs_array_extension(elements: &[PropertyValue]) -> bool {
+    elements
+        .iter()
+        .any(|e| matches!(e, PropertyValue::Array(_) | PropertyValue::SparseVector(_)))
+}
+
+fn encode_nested_array(elements: &[PropertyValue]) -> Vec<u8> {
+    let elements: Vec<SerializablePropertyValue> = elements
+        .iter()
+        .map(|element| match element {
+            PropertyValue::Array(inner) => {
+                SerializablePropertyValue::Array(encode_nested_array(inner))
+            }
+            scalar => encode_property_value(scalar),
+        })
+        .collect();
+    bitcode::encode(&elements)
+}
+
+fn decode_nested_array(encoded: &[u8], depth: usize) -> Result<PropertyValue> {
+    if depth > crate::core::property::MAX_RECURSION_DEPTH {
+        return Err(StorageError::corruption("Cold array is nested too deep".to_string()).into());
+    }
+    let elements: Vec<SerializablePropertyValue> = bitcode::decode(encoded)
+        .map_err(|e| StorageError::corruption(format!("Failed to decode array: {e}")))?;
+    let elements = elements
+        .into_iter()
+        .map(|element| match element {
+            SerializablePropertyValue::Array(inner) => decode_nested_array(&inner, depth + 1),
+            scalar => decode_property_value(scalar),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(PropertyValue::array(elements))
+}
+
+fn encode_vector_delta(delta: &VectorDelta) -> SerializableVectorDelta {
+    match delta {
+        VectorDelta::Sparse { dimension, changes } => SerializableVectorDelta::Sparse {
+            dimension: *dimension,
+            indices: changes.iter().map(|(index, _)| *index).collect(),
+            values: changes.iter().map(|(_, value)| *value).collect(),
+        },
+        VectorDelta::Full(vector) => SerializableVectorDelta::Full(vector.to_vec()),
+    }
+}
+
+fn decode_vector_delta(delta: SerializableVectorDelta) -> VectorDelta {
+    match delta {
+        SerializableVectorDelta::Sparse {
+            dimension,
+            indices,
+            values,
+        } => VectorDelta::Sparse {
+            dimension,
+            changes: Arc::new(indices.into_iter().zip(values).collect()),
+        },
+        SerializableVectorDelta::Full(vector) => VectorDelta::Full(Arc::from(vector)),
+    }
+}
+
+/// Put the record prefix of a version before its encoded V3 `payload`.
+fn tag_cold_record(temporal: &BiTemporalInterval, data: &VersionData, payload: &[u8]) -> Vec<u8> {
+    let (valid, tx) = (temporal.valid_time(), temporal.transaction_time());
+    let logicals: LogicalCounters = [
+        valid.start().logical(),
+        valid.end().logical(),
+        tx.start().logical(),
+        tx.end().logical(),
+    ];
+    let extension = ColdExtension::of(data);
+    if logicals == [0; 4] && extension.is_empty() {
+        return [COLD_RECORD_MAGIC_V3.as_slice(), payload].concat();
+    }
+    let extension = if extension.is_empty() {
+        Vec::new()
+    } else {
+        bitcode::encode(&extension)
+    };
+    let mut out = Vec::with_capacity(
+        COLD_RECORD_MAGIC_V4.len()
+            + COLD_RECORD_LOGICALS_LEN
+            + size_of::<u32>()
+            + extension.len()
+            + payload.len(),
+    );
+    out.extend_from_slice(&COLD_RECORD_MAGIC_V4);
+    for logical in logicals {
+        out.extend_from_slice(&logical.to_le_bytes());
+    }
+    out.extend_from_slice(&(extension.len() as u32).to_le_bytes());
+    out.extend_from_slice(&extension);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Split a V3 or V4 record into its tag and its V3 payload.
+///
+/// Returns `None` for an older record.
+fn split_cold_record(data: &[u8]) -> Result<Option<(ColdTag, &[u8])>> {
+    if let Some(payload) = data.strip_prefix(&COLD_RECORD_MAGIC_V3) {
+        return Ok(Some((ColdTag::default(), payload)));
+    }
+    let Some(rest) = data.strip_prefix(&COLD_RECORD_MAGIC_V4) else {
+        return Ok(None);
+    };
+    let too_short = || StorageError::corruption("Cold record V4 is too short".to_string());
+    let (raw, rest) = rest
+        .split_first_chunk::<COLD_RECORD_LOGICALS_LEN>()
+        .ok_or_else(too_short)?;
+    let mut tag = ColdTag::default();
+    for (logical, bytes) in tag.logicals.iter_mut().zip(raw.as_chunks::<4>().0) {
+        *logical = u32::from_le_bytes(*bytes);
+    }
+    let (len, rest) = rest.split_first_chunk::<4>().ok_or_else(too_short)?;
+    let (extension, payload) = rest
+        .split_at_checked(u32::from_le_bytes(*len) as usize)
+        .ok_or_else(too_short)?;
+    if !extension.is_empty() {
+        tag.extension = bitcode::decode(extension).map_err(|e| {
+            StorageError::corruption(format!("Failed to decode cold record extension: {e}"))
+        })?;
+    }
+    Ok(Some((tag, payload)))
+}
+
 /// Serializable wrapper for VersionData.
 #[derive(bitcode::Encode, bitcode::Decode)]
 enum SerializableVersionData {
@@ -3710,10 +3902,11 @@ pub fn encode_node_version(version: &NodeVersion) -> Vec<u8> {
         provenance: encode_provenance(version.provenance.as_deref()),
     };
 
-    let mut out = Vec::with_capacity(COLD_RECORD_MAGIC_V3.len());
-    out.extend_from_slice(&COLD_RECORD_MAGIC_V3);
-    out.extend_from_slice(&bitcode::encode(&serializable));
-    out
+    tag_cold_record(
+        &version.temporal,
+        &version.data,
+        &bitcode::encode(&serializable),
+    )
 }
 
 /// Convert an in-memory [`Provenance`](crate::core::provenance::Provenance)
@@ -3777,7 +3970,8 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
     use crate::core::temporal::{BiTemporalInterval, TimeRange};
 
     // Tagged records carry provenance: V3 (Issue #3350) bundles include the
-    // authenticated principal, V2 (Issue #3224) bundles do not. Untagged
+    // authenticated principal, V2 (Issue #3224) bundles do not. V4 is V3 with
+    // the logical counters and a [`ColdExtension`] in front. Untagged
     // records are pre-provenance and are decoded via the frozen `..V1`
     // shape instead. There is no version marker on legacy records at all,
     // so the magic sequences themselves are the only signal -- see
@@ -3789,6 +3983,11 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
     // surfaced directly rather than falling through to an older decoder,
     // which would otherwise misinterpret the remaining bytes
     // (magic-matched-but-corrupt is not "maybe legacy").
+    let (tag, tagged) = match split_cold_record(data)? {
+        Some((tag, payload)) => (tag, Some(payload)),
+        None => (ColdTag::default(), None),
+    };
+    let logicals = tag.logicals;
     let (
         label,
         temporal_valid_start,
@@ -3801,11 +4000,10 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
         next_version,
         prev_version,
         provenance,
-    ) = if data.starts_with(&COLD_RECORD_MAGIC_V3) {
-        let s: SerializableNodeVersion = bitcode::decode(&data[COLD_RECORD_MAGIC_V3.len()..])
-            .map_err(|e| {
-                StorageError::corruption(format!("Failed to decode node version V3: {e}"))
-            })?;
+    ) = if let Some(payload) = tagged {
+        let s: SerializableNodeVersion = bitcode::decode(payload).map_err(|e| {
+            StorageError::corruption(format!("Failed to decode node version V3: {e}"))
+        })?;
         (
             s.label,
             s.temporal_valid_start,
@@ -3857,13 +4055,13 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
     };
 
     let valid_time = TimeRange::new(
-        HybridTimestamp::new_unchecked(temporal_valid_start, 0),
-        HybridTimestamp::new_unchecked(temporal_valid_end, 0),
+        HybridTimestamp::new_unchecked(temporal_valid_start, logicals[0]),
+        HybridTimestamp::new_unchecked(temporal_valid_end, logicals[1]),
     )
     .map_err(|e| StorageError::corruption(format!("Invalid valid time range: {e}")))?;
     let tx_time = TimeRange::new(
-        HybridTimestamp::new_unchecked(temporal_tx_start, 0),
-        HybridTimestamp::new_unchecked(temporal_tx_end, 0),
+        HybridTimestamp::new_unchecked(temporal_tx_start, logicals[2]),
+        HybridTimestamp::new_unchecked(temporal_tx_end, logicals[3]),
     )
     .map_err(|e| StorageError::corruption(format!("Invalid transaction time range: {e}")))?;
 
@@ -3877,7 +4075,7 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
         label: GLOBAL_INTERNER
             .intern(&label)
             .map_err(|e| StorageError::corruption(format!("Failed to intern label: {e}")))?,
-        data: decode_version_data(data_field)?,
+        data: decode_version_data(data_field, tag.extension)?,
         next_version: next_version
             .map(VersionId::new)
             .transpose()
@@ -3917,10 +4115,11 @@ pub fn encode_edge_version(version: &EdgeVersion) -> Vec<u8> {
         provenance: encode_provenance(version.provenance.as_deref()),
     };
 
-    let mut out = Vec::with_capacity(COLD_RECORD_MAGIC_V3.len());
-    out.extend_from_slice(&COLD_RECORD_MAGIC_V3);
-    out.extend_from_slice(&bitcode::encode(&serializable));
-    out
+    tag_cold_record(
+        &version.temporal,
+        &version.data,
+        &bitcode::encode(&serializable),
+    )
 }
 
 /// Decode an `EdgeVersion` from a byte payload.
@@ -3938,6 +4137,11 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
     // See `decode_node_version` for why a magic-byte match means a decode
     // failure past the magic must be surfaced immediately rather than
     // falling back to the untagged legacy shape.
+    let (tag, tagged) = match split_cold_record(data)? {
+        Some((tag, payload)) => (tag, Some(payload)),
+        None => (ColdTag::default(), None),
+    };
+    let logicals = tag.logicals;
     #[allow(clippy::type_complexity)]
     let (
         label,
@@ -3953,11 +4157,10 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
         next_version,
         prev_version,
         provenance,
-    ) = if data.starts_with(&COLD_RECORD_MAGIC_V3) {
-        let s: SerializableEdgeVersion = bitcode::decode(&data[COLD_RECORD_MAGIC_V3.len()..])
-            .map_err(|e| {
-                StorageError::corruption(format!("Failed to decode edge version V3: {e}"))
-            })?;
+    ) = if let Some(payload) = tagged {
+        let s: SerializableEdgeVersion = bitcode::decode(payload).map_err(|e| {
+            StorageError::corruption(format!("Failed to decode edge version V3: {e}"))
+        })?;
         (
             s.label,
             s.temporal_valid_start,
@@ -4015,13 +4218,13 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
     };
 
     let valid_time = TimeRange::new(
-        HybridTimestamp::new_unchecked(temporal_valid_start, 0),
-        HybridTimestamp::new_unchecked(temporal_valid_end, 0),
+        HybridTimestamp::new_unchecked(temporal_valid_start, logicals[0]),
+        HybridTimestamp::new_unchecked(temporal_valid_end, logicals[1]),
     )
     .map_err(|e| StorageError::corruption(format!("Invalid valid time range: {e}")))?;
     let tx_time = TimeRange::new(
-        HybridTimestamp::new_unchecked(temporal_tx_start, 0),
-        HybridTimestamp::new_unchecked(temporal_tx_end, 0),
+        HybridTimestamp::new_unchecked(temporal_tx_start, logicals[2]),
+        HybridTimestamp::new_unchecked(temporal_tx_end, logicals[3]),
     )
     .map_err(|e| StorageError::corruption(format!("Invalid transaction time range: {e}")))?;
 
@@ -4039,7 +4242,7 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
             .map_err(|e| StorageError::corruption(format!("Invalid source ID: {e}")))?,
         target: NodeId::new(target)
             .map_err(|e| StorageError::corruption(format!("Invalid target ID: {e}")))?,
-        data: decode_version_data(data_field)?,
+        data: decode_version_data(data_field, tag.extension)?,
         next_version: next_version
             .map(VersionId::new)
             .transpose()
@@ -4102,6 +4305,7 @@ fn encode_version_data(data: &crate::storage::version::VersionData) -> Serializa
 
 fn decode_version_data(
     data: SerializableVersionData,
+    mut extension: ColdExtension,
 ) -> Result<crate::storage::version::VersionData> {
     use crate::core::interning::GLOBAL_INTERNER;
     use crate::core::property::PropertyMapBuilder;
@@ -4114,7 +4318,11 @@ fn decode_version_data(
         } => {
             let mut builder = PropertyMapBuilder::new();
             for (key, value) in properties {
-                builder = builder.insert(&key, decode_property_value(value)?);
+                let value = match extension.take_array(&key) {
+                    Some(array) => decode_nested_array(&array, 0)?,
+                    None => decode_property_value(value)?,
+                };
+                builder = builder.insert(&key, value);
             }
             Ok(VersionData::Anchor {
                 properties: builder.build(),
@@ -4127,15 +4335,25 @@ fn decode_version_data(
                 let interned_key = GLOBAL_INTERNER
                     .intern(&key)
                     .map_err(|e| StorageError::corruption(format!("Failed to intern key: {e}")))?;
-                delta
-                    .changed
-                    .insert(interned_key, decode_property_value(value)?);
+                let value = match extension.take_array(&key) {
+                    Some(array) => decode_nested_array(&array, 0)?,
+                    None => decode_property_value(value)?,
+                };
+                delta.changed.insert(interned_key, value);
             }
             for key in removed {
                 let interned_key = GLOBAL_INTERNER
                     .intern(&key)
                     .map_err(|e| StorageError::corruption(format!("Failed to intern key: {e}")))?;
                 delta.removed.insert(interned_key);
+            }
+            for (key, vector_delta) in extension.vector_deltas {
+                let interned_key = GLOBAL_INTERNER
+                    .intern(&key)
+                    .map_err(|e| StorageError::corruption(format!("Failed to intern key: {e}")))?;
+                delta
+                    .vector_deltas
+                    .insert(interned_key, decode_vector_delta(vector_delta));
             }
             Ok(VersionData::Delta { delta })
         }
@@ -4167,7 +4385,7 @@ fn encode_property_value(
         PropertyValue::String(s) => SerializablePropertyValue::String(s.to_string()),
         PropertyValue::Bytes(b) => SerializablePropertyValue::Bytes(b.to_vec()),
         PropertyValue::Array(arr) => {
-            // Encode array elements as simple types (no nested arrays supported)
+            // Simple elements only. `ColdExtension` holds an array with others.
             let elements: Vec<SimpleArrayElement> = arr
                 .iter()
                 .map(|v| match v {
@@ -4178,7 +4396,7 @@ fn encode_property_value(
                     PropertyValue::String(s) => SimpleArrayElement::String(s.to_string()),
                     PropertyValue::Bytes(b) => SimpleArrayElement::Bytes(b.to_vec()),
                     PropertyValue::Vector(v) => SimpleArrayElement::Vector(v.to_vec()),
-                    // Nested arrays and sparse vectors are not supported in cold storage arrays
+                    // An array or a sparse vector is in the `ColdExtension`.
                     _ => SimpleArrayElement::Null,
                 })
                 .collect();

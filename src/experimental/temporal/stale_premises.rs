@@ -667,7 +667,7 @@ impl AletheiaDB {
                     || self.current.contains_node(node_id.as_u64()),
                     |at| {
                         in_current_state_at(historical.get_current_node_version(node_id), at, |v| {
-                            historical.get_node_version(v).map(|n| ChainLink {
+                            historical.node_version_any_tier(v).map(|n| ChainLink {
                                 prev: n.prev_version,
                                 committed: n.commit_timestamp,
                                 open: n.temporal.valid_time().is_current(),
@@ -681,7 +681,7 @@ impl AletheiaDB {
                     as_of,
                     |v| {
                         historical
-                            .get_node_version(v)
+                            .node_version_any_tier(v)
                             .map(|n| (n.prev_version, n.commit_timestamp))
                     },
                 ),
@@ -691,7 +691,7 @@ impl AletheiaDB {
                     || self.current.get_edge(edge_id).is_ok(),
                     |at| {
                         in_current_state_at(historical.get_current_edge_version(edge_id), at, |v| {
-                            historical.get_edge_version(v).map(|e| ChainLink {
+                            historical.edge_version_any_tier(v).map(|e| ChainLink {
                                 prev: e.prev_version,
                                 committed: e.commit_timestamp,
                                 open: e.temporal.valid_time().is_current(),
@@ -705,7 +705,7 @@ impl AletheiaDB {
                     as_of,
                     |v| {
                         historical
-                            .get_edge_version(v)
+                            .edge_version_any_tier(v)
                             .map(|e| (e.prev_version, e.commit_timestamp))
                     },
                 ),

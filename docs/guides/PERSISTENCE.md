@@ -171,7 +171,8 @@ Index persistence saves the **current state** to disk for fast restarts (6-30x f
 - **Graph indexes** - Adjacency lists (CSR format, Zstd compressed)
 - **Temporal indexes** - Version chains (Zstd compressed)
 - **Vector indexes** - HNSW k-NN indexes (binary format)
-- **String interner** - Deduplicated labels and property keys
+- **String interner** - Deduplicated labels and property keys. The text of string
+  properties is in the graph and temporal index files (ADR-0089)
 
 ### Basic Setup
 
@@ -296,28 +297,10 @@ let config = AletheiaDBConfig::builder()
     .build();
 ```
 
-### Advanced Configuration
-
-```rust
-HistoricalConfigBuilder::new()
-    .enable_cold_storage(true)
-    .cold_storage_path("data/cold.redb")
-
-    // Migration policies
-    .migration_age_threshold(Duration::from_secs(3600))  // Age-based migration
-    .max_hot_versions(1000)  // Version count threshold
-    .memory_pressure_threshold(0.8)  // Migrate at 80% memory
-
-    // Compression
-    .compression(CompressionType::Zstd)
-    .compression_level(3)
-
-    // Performance
-    .batch_migration_size(100)  // Migrate in batches of 100
-    .background_migration_interval(Duration::from_secs(60))
-
-    .build()
-```
+A background flush moves each version that passes one of the two limits. To move
+everything except the current versions at once, call `db.flush_history()`. All
+settings are in the
+[tiered-storage guide](tiered-storage-guide.md#automatic-flush).
 
 ### Cold Storage File
 
@@ -507,7 +490,7 @@ The system cannot find the file specified. (os error 2)
 
 **Current behavior:** Interned strings are persisted in `indexes/strings/interner.idx` and restored during startup.
 
-The interner file of a directory only grows (#4021). A save keeps each string
+No string moves in the interner file of a directory (#4021). A save keeps each string
 at its file position and appends new ones. Graph, temporal and temporal
 adjacency files store these file positions, not the live ids of the process
 that wrote them. So each index file still resolves after a later process saves
@@ -579,6 +562,9 @@ If RAM usage grows without limit, enable cold storage:
     .migration_age_threshold(Duration::from_secs(3600))
     .build())
 ```
+
+The age counts from the time the database recorded a version. After an import,
+call `db.flush_history()`.
 
 ## Related Documentation
 

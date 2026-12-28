@@ -512,6 +512,9 @@ impl PersistentCommitLog {
                 .truncate(true)
                 .open(&path)
                 .map_err(|e| CommitLogError::IoError(format!("Failed to create log: {e}")))?;
+            // Later writes fsync only the file. Without its directory entry, a
+            // power loss can drop the whole log.
+            crate::core::durable_fs::fsync_parent_dir(&path);
 
             let mut writer = BufWriter::new(file);
             Self::write_header(&mut writer)?;

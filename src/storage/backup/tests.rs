@@ -75,70 +75,10 @@ fn check_target_empty_succeeds_on_fresh_dir() {
 }
 
 // -----------------------------------------------------------------------
-// build_*_anchor_entry rejects Delta versions
-// -----------------------------------------------------------------------
-
-fn make_temporal() -> crate::core::temporal::BiTemporalInterval {
-    use crate::core::temporal::{BiTemporalInterval, TimeRange};
-    BiTemporalInterval::new(TimeRange::from(0.into()), TimeRange::from(0.into()))
-}
-
-#[test]
-fn build_node_anchor_rejects_delta_version() {
-    use crate::core::id::{NodeId, VersionId};
-    use crate::core::version::NodeVersion;
-    use crate::core::{InternedString, PropertyMap};
-
-    let id = VersionId::new_unchecked(1);
-    let node_id = NodeId::new_unchecked(1);
-    let prev = VersionId::new_unchecked(0);
-    let v = NodeVersion::new_delta(
-        id,
-        node_id,
-        make_temporal(),
-        InternedString::from_raw(0),
-        &PropertyMap::new(),
-        &PropertyMap::new(),
-        prev,
-    );
-
-    let err = build_node_anchor_entry(&v).unwrap_err();
-    assert!(matches!(err, BackupError::Serialization(_)));
-}
-
-#[test]
-fn build_edge_anchor_rejects_delta_version() {
-    use crate::core::id::{EdgeId, NodeId, VersionId};
-    use crate::core::version::EdgeVersion;
-    use crate::core::{InternedString, PropertyMap};
-
-    let id = VersionId::new_unchecked(1);
-    let edge_id = EdgeId::new_unchecked(1);
-    let source = NodeId::new_unchecked(1);
-    let target = NodeId::new_unchecked(2);
-    let prev = VersionId::new_unchecked(0);
-    let v = EdgeVersion::new_delta(
-        id,
-        edge_id,
-        make_temporal(),
-        InternedString::from_raw(0),
-        source,
-        target,
-        &PropertyMap::new(),
-        &PropertyMap::new(),
-        prev,
-    );
-
-    let err = build_edge_anchor_entry(&v).unwrap_err();
-    assert!(matches!(err, BackupError::Serialization(_)));
-}
-
-// -----------------------------------------------------------------------
 // encode_artifact / encode+decode roundtrip
 // -----------------------------------------------------------------------
 
 fn empty_payload() -> BackupPayload {
-    use crate::storage::index_persistence::formats::{GraphIndexData, TemporalIndexData};
     use crate::storage::index_persistence::{
         GRAPH_MAGIC, INTERNER_MAGIC, MANIFEST_VERSION, TEMPORAL_MAGIC,
     };
@@ -157,7 +97,7 @@ fn empty_payload() -> BackupPayload {
         },
         graph: GraphIndexData {
             magic: GRAPH_MAGIC,
-            version: MANIFEST_VERSION,
+            version: legacy_v4::VERSION,
             node_count: 0,
             edge_count: 0,
             nodes: vec![],
@@ -171,7 +111,7 @@ fn empty_payload() -> BackupPayload {
         },
         temporal: TemporalIndexData {
             magic: TEMPORAL_MAGIC,
-            version: MANIFEST_VERSION,
+            version: legacy_v4::VERSION,
             node_versions: vec![],
             node_anchors: vec![],
             edge_versions: vec![],
@@ -212,8 +152,8 @@ fn encode_then_decode_roundtrip() {
 // -----------------------------------------------------------------------
 
 fn empty_payload_v1() -> BackupPayloadV1 {
+    use crate::storage::index_persistence::formats::StringInternerData;
     use crate::storage::index_persistence::formats::legacy_v1::TemporalIndexDataV1;
-    use crate::storage::index_persistence::formats::{GraphIndexData, StringInternerData};
     use crate::storage::index_persistence::{
         GRAPH_MAGIC, INTERNER_MAGIC, MANIFEST_VERSION, TEMPORAL_MAGIC,
     };
@@ -232,7 +172,7 @@ fn empty_payload_v1() -> BackupPayloadV1 {
         },
         graph: GraphIndexData {
             magic: GRAPH_MAGIC,
-            version: MANIFEST_VERSION,
+            version: legacy_v4::VERSION,
             node_count: 0,
             edge_count: 0,
             nodes: vec![],
@@ -290,7 +230,7 @@ fn read_artifact_accepts_legacy_v2_format() {
         NodeVersionEntryV2, PersistedProvenanceV2, TemporalIndexDataV2,
     };
     use crate::storage::index_persistence::formats::{
-        GraphIndexData, PersistedPropertyMap, PersistedVersionType, StringInternerData,
+        PersistedPropertyMap, PersistedVersionType, StringInternerData,
     };
     use crate::storage::index_persistence::{
         GRAPH_MAGIC, INTERNER_MAGIC, MANIFEST_VERSION, TEMPORAL_MAGIC,
@@ -311,7 +251,7 @@ fn read_artifact_accepts_legacy_v2_format() {
         },
         graph: GraphIndexData {
             magic: GRAPH_MAGIC,
-            version: MANIFEST_VERSION,
+            version: legacy_v4::VERSION,
             node_count: 0,
             edge_count: 0,
             nodes: vec![],
@@ -368,7 +308,7 @@ fn read_artifact_accepts_legacy_v2_format() {
     let restored = read_artifact(&path).unwrap();
 
     assert_eq!(restored.source_lsn, 9);
-    assert_eq!(restored.temporal.version, MANIFEST_VERSION);
+    assert_eq!(restored.temporal.version, legacy_v4::VERSION);
     assert_eq!(restored.temporal.node_versions.len(), 1);
     let provenance = restored.temporal.node_versions[0]
         .provenance
@@ -392,12 +332,12 @@ fn read_artifact_accepts_legacy_v2_format() {
 /// struct). Persisting that mismatched struct and reloading it would then
 /// misdetect it as legacy and misdecode every entry. See Issue #3224.
 #[test]
-fn restoring_legacy_v1_backup_with_versions_stamps_current_manifest_version() {
+fn restoring_legacy_v1_backup_with_versions_stamps_the_version_of_its_shape() {
     use crate::storage::index_persistence::formats::legacy_v1::{
         NodeVersionEntryV1, TemporalIndexDataV1,
     };
     use crate::storage::index_persistence::formats::{PersistedPropertyMap, PersistedVersionType};
-    use crate::storage::index_persistence::temporal::{load_temporal_index, save_temporal_index};
+    use crate::storage::index_persistence::temporal::load_temporal_index;
     use crate::storage::index_persistence::{MANIFEST_VERSION, TEMPORAL_MAGIC};
 
     let dir = TempDir::new().unwrap();
@@ -431,10 +371,9 @@ fn restoring_legacy_v1_backup_with_versions_stamps_current_manifest_version() {
 
     let restored = read_artifact(&artifact_path).unwrap();
 
-    // The upgraded struct must claim the *current* format version, not
-    // the legacy one it was originally decoded as, since its entries are
-    // already current-shape.
-    assert_eq!(restored.temporal.version, MANIFEST_VERSION);
+    // The upgraded struct must claim the version of its shape, not the one it
+    // was originally decoded as.
+    assert_eq!(restored.temporal.version, legacy_v4::VERSION);
     assert_eq!(restored.temporal.node_versions.len(), 1);
     assert!(restored.temporal.node_versions[0].provenance.is_none());
 
@@ -443,7 +382,7 @@ fn restoring_legacy_v1_backup_with_versions_stamps_current_manifest_version() {
     // would silently take the legacy-decode fallback path and either
     // error or corrupt the entry.
     let temporal_path = dir.path().join("temporal.idx");
-    save_temporal_index(&restored.temporal, &temporal_path).unwrap();
+    save_backup_temporal_with_keyring(&restored.temporal, &temporal_path, None).unwrap();
     let reloaded = load_temporal_index(&temporal_path).unwrap();
 
     assert_eq!(reloaded.version, MANIFEST_VERSION);
@@ -475,13 +414,13 @@ fn encode_artifact_v3(payload: &BackupPayloadV3) -> Vec<u8> {
 /// fields defaulting to `None`.
 #[test]
 fn read_artifact_accepts_legacy_v3_format() {
+    use crate::storage::index_persistence::TEMPORAL_MAGIC;
     use crate::storage::index_persistence::formats::legacy_v3::{
         NodeVersionEntryV3, TemporalIndexDataV3,
     };
     use crate::storage::index_persistence::formats::{
         PersistedPropertyMap, PersistedProvenance, PersistedVersionType,
     };
-    use crate::storage::index_persistence::{MANIFEST_VERSION, TEMPORAL_MAGIC};
 
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("legacy_v3.albk");
@@ -533,7 +472,7 @@ fn read_artifact_accepts_legacy_v3_format() {
     assert_eq!(restored.source_lsn, 7);
     // The upgraded struct claims the current format version (same
     // contract as the v1/v2 upgrades above).
-    assert_eq!(restored.temporal.version, MANIFEST_VERSION);
+    assert_eq!(restored.temporal.version, legacy_v4::VERSION);
     assert_eq!(restored.temporal.node_versions.len(), 1);
     let entry = &restored.temporal.node_versions[0];
     // The #3350 principal is preserved; the Issue #3387 fidelity fields

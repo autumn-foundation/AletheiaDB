@@ -500,10 +500,10 @@ impl AletheiaDB {
         let historical = self.historical.read();
         let provenance = match reference.entity {
             EntityId::Node(_) => historical
-                .get_node_version(reference.version)
+                .node_version_any_tier(reference.version)
                 .and_then(|v| v.provenance.as_deref().cloned()),
             EntityId::Edge(_) => historical
-                .get_edge_version(reference.version)
+                .edge_version_any_tier(reference.version)
                 .and_then(|v| v.provenance.as_deref().cloned()),
         };
         Ok(provenance)
@@ -515,10 +515,10 @@ impl AletheiaDB {
         let historical = self.historical.read();
         let ok = match reference.entity {
             EntityId::Node(node_id) => historical
-                .get_node_version(reference.version)
+                .node_version_any_tier(reference.version)
                 .is_some_and(|v| v.node_id == node_id),
             EntityId::Edge(edge_id) => historical
-                .get_edge_version(reference.version)
+                .edge_version_any_tier(reference.version)
                 .is_some_and(|v| v.edge_id == edge_id),
         };
         if ok {
@@ -572,7 +572,7 @@ impl AletheiaDB {
                 let mut current = historical.get_current_node_version(node_id);
                 let mut saw_any = false;
                 while let Some(vid) = current {
-                    let Some(version) = historical.get_node_version(vid) else {
+                    let Some(version) = historical.node_version_any_tier(vid) else {
                         break;
                     };
                     saw_any = true;
@@ -608,7 +608,7 @@ impl AletheiaDB {
                 let mut current = historical.get_current_edge_version(edge_id);
                 let mut saw_any = false;
                 while let Some(vid) = current {
-                    let Some(version) = historical.get_edge_version(vid) else {
+                    let Some(version) = historical.edge_version_any_tier(vid) else {
                         break;
                     };
                     saw_any = true;
@@ -1003,10 +1003,10 @@ impl AletheiaDB {
                 };
                 let source = match entity {
                     EntityId::Node(_) => historical
-                        .get_node_version(resolved.version)
+                        .node_version_any_tier(resolved.version)
                         .and_then(|v| source(v.provenance.as_deref())),
                     EntityId::Edge(_) => historical
-                        .get_edge_version(resolved.version)
+                        .edge_version_any_tier(resolved.version)
                         .and_then(|v| source(v.provenance.as_deref())),
                 };
                 Some((

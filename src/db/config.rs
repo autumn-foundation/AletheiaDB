@@ -404,8 +404,8 @@ pub(crate) fn wire_temporal_indexes(db: &AletheiaDB) {
     // Populate both indexes from the versions already in historical storage
     // (loaded from index persistence + WAL replay). Without this, point-in-time
     // reads and AS OF traversals silently miss those versions. The adjacency
-    // rebuild keeps entries of an index loaded from disk for versions that are
-    // only in the cold tier.
+    // rebuild keeps the entries, from an index loaded from disk, of versions that
+    // are only in the cold tier.
     hist.rebuild_temporal_index_from_versions();
     hist.rebuild_temporal_adjacency_from_versions();
 }
@@ -698,6 +698,7 @@ impl AletheiaDB {
         apply_interner_cap(validate_interner_cap(
             config.persistence.max_interned_strings,
         )?);
+        config.historical.validate()?;
         let data_root = startup::data_root(&config);
 
         // The claim comes before the first read: the steps below read state
@@ -740,7 +741,11 @@ impl AletheiaDB {
         // other lock held. An early return drops the hold.
         let recovery_hold = db.current.hold_adjacency_maintenance();
         #[cfg(not(target_arch = "wasm32"))]
-        db.resume_key_work_before_load(&config, manager)?;
+        {
+            db.resume_key_work_before_load(&config, manager)?;
+            // Before the restore: the replay can need versions that are on disk.
+            db.attach_cold_tier(&config, &keys, &resume, manager)?;
+        }
         db.restore_state(&config, &persistence, entries)?;
         db.current.settle_adjacency(&config.adjacency);
         drop(recovery_hold);
@@ -753,7 +758,7 @@ impl AletheiaDB {
         wire_temporal_indexes(&db);
         reconcile_namespace_registry(&db);
         #[cfg(not(target_arch = "wasm32"))]
-        db.open_cold_tier(&config, &keys, &resume, manager)?;
+        db.finish_cold_tier(&config, manager)?;
         db.finish_subject_keyring_rotation(&config, manager)?;
 
         seed_startup_current_timestamp(&db)?;
@@ -771,6 +776,8 @@ impl AletheiaDB {
         )?;
         #[cfg(target_arch = "wasm32")]
         let _ = replication_token;
+        #[cfg(not(target_arch = "wasm32"))]
+        db.start_history_flush(&config.historical);
         Ok(db)
     }
 
@@ -892,6 +899,9 @@ impl AletheiaDB {
                 startup_manifest_lsn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 #[cfg(not(target_arch = "wasm32"))]
                 replication_server: None,
+                // No configuration for cold storage on this path.
+                #[cfg(not(target_arch = "wasm32"))]
+                history_flush: None,
                 remove_dir_on_close: crate::db::close_dir::RemoveDirOnClose::default(),
                 dir_lock,
                 _tempdir: None,
@@ -931,8 +941,12 @@ impl AletheiaDB {
 
     /// The first half of [`Self::simulate_crash`], for a crash test whose
     /// handle is in an `Arc`. The caller must leak the handle after it.
+    ///
+    /// It also closes the cold tier file, which has its own lock.
     #[doc(hidden)]
     pub fn release_dir_lock_for_crash_test(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.close_cold_tier_for_crash_test();
         self.dir_lock.release();
     }
 

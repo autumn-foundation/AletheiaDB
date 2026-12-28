@@ -1730,10 +1730,8 @@ pub struct GetSchemaRequest {
 
 /// Request for the dataset's queryable bi-temporal extent: the earliest and
 /// latest valid-time and transaction-time coordinates across recorded
-/// history (including expired/superseded versions), covering everything
-/// recorded during the current process lifetime plus hot-tier history
-/// restored at startup (versions cold-migrated before the last restart are
-/// excluded).
+/// history (including expired/superseded versions), in memory and in cold
+/// storage.
 ///
 /// No required arguments. Pass `by_label: true` to additionally receive the
 /// same bounds per node label and per edge type.
@@ -1742,11 +1740,10 @@ pub struct TemporalExtentRequest {
     /// When `true`, additionally break the bounds down per node label and
     /// per edge/relationship type. Defaults to `false` (overall bounds only).
     ///
-    /// Per-label bounds are computed from hot-tier history only: on
-    /// databases with cold-storage migration they may be narrower than the
-    /// overall bounds (or a label may be absent entirely).
+    /// Per-label bounds are read from the versions in memory and in cold
+    /// storage, so this is slower with much history on disk.
     #[schemars(
-        description = "When true, additionally return the same {valid_time, transaction_time} bounds per node label (node_labels) and per edge type (edge_types), so calibration can be scoped to the labels being queried. Defaults to false. Per-label bounds are computed from hot-tier history only and may be narrower than the overall bounds (or a label absent) after cold-storage migration."
+        description = "When true, additionally return the same {valid_time, transaction_time} bounds per node label (node_labels) and per edge type (edge_types), so calibration can be scoped to the labels being queried. Defaults to false. This reads the versions in cold storage too, so it is slower with much history there."
     )]
     pub by_label: Option<bool>,
 }
@@ -2048,7 +2045,7 @@ pub struct NodeResponse {
     /// `version` in a `derived_from` reference, and the `version_id` that
     /// `get_*_history` lists for it. For a structural version (ADR-0061) it
     /// is the write that version restates. Omitted only if that write can no
-    /// longer be found in the hot tier.
+    /// longer be found.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub version_id: Option<u64>,
 }
@@ -2084,7 +2081,7 @@ pub struct EdgeResponse {
     /// `version` in a `derived_from` reference, and the `version_id` that
     /// `get_*_history` lists for it. For a structural version (ADR-0061) it
     /// is the write that version restates. Omitted only if that write can no
-    /// longer be found in the hot tier.
+    /// longer be found.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub version_id: Option<u64>,
 }

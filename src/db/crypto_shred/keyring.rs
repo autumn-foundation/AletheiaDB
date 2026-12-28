@@ -410,7 +410,7 @@ pub fn clear_breadcrumb(path: &Path) {
     match std::fs::remove_file(path) {
         Ok(()) => {
             if let Some(parent) = path.parent() {
-                crate::storage::index_persistence::fsync_dir(parent);
+                crate::core::durable_fs::fsync_dir(parent);
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

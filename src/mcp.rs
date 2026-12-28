@@ -40,6 +40,7 @@ mod resume;
 mod server;
 mod tool_error;
 mod tools;
+mod unknown_argument;
 mod version_id_hint;
 
 pub use auth::{McpAuthConfig, validate_mcp_auth_startup};

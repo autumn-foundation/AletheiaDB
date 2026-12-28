@@ -252,7 +252,7 @@ impl AletheiaDB {
     /// An ordinary version maps to itself. A structural version (an ADR-0061
     /// carry-forward, or the head re-asserted after a backfill) maps to the
     /// write it restates, which is the id history lists. `None` when that
-    /// write is no longer in the hot tier.
+    /// write cannot be found.
     pub fn node_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
         if !version_id.is_structural() {
             return Some(version_id);
@@ -320,10 +320,10 @@ impl AletheiaDB {
         for reference in sources {
             let resolved = match reference.entity {
                 EntityId::Node(node_id) => historical
-                    .get_node_version(reference.version)
+                    .node_version_any_tier(reference.version)
                     .is_some_and(|v| v.node_id == node_id),
                 EntityId::Edge(edge_id) => historical
-                    .get_edge_version(reference.version)
+                    .edge_version_any_tier(reference.version)
                     .is_some_and(|v| v.edge_id == edge_id),
             };
             if !resolved {
@@ -366,10 +366,10 @@ impl AletheiaDB {
         let historical = self.historical.read();
         let ts = match entity {
             EntityId::Node(_) => historical
-                .get_node_version(version)
+                .node_version_any_tier(version)
                 .map(|v| v.commit_timestamp),
             EntityId::Edge(_) => historical
-                .get_edge_version(version)
+                .edge_version_any_tier(version)
                 .map(|v| v.commit_timestamp),
         };
         ts.unwrap_or_else(crate::core::temporal::time::now)

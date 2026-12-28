@@ -7,6 +7,7 @@ use crate::core::version::EdgeVersion;
 use crate::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
 use std::sync::atomic::AtomicUsize;
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::tempdir;
 
 fn create_test_node_version(id: u64, node_id: u64) -> NodeVersion {
@@ -856,24 +857,24 @@ fn test_identify_edge_candidates_respects_age_threshold() {
 
     let edge_id = EdgeId::new(200).unwrap();
 
-    // Get current time in ms
-    let now_ms = SystemTime::now()
+    // A timestamp is in microseconds
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_millis() as i64;
+        .as_micros() as i64;
 
     // Create an old version (2 hours ago)
-    let old_ts = now_ms - (2 * 60 * 60 * 1000);
+    let old_ts = now - (2 * 60 * 60 * 1_000_000);
     let v1 = create_test_edge_version_with_timestamp(1, 200, old_ts);
     versions.insert(v1.id, v1);
 
     // Create a recent version (30 minutes ago)
-    let recent_ts = now_ms - (30 * 60 * 1000);
+    let recent_ts = now - (30 * 60 * 1_000_000);
     let v2 = create_test_edge_version_with_timestamp(2, 200, recent_ts);
     versions.insert(v2.id, v2);
 
     // Create head version (now)
-    let v3 = create_test_edge_version_with_timestamp(3, 200, now_ms);
+    let v3 = create_test_edge_version_with_timestamp(3, 200, now);
     versions.insert(v3.id, v3);
 
     heads.insert(edge_id, VersionId::new(3).unwrap());

@@ -28,7 +28,7 @@
 //! future-dated valid times; use the `get_*_at_time` surface for bi-temporal
 //! `AS OF` reads. See `docs/plans/2026-07-19-counterfactual-replay.md` for the
 //! full design, including the AC2 orphaned-update contract, the reconstruction
-//! mechanism, and the hot-tier-only / version-cap / shared-value-reassertion
+//! mechanism, and the version-cap / shared-value-reassertion
 //! caveats. The MCP surface is a deferred follow-up (design §9).
 //!
 //! # Labeling scope (AC8)
@@ -85,6 +85,8 @@ use crate::core::temporal::{BiTemporalInterval, Timestamp};
 use crate::core::version::{AnchorConfig, EdgeVersion, NodeVersion, PropertyDelta};
 use crate::experimental::temporal::belief_revision::classify_writes;
 use crate::storage::current::CurrentStorage;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::historical::linked_cold_versions;
 use crate::storage::historical::{HistoricalStorage, RetentionPolicy, UpdatePlan};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -562,8 +564,7 @@ impl AletheiaDB {
         // (PropertyMap/PropertyDelta are Arc-backed, so this is O(versions)
         // allocation, not reconstruction); the guard is released before any
         // history reconstruction or folding, so writers are not stalled for the
-        // whole replay. Enumeration only ever sees hot-tier history (cold-migrated
-        // versions are omitted from the view, report, and cap — see the type docs).
+        // whole replay. The versions on disk are read after the guard is released.
         let mut source = HistoricalStorage::new();
         let (raw_nodes, raw_edges) = {
             let hist = self.historical.read();
@@ -571,7 +572,9 @@ impl AletheiaDB {
             // AC8 guardrail: fail fast, before allocating any shadow storage. The
             // cap counts *versions*, not bytes (a byte/vector-aware guard is a
             // follow-up).
-            let total_versions = hist.get_node_versions().len() + hist.get_edge_versions().len();
+            let total_versions = hist
+                .hot_version_count()
+                .saturating_add(hist.cold_version_count());
             if total_versions > config.max_replay_versions {
                 return Err(CounterfactualError::HistoryTooLarge {
                     versions: total_versions,
@@ -579,16 +582,12 @@ impl AletheiaDB {
                 });
             }
 
-            // A hot version can be stored as a delta from a version that is cold.
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(tiered) = hist.tiered_storage_arc() {
-                source.set_tiered_storage(tiered);
-            }
-
             let raw_nodes: Vec<NodeVersion> = hist.get_node_versions().values().cloned().collect();
             let raw_edges: Vec<EdgeVersion> = hist.get_edge_versions().values().cloned().collect();
             (raw_nodes, raw_edges)
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let (raw_nodes, raw_edges) = self.with_cold_versions(raw_nodes, raw_edges)?;
 
         // --- Reconstruct full histories OFF-LOCK in a throwaway source store.
         // `rebuild_version_chains` re-derives heads (insert_restored sets the head
@@ -754,6 +753,26 @@ impl Ending {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl AletheiaDB {
+    /// Add the versions on disk that belong to the history of the given hot
+    /// versions.
+    fn with_cold_versions(
+        &self,
+        mut nodes: Vec<NodeVersion>,
+        mut edges: Vec<EdgeVersion>,
+    ) -> Result<(Vec<NodeVersion>, Vec<EdgeVersion>), CounterfactualError> {
+        let tiered = self.historical.read().tiered_storage_arc();
+        if let Some(tiered) = tiered {
+            let cold = tiered.scan_node_versions_cold().map_err(internal)?;
+            nodes.extend(linked_cold_versions(&nodes, cold));
+            let cold = tiered.scan_edge_versions_cold().map_err(internal)?;
+            edges.extend(linked_cold_versions(&edges, cold));
+        }
+        Ok((nodes, edges))
+    }
+}
+
 /// The recorded writes of one entity, oldest first.
 struct EntityWrites {
     versions: Vec<VersionInfo>,
@@ -767,7 +786,6 @@ fn node_writes(
     id: NodeId,
 ) -> Result<EntityWrites, CounterfactualError> {
     let history = source.get_node_history(id).map_err(internal)?;
-    let slices = source.get_node_valid_time_slices(id).map_err(internal)?;
     let head = source
         .get_current_node_version(id)
         .and_then(|head| source.get_node_version(head));
@@ -776,7 +794,7 @@ fn node_writes(
             head.map(|v| v.temporal),
             !source.node_open_slices(id).is_empty(),
         ),
-        versions: with_stand_ins(history, slices, |v| source.node_fact_version(v)),
+        versions: history.versions,
     })
 }
 
@@ -786,7 +804,6 @@ fn edge_writes(
     id: EdgeId,
 ) -> Result<EntityWrites, CounterfactualError> {
     let history = source.get_edge_history(id).map_err(internal)?;
-    let slices = source.get_edge_valid_time_slices(id).map_err(internal)?;
     let head = source
         .get_current_edge_version(id)
         .and_then(|head| source.get_edge_version(head));
@@ -795,37 +812,8 @@ fn edge_writes(
             head.map(|v| v.temporal),
             !source.edge_open_slices(id).is_empty(),
         ),
-        versions: with_stand_ins(history, slices, |v| source.edge_fact_version(v)),
+        versions: history.versions,
     })
-}
-
-/// The writes in `history`, plus each structural slice whose own write is not
-/// there because it moved to cold storage. Such a slice is the only hot record
-/// of a value the entity still has.
-fn with_stand_ins(
-    history: EntityHistory,
-    slices: Vec<VersionInfo>,
-    fact_version: impl Fn(VersionId) -> Option<VersionId>,
-) -> Vec<VersionInfo> {
-    // Within one transaction a carry-forward precedes the write that cut it
-    // off, and a re-asserted head follows the backfill: valid-start order.
-    let position = |v: &VersionInfo| {
-        (
-            v.temporal.transaction_time().start(),
-            v.temporal.valid_time().start(),
-        )
-    };
-    let mut writes = history.versions;
-    for slice in slices {
-        if fact_version(slice.version_id).is_none() {
-            let index = writes
-                .iter()
-                .position(|write| position(write) > position(&slice))
-                .unwrap_or(writes.len());
-            writes.insert(index, slice);
-        }
-    }
-    writes
 }
 
 /// What a surviving write does to its entity in the view.
@@ -865,7 +853,7 @@ fn apply_node_write(
     let provenance = write.provenance.map(Arc::new);
     match write.op {
         ReplayOp::Write { valid_from } => {
-            let plan = shadow.plan_node_update(id, valid_from);
+            let plan = shadow.plan_node_update(id, valid_from)?;
             let (carry_id, reassert_id) = structural_ids.for_plan(&plan)?;
             shadow.apply_node_update(
                 id,
@@ -927,7 +915,7 @@ fn apply_edge_write(
     let provenance = write.provenance.map(Arc::new);
     match write.op {
         ReplayOp::Write { valid_from } => {
-            let plan = shadow.plan_edge_update(id, valid_from);
+            let plan = shadow.plan_edge_update(id, valid_from)?;
             let (carry_id, reassert_id) = structural_ids.for_plan(&plan)?;
             shadow.apply_edge_update(
                 id,

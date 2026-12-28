@@ -1341,6 +1341,47 @@ impl CurrentIndexes {
             .unwrap_or_default()
     }
 
+    /// Node ids currently in any of `namespaces`, which must not repeat one.
+    /// A node lives in exactly one namespace, so no id occurs twice. Order is
+    /// unspecified.
+    pub(crate) fn member_node_ids(&self, namespaces: &[Namespace]) -> Vec<NodeId> {
+        let mut ids = Vec::new();
+        for ns in namespaces {
+            ids.extend(self.namespace_node_ids(ns));
+        }
+        ids
+    }
+
+    /// Ids that include every node with `label` in `namespaces`, read from the
+    /// label index or from the membership index, whichever costs less.
+    ///
+    /// Cost is O(min(nodes with the label, members)). Every id is a member of
+    /// `namespaces`, but it can have another label, so the caller must test the
+    /// label. `namespaces` must not repeat a namespace. Order is unspecified.
+    pub(crate) fn label_candidates_in(
+        &self,
+        label: InternedString,
+        namespaces: &[Namespace],
+    ) -> Vec<NodeId> {
+        let members: usize = namespaces
+            .iter()
+            .map(|ns| self.namespace_node_count(ns))
+            .sum();
+        // A labelled id needs a membership probe on top of the caller's label
+        // test, so it costs about as much as two members.
+        if members < self.label_node_count(label).saturating_mul(2) {
+            return self.member_node_ids(namespaces);
+        }
+        let ns_ids: Vec<NamespaceId> = namespaces.iter().map(intern_namespace).collect();
+        self.filter_nodes_by_label(label)
+            .filter(|id| {
+                ns_ids
+                    .iter()
+                    .any(|ns_id| self.node_in_namespace_id(*id, *ns_id))
+            })
+            .collect()
+    }
+
     /// Edge ids currently in `namespace`, from the secondary membership index.
     pub fn namespace_edge_ids(&self, namespace: &Namespace) -> Vec<EdgeId> {
         self.ns_edges

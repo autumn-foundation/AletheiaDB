@@ -87,3 +87,29 @@ fn nodes_without_the_property_give_no_changes() {
         .unwrap();
     assert!(timeline(&db).is_empty());
 }
+
+#[test]
+fn a_flush_does_not_change_the_timeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::config::durable_config_for_data_dir(dir.path());
+    config.historical.enable_cold_storage_in(dir.path());
+    config.historical.auto_flush = false;
+    let db = AletheiaDB::with_unified_config(config).unwrap();
+    let id = db.create_node("Doc", vector(0.0)).unwrap();
+    for y in [1.0, 2.0, 2.0, 3.0] {
+        db.update_node_with_valid_time(id, vector(y), None).unwrap();
+    }
+    let gone = db.create_node("Doc", vector(9.0)).unwrap();
+    db.delete_node_with_valid_time(gone, None).unwrap();
+
+    let before = timeline(&db);
+    assert_eq!(before.len(), 6);
+    assert!(db.flush_history().unwrap().versions_moved() >= 5);
+    assert_eq!(timeline(&db), before);
+    let unreadable = db
+        .historical
+        .read()
+        .node_vector_changes("embedding")
+        .unreadable;
+    assert_eq!(unreadable, 0);
+}

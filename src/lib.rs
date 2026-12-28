@@ -144,6 +144,8 @@ pub use db::{
 pub use db::{
     FusedHit, FusionBreakdown, FusionError, FusionPolicy, FusionPolicyBuilder, FusionPolicyError,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use db::{HistoryFlushOptions, HistoryFlushReport, HistoryFlushStats};
 pub use index::{
     AdjacencyIndex, AdjacencyIndexStats, AdjacencyLayerStats, AdjacencyMaintenanceConfig,
     CurrentIndexes, PropertyIndexInfo, PropertyIndexKind, TemporalIndexes,

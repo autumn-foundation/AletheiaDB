@@ -348,11 +348,32 @@ PersistenceConfig {
 }
 ```
 
+### History Flush Configuration
+
+Old versions of nodes and edges can move from memory to a file on disk. These
+are fields of `HistoricalConfig`, or keys under `[historical]` in a TOML file.
+See the [tiered-storage guide](guides/tiered-storage-guide.md).
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `enable_cold_storage` | bool | false | Turns the cold tier on. `enable_cold_storage_in(dir)` sets this and the path |
+| `cold_storage_path` | path | none | The file. Required when the cold tier is on |
+| `auto_flush` | bool | true | Move old versions in the background. If `false`, only `flush_history()` moves them |
+| `flush_interval` | Duration | 60 s | Time between two background flushes |
+| `flush_batch_size` | usize | 1000 | Versions in one disk transaction |
+| `migration_age_threshold` | Duration | 1 hour | Move a version that was recorded longer ago than this |
+| `max_hot_versions` | usize | 1000 | Move the oldest versions of a node or edge that has more in memory |
+| `max_hot_history_bytes` | usize | none | Move the oldest versions while all versions in memory take more than this |
+
+One of the last three limits is enough to move a version. The current version
+never moves. In TOML, a duration is `{ secs = 60, nanos = 0 }`.
+
 ### Cold Storage (Redb) Configuration
 
 The optional on-disk cold tier (`RedbColdStorage`, configured via `RedbConfig`)
-holds unlimited bi-temporal history. It is constructed directly rather than
-through the unified config (see the tiered-storage guide).
+holds unlimited bi-temporal history. The unified config turns it on (see
+[History Flush](#history-flush-configuration)) and uses the defaults below.
+Code that builds a cold store itself can change them.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|

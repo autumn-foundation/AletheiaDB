@@ -250,9 +250,8 @@ empty slice) reproduces today's behavior exactly.
   yet survive a process restart**. Rehydrating lineage from a persisted log is a
   tracked follow-up; the record shape is deliberately serialisation-friendly for
   that work.
-- **Cold tier**: reference validation and status resolution consult hot-tier
-  history and current state; a source version already cold-migrated is not
-  resolvable for a *new* declaration until it is warmed.
+- **Cold tier**: a source version that moved to disk can be cited and resolved
+  like one in memory.
 - **Out of scope** (separate specs): confidence/trust propagation along lineage,
   automatic lineage capture from query patterns, lineage for facts derived
   outside the database, lineage-aware retrieval ranking, and cross-shard lineage

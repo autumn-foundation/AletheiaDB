@@ -337,11 +337,10 @@ impl HistoricalStorage {
     /// newest one on the chain before it with the same valid start. That is
     /// the id history lists and the one to cite in derivation lineage.
     ///
-    /// `None` when a structural version's write cannot be found in the hot
-    /// tier (it was migrated to cold storage).
+    /// `None` when a structural version's write cannot be found or read.
     pub fn node_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
         fact_version(version_id, |id| {
-            self.get_node_version(id)
+            self.node_version_any_tier(id)
                 .map(|v| (v.temporal.valid_time().start(), v.prev_version))
         })
     }
@@ -349,7 +348,7 @@ impl HistoricalStorage {
     /// Edge counterpart of [`node_fact_version`](Self::node_fact_version).
     pub fn edge_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
         fact_version(version_id, |id| {
-            self.get_edge_version(id)
+            self.edge_version_any_tier(id)
                 .map(|v| (v.temporal.valid_time().start(), v.prev_version))
         })
     }
@@ -377,11 +376,14 @@ impl HistoricalStorage {
     fn node_slices(&self, node_id: NodeId, structural_only: bool) -> Result<Vec<VersionInfo>> {
         let mut ids: Vec<VersionId> = self.node_open_slices(node_id).to_vec();
         ids.extend(self.node_version_heads.get(&node_id).copied());
-        let mut slices: Vec<(VersionId, &crate::core::version::NodeVersion)> = ids
-            .into_iter()
-            .filter_map(|id| self.node_versions.get(&id).map(|v| (id, v)))
-            .filter(|(_, v)| is_open_slice(&v.temporal))
-            .collect();
+        let mut slices = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(v) = self.find_node_version_any_tier(id)?
+                && is_open_slice(&v.temporal)
+            {
+                slices.push((id, v));
+            }
+        }
         slices.sort_by_key(|(_, v)| v.temporal.valid_time().start());
         slices
             .into_iter()
@@ -415,11 +417,14 @@ impl HistoricalStorage {
     fn edge_slices(&self, edge_id: EdgeId, structural_only: bool) -> Result<Vec<VersionInfo>> {
         let mut ids: Vec<VersionId> = self.edge_open_slices(edge_id).to_vec();
         ids.extend(self.edge_version_heads.get(&edge_id).copied());
-        let mut slices: Vec<(VersionId, &crate::core::version::EdgeVersion)> = ids
-            .into_iter()
-            .filter_map(|id| self.edge_versions.get(&id).map(|v| (id, v)))
-            .filter(|(_, v)| is_open_slice(&v.temporal))
-            .collect();
+        let mut slices = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(v) = self.find_edge_version_any_tier(id)?
+                && is_open_slice(&v.temporal)
+            {
+                slices.push((id, v));
+            }
+        }
         slices.sort_by_key(|(_, v)| v.temporal.valid_time().start());
         slices
             .into_iter()
@@ -442,29 +447,51 @@ impl HistoricalStorage {
 
     /// Plan how an update of `node_id` with `valid_from` supersedes its slices.
     /// Read-only; see the module docs for the model.
-    pub(crate) fn plan_node_update(&self, node_id: NodeId, valid_from: Timestamp) -> UpdatePlan {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a cold read. Only a backfill reads slices.
+    pub(crate) fn plan_node_update(
+        &self,
+        node_id: NodeId,
+        valid_from: Timestamp,
+    ) -> Result<UpdatePlan> {
         let head = self
             .node_version_heads
             .get(&node_id)
             .and_then(|id| self.node_versions.get(id).map(|v| (*id, v.temporal)));
-        let others = self
-            .node_open_slices(node_id)
-            .iter()
-            .filter_map(|id| self.node_versions.get(id).map(|v| (*id, v.temporal)));
-        plan_update(head, others, valid_from)
+        let mut others = Vec::new();
+        if !head.is_some_and(|(_, t)| is_open_slice(&t) && t.valid_time().contains(valid_from)) {
+            for id in self.node_open_slices(node_id) {
+                let version = self.get_node_version_any_tier(*id)?;
+                others.push((*id, version.temporal));
+            }
+        }
+        Ok(plan_update(head, others.into_iter(), valid_from))
     }
 
     /// Plan how an update of `edge_id` with `valid_from` supersedes its slices.
-    pub(crate) fn plan_edge_update(&self, edge_id: EdgeId, valid_from: Timestamp) -> UpdatePlan {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a cold read. Only a backfill reads slices.
+    pub(crate) fn plan_edge_update(
+        &self,
+        edge_id: EdgeId,
+        valid_from: Timestamp,
+    ) -> Result<UpdatePlan> {
         let head = self
             .edge_version_heads
             .get(&edge_id)
             .and_then(|id| self.edge_versions.get(id).map(|v| (*id, v.temporal)));
-        let others = self
-            .edge_open_slices(edge_id)
-            .iter()
-            .filter_map(|id| self.edge_versions.get(id).map(|v| (*id, v.temporal)));
-        plan_update(head, others, valid_from)
+        let mut others = Vec::new();
+        if !head.is_some_and(|(_, t)| is_open_slice(&t) && t.valid_time().contains(valid_from)) {
+            for id in self.edge_open_slices(edge_id) {
+                let version = self.get_edge_version_any_tier(*id)?;
+                others.push((*id, version.temporal));
+            }
+        }
+        Ok(plan_update(head, others.into_iter(), valid_from))
     }
 
     // --- Execution ---------------------------------------------------------
@@ -520,10 +547,7 @@ impl HistoricalStorage {
         // Gather the structural payloads before mutating anything.
         let carry = match (plan.predecessor, plan.carry_from) {
             (Some(pred), Some(from)) => {
-                let v = self
-                    .node_versions
-                    .get(&pred)
-                    .ok_or(StorageError::VersionNotFound(pred))?;
+                let v = self.get_node_version_any_tier(pred)?;
                 let (pred_label, pred_prov) = (v.label, v.provenance.clone());
                 let props = self.reconstruct_node_properties(pred)?;
                 Some((
@@ -570,8 +594,7 @@ impl HistoricalStorage {
         }
         for vid in to_close {
             if self
-                .node_versions
-                .get(&vid)
+                .find_node_version_any_tier(vid)?
                 .is_some_and(|v| v.temporal.is_currently_recorded())
             {
                 self.close_node_version_transaction_time(vid, commit)?;
@@ -642,10 +665,7 @@ impl HistoricalStorage {
 
         let carry = match (plan.predecessor, plan.carry_from) {
             (Some(pred), Some(from)) => {
-                let v = self
-                    .edge_versions
-                    .get(&pred)
-                    .ok_or(StorageError::VersionNotFound(pred))?;
+                let v = self.get_edge_version_any_tier(pred)?;
                 let (pred_label, pred_prov) = (v.label, v.provenance.clone());
                 let props = self.reconstruct_edge_properties(pred)?;
                 Some((
@@ -690,8 +710,7 @@ impl HistoricalStorage {
         }
         for vid in to_close {
             if self
-                .edge_versions
-                .get(&vid)
+                .find_edge_version_any_tier(vid)?
                 .is_some_and(|v| v.temporal.is_currently_recorded())
             {
                 self.close_edge_version_transaction_time(vid, commit)?;
@@ -747,8 +766,7 @@ impl HistoricalStorage {
         ids.extend(self.node_version_heads.get(&node_id).copied());
         for vid in ids {
             if self
-                .node_versions
-                .get(&vid)
+                .find_node_version_any_tier(vid)?
                 .is_some_and(|v| v.temporal.is_currently_recorded())
             {
                 self.close_node_version_transaction_time(vid, commit)?;
@@ -767,8 +785,7 @@ impl HistoricalStorage {
         ids.extend(self.edge_version_heads.get(&edge_id).copied());
         for vid in ids {
             if self
-                .edge_versions
-                .get(&vid)
+                .find_edge_version_any_tier(vid)?
                 .is_some_and(|v| v.temporal.is_currently_recorded())
             {
                 self.close_edge_version_transaction_time(vid, commit)?;

@@ -550,6 +550,7 @@ impl AletheiaDB {
                 )
             })?;
             let cold_cipher = build_enable_cold_cipher(key_source, algorithm, kdf)?;
+            let _paused = self.pause_history_flush();
             tiered
                 .cold_storage()
                 .wrap_plaintext_cold_values(&cold_cipher, ENABLE_KEY_VERSION)?;
@@ -727,10 +728,8 @@ impl AletheiaDB {
         // Re-read the ledger to reflect the index/checkpoint completions just
         // recorded, then decide on the flip from the FRESH per-field state (never a
         // stale in-memory view). If any non-WAL layer is still `Pending` it can only
-        // be cold: the cold store is not wired onto `self.historical` at this point
-        // in `open()` (it is constructed AFTER index load), so DEFER the cold wrap +
-        // the authority flip + the ledger clear to `resume_pending_enable_cold`,
-        // which runs once the cold store exists. Leaving the ledger present is the
+        // be cold, which has its own step in `open()`, so DEFER the cold wrap +
+        // the authority flip + the ledger clear to `resume_pending_enable_cold`. Leaving the ledger present is the
         // binding-order guarantee: the authority is not flipped until every layer,
         // cold included, is settled.
         let Some(fresh) = read_enable_ledger(manager)? else {

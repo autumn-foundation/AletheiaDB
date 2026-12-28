@@ -254,13 +254,13 @@ fn iqr_percentiles_are_concrete_durations() {
 // ---- AC8: the summary discloses the coverage window it saw ----------------
 
 #[test]
-fn summarize_discloses_hot_only_coverage() {
+fn summarize_discloses_coverage_of_both_tiers() {
     let obs = vec![Observation::event(DAY_US)];
     let stats = summarize(Cohort::NodeLabel("Person".into()), &obs, 1);
     assert!(stats.coverage.hot_tier, "the hot tier is scanned");
     assert!(
-        !stats.coverage.cold_migrated_included,
-        "v1 excludes cold-migrated history (Issue #3238 coverage model)"
+        stats.coverage.cold_migrated_included,
+        "history in the cold tier is read too"
     );
 }
 

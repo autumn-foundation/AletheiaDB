@@ -8,6 +8,10 @@
 //! on the raw query string and body. The tool's input schema decides, through
 //! [`AletheiaMcpServer::unsupported_as_of`], so a new route needs no entry here.
 //!
+//! The gate also refuses any other argument that a create or update tool does
+//! not take, through [`AletheiaMcpServer::unknown_write_argument`]: the write
+//! would commit a fact that differs from the one the caller sent.
+//!
 //! The check runs only for a caller that may use the tool. Any other request
 //! goes on unread to the route, whose [`Authorized`](super::Authorized)
 //! extractor answers 401 or 403.
@@ -82,7 +86,9 @@ impl AsOfGate {
                 Ok(bytes) => bytes,
                 Err(rejection) => return rejection.into_response(),
             };
-            if let Some(refusal) = body_arguments(&bytes).and_then(|args| self.refuse(&args)) {
+            if let Some(args) = body_arguments(self.tool, &bytes)
+                && let Some(refusal) = self.refuse(&args).or_else(|| self.refuse_unknown(&args))
+            {
                 return refusal;
             }
             request = Request::from_parts(parts, Body::from(bytes));
@@ -105,8 +111,12 @@ impl AsOfGate {
 
     /// The refusal, with status 200 like every other in-band tool error.
     fn refuse(&self, args: &Value) -> Option<Response> {
-        let error = AletheiaMcpServer::unsupported_as_of(self.tool, args)?;
-        Some(([(CONTENT_TYPE, "application/json")], error).into_response())
+        AletheiaMcpServer::unsupported_as_of(self.tool, args).map(in_band)
+    }
+
+    /// The refusal of a write with an argument that the tool does not take.
+    fn refuse_unknown(&self, args: &Value) -> Option<Response> {
+        AletheiaMcpServer::unknown_write_argument(self.tool, args).map(in_band)
     }
 }
 
@@ -121,17 +131,23 @@ fn query_arguments(uri: &Uri) -> Option<Value> {
     Some(Value::Object(args))
 }
 
-/// The JSON body, if it can hold an `as_of_*` key.
+/// The JSON body, if it can hold a key that `tool` refuses.
 ///
-/// Most bodies have none, and an embedding is long, so they are not parsed
-/// twice. A key can also be written with `\u` escapes.
-fn body_arguments(bytes: &[u8]) -> Option<Value> {
+/// Most bodies of the other tools have no `as_of_*` key, and an embedding is
+/// long, so they are not parsed twice. A key can also be written with `\u`
+/// escapes.
+fn body_arguments(tool: &str, bytes: &[u8]) -> Option<Value> {
     let has = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
-    if has(b"as_of_") || has(b"\\u") {
+    if AletheiaMcpServer::takes_only_known_arguments(tool) || has(b"as_of_") || has(b"\\u") {
         serde_json::from_slice(bytes).ok()
     } else {
         None
     }
+}
+
+/// An in-band tool error as an HTTP response.
+fn in_band(error: String) -> Response {
+    ([(CONTENT_TYPE, "application/json")], error).into_response()
 }
 
 #[cfg(test)]

@@ -161,6 +161,11 @@ other AletheiaDB lock). A thread must not take an adjacency *shard* guard (a
 `compaction_lock` on the same thread: compaction's retire pass needs the same
 shard.
 
+A history flush (`src/db/history_flush.rs`, ADR-0089) holds its `pass_lock` for
+the whole pass. That lock comes before every lock in the list. A key change of the
+cold tier takes it too. A flush syncs the WAL before the cold commit, and removes
+a version from memory only after that commit.
+
 The WAL's LSN hole ledger (`lsn_holes.rs`, Issue #3897) has two leaf mutexes,
 `persist` before `state`. Code that holds them takes no other lock.
 
@@ -230,7 +235,7 @@ feature.
 |---------|-------|
 | Write-ahead log, durability modes, batch append | [docs/WAL.md](docs/WAL.md) |
 | Persistence: WAL, index persistence, cold storage, `.albk` backup | [PERSISTENCE.md](docs/guides/PERSISTENCE.md), [backup-restore.md](docs/guides/backup-restore.md) |
-| Tiered storage (hot / warm / cold) | [tiered-storage-guide.md](docs/guides/tiered-storage-guide.md) |
+| Tiered storage (hot / warm / cold), history flush | [tiered-storage-guide.md](docs/guides/tiered-storage-guide.md), [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) |
 | Vector indexes, temporal vector indexes | [vector-search-integration.md](docs/guides/vector-search-integration.md), [ADR-0072](docs/adr/0072-temporal-vector-snapshot-tiers.md) |
 | Hybrid queries (graph + vector + time) | [hybrid-query-guide.md](docs/guides/hybrid-query-guide.md) |
 | Background adjacency maintenance | [ADR-0060](docs/adr/0060-background-adjacency-maintenance.md), [ADR-0068](docs/adr/0068-buffer-reuse-adjacency-reads.md) |
@@ -276,6 +281,9 @@ feature.
   comes from the feed frontier, not the commit clock (Issue #4184). Its lock
   (`lock_replica_frontier`) goes after `current_timestamp` and before
   `historical`.
+- **A history version can be on disk.** Code that reads a version by id uses the
+  `*_any_tier` readers of `HistoricalStorage`, not the maps in memory, unless it
+  wants the head. Code that changes a version recalls it first (ADR-0089).
 - **Structural versions** (`VersionId::is_structural`) are skipped by history,
   `list_changes`, and the version cap (ADR-0061).
 - **One live handle per directory.** Every open takes `writer.lock`
@@ -285,6 +293,10 @@ feature.
 - **Replicas are read-only.** Every write or admin surface except
   `POST /admin/promote` answers `FAILED_PRECONDITION` with
   `details.reason: "read_only_replica"`.
+- **Every release's files must open.** `tests/integration/release_compat.rs`
+  opens a data directory and a backup from each published release since 0.2.0.
+  If a change fails it, add a format version and keep the old reader. Never edit
+  a fixture. A round-trip test does not find a moved or added field.
 - **Encryption is opt-in.** A default build has no encryption code on the write
   path.
 - `just check-features` (`cargo xtask ci features`) must pass: each

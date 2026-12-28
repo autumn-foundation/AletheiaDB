@@ -196,7 +196,7 @@ impl RangeTraversalIterator {
         let historical = self.historical.read();
         if let EntityResult::Node(node) = &row.entity {
             return historical
-                .get_node_version(node.current_version)
+                .node_version_any_tier(node.current_version)
                 .map(|version| ValidInstants::from(version.temporal.valid_time()).within(range))
                 .unwrap_or_default();
         }
@@ -415,7 +415,7 @@ impl RangeTraversalIterator {
                 }
                 if !self
                     .scope
-                    .contains_by(|id| historical.edge_version_namespace_id(edge) == id)
+                    .contains_by(|id| historical.edge_version_namespace_id(&edge) == id)
                 {
                     continue;
                 }
@@ -433,7 +433,7 @@ impl RangeTraversalIterator {
                     if instants.is_empty()
                         || !self
                             .scope
-                            .contains_by(|id| historical.node_version_namespace_id(node) == id)
+                            .contains_by(|id| historical.node_version_namespace_id(&node) == id)
                     {
                         continue;
                     }
@@ -453,7 +453,7 @@ impl RangeTraversalIterator {
     fn row(&self, target: Target) -> Result<QueryRow> {
         let historical = self.historical.read();
         let version = historical
-            .get_node_version(target.node_version)
+            .node_version_any_tier(target.node_version)
             .ok_or(StorageError::VersionNotFound(target.node_version))?;
         let node = Node::new(
             version.node_id,
@@ -474,7 +474,7 @@ impl RangeTraversalIterator {
             && let Some((_, edge_version)) = target.edge
         {
             let version = historical
-                .get_edge_version(edge_version)
+                .edge_version_any_tier(edge_version)
                 .ok_or(StorageError::VersionNotFound(edge_version))?;
             row = row.with_edge_binding(Edge::new(
                 version.edge_id,

@@ -373,3 +373,15 @@ fn display_precision_near_the_threshold() {
     assert_eq!(fmt_threshold(60.0, Some(70.0)), "60.0%");
     assert_eq!(missed_details(&[]), "");
 }
+
+#[test]
+fn a_sample_is_named_in_the_report_and_does_not_change_the_verdict() {
+    let (_t, p) = tmp();
+    write_out(&p, 5, 5, 0, 0, false);
+    let full = gate(&single(&p), GOOD).expect("gate");
+    assert_eq!(full.clone().with_skipped(0), full);
+    let sampled = full.clone().with_skipped(621);
+    assert_eq!(sampled.pass, full.pass);
+    assert!(sampled.markdown.starts_with(&full.markdown));
+    assert!(sampled.markdown.contains("621 mutants were not tested"));
+}

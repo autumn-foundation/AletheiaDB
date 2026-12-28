@@ -148,7 +148,7 @@ rows and their order do not change
 Three-tier storage architecture for unlimited historical depth while preserving current-state query performance.
 
 **Architecture:**
-- **Hot Tier (RAM)**: Current state, 22-70ns lookup
+- **Hot Tier (RAM)**: Current state and recent history, 22-70ns lookup
 - **Warm Tier (LRU Cache)**: Recently accessed history, <1µs lookup
 - **Cold Tier (Redb)**: Compressed historical versions, <1ms lookup
 
@@ -170,15 +170,19 @@ let config = AletheiaDBConfig::builder()
     )
     .build();
 
-// Cold storage automatically initialized!
+// A background flush moves old versions to disk.
 let db = AletheiaDB::with_unified_config(config)?;
+
+// Or move them now, for example after an import.
+let report = db.flush_history()?;
 ```
 
 **Key Features:**
 - Unlimited historical depth on disk
 - Pure Rust implementation (no FFI dependencies)
 - Current-state performance unchanged (22-70ns)
-- Configurable migration policies (age, memory thresholds)
+- Automatic flush by age, number of versions, or memory; manual flush with
+  `flush_history()` ([ADR-0089](adr/0089-history-flush-to-cold-tier.md))
 - Zstd/LZ4 compression (3-5x compression ratio)
 - LSN-based WAL truncation for efficient recovery
 - Latency metrics with percentiles (p50, p95, p99)
@@ -1110,6 +1114,12 @@ will have settled. See
 faster than it used to?". It compares facts of equal age before and after a date
 in valid time, and says whether the difference is larger than chance. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
+
+**Loose ends (experimental, `semantic-temporal`):**
+`loose_ends(&LooseEndsQuery)` answers "this fact changed, so which others should have
+changed with it?". It learns which properties of a label or edge type change together,
+and lists those left behind when their companion moved. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#loose-ends-which-facts-should-have-changed-with-this-one).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version

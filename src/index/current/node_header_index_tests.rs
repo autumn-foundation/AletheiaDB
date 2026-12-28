@@ -325,3 +325,63 @@ fn test_header_updated_after_label_mutation_via_with_node_mut() {
         "new label should match"
     );
 }
+
+/// 20 `Common` nodes and 3 `Rare` nodes, all in the `default` namespace.
+fn common_and_rare() -> (CurrentIndexes, Vec<NodeId>) {
+    let indexes = CurrentIndexes::new();
+    for id in 1..=23 {
+        let label = if id <= 20 { "Common" } else { "Rare" };
+        indexes.insert_node(create_test_node(id, label));
+    }
+    let rare = (21..=23).map(|id| NodeId::new(id).unwrap()).collect();
+    (indexes, rare)
+}
+
+#[test]
+fn test_label_candidates_of_a_rare_label_leave_out_the_other_nodes() {
+    let (indexes, rare) = common_and_rare();
+    let label = GLOBAL_INTERNER.intern("Rare").unwrap();
+
+    let mut candidates = indexes.label_candidates_in(label, &[Namespace::default()]);
+    candidates.sort_unstable();
+    assert_eq!(candidates, rare);
+}
+
+#[test]
+fn test_label_candidates_come_from_the_smaller_namespace() {
+    // `Common` holds 21 nodes and the namespace 2, so the namespace is read.
+    // Its `Rare` node is a candidate, which the caller drops.
+    let (indexes, _) = common_and_rare();
+    let agent = Namespace::new("agent:a").unwrap();
+    for (id, label) in [(24, "Common"), (25, "Rare")] {
+        let mut node = create_test_node(id, label);
+        node.properties = PropertyMapBuilder::new()
+            .insert(crate::core::namespace::NAMESPACE_KEY, agent.as_str())
+            .build();
+        indexes.insert_node(node);
+    }
+    let label = GLOBAL_INTERNER.intern("Common").unwrap();
+
+    let mut candidates = indexes.label_candidates_in(label, &[agent]);
+    candidates.sort_unstable();
+    let expected: Vec<NodeId> = (24..=25).map(|id| NodeId::new(id).unwrap()).collect();
+    assert_eq!(candidates, expected);
+}
+
+#[test]
+fn test_label_candidates_read_the_label_index_up_to_half_of_the_members() {
+    let indexes = CurrentIndexes::new();
+    let half = GLOBAL_INTERNER.intern("Half").unwrap();
+    let candidates = |indexes: &CurrentIndexes| {
+        indexes
+            .label_candidates_in(half, &[Namespace::default()])
+            .len()
+    };
+    for (id, label) in [(1, "Half"), (2, "Half"), (3, "Other")] {
+        indexes.insert_node(create_test_node(id, label));
+    }
+    assert_eq!(candidates(&indexes), 3, "2 of 3: every member");
+
+    indexes.insert_node(create_test_node(4, "Other"));
+    assert_eq!(candidates(&indexes), 2, "2 of 4: only the labelled nodes");
+}

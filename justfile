@@ -337,8 +337,8 @@ update:
 outdated:
     cargo outdated
 
-# Audit every committed Cargo.lock (root, python/, fuzz/) for RustSec advisories,
-# as the CI security job does
+# Check every committed Cargo.lock (root, python/, fuzz/) matches its manifests and
+# has no RustSec advisories, as the CI security job does
 audit:
     cargo xtask ci audit
 

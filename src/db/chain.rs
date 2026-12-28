@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::core::error::{Error, Result};
+use crate::core::id::{EntityId, VersionId};
+use crate::core::temporal::Timestamp;
 use crate::db::AletheiaDB;
 use crate::provenance_chain::{
     ChainHead, ChainVerification, EntityKind, PendingTx, ProvenanceChain,
@@ -42,7 +44,7 @@ const LATE_SEAL_WINDOW_MICROS: i64 = 1_000_000;
 impl AletheiaDB {
     /// Bring the chain in line with restored history (Issue #3351 AC6).
     ///
-    /// Groups every write in hot history by its exact commit timestamp (a
+    /// Groups every write in history by its exact commit timestamp (a
     /// transaction's versions share one HLC stamp) and seals each group beyond
     /// the loaded head, in commit order, so the chain covers the full recovered
     /// prefix. Structural versions are skipped, as on the live path.
@@ -64,21 +66,34 @@ impl AletheiaDB {
         let mut groups: CommitGroups = BTreeMap::new();
         {
             let historical = self.historical.read();
-            let nodes = historical.get_node_versions().iter().map(|(vid, v)| {
-                let ts = v.temporal.transaction_time().start();
-                (ts, (EntityKind::Node, v.node_id.as_u64(), *vid))
-            });
-            let edges = historical.get_edge_versions().iter().map(|(vid, v)| {
-                let ts = v.temporal.transaction_time().start();
-                (ts, (EntityKind::Edge, v.edge_id.as_u64(), *vid))
-            });
-            for (ts, (kind, id, vid)) in nodes.chain(edges) {
+            let mut add = |ts: Timestamp, kind, id: u64, vid: VersionId| {
                 let version = (kind, id, vid.as_u64());
                 if !vid.is_structural() && !sealed.contains(&version) {
                     groups
                         .entry((ts.wallclock(), ts.logical()))
                         .or_default()
                         .push(version);
+                }
+            };
+            for (vid, v) in historical.get_node_versions() {
+                let ts = v.temporal.transaction_time().start();
+                add(ts, EntityKind::Node, v.node_id.as_u64(), *vid);
+            }
+            for (vid, v) in historical.get_edge_versions() {
+                let ts = v.temporal.transaction_time().start();
+                add(ts, EntityKind::Edge, v.edge_id.as_u64(), *vid);
+            }
+            // A version can reach the disk before the sealer binds it. wasm32 has no
+            // cold tier.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let read = historical.visit_cold_versions(|entity, vid, ts| match entity {
+                    EntityId::Node(id) => add(ts, EntityKind::Node, id.as_u64(), vid),
+                    EntityId::Edge(id) => add(ts, EntityKind::Edge, id.as_u64(), vid),
+                });
+                if let Err(_error) = read {
+                    #[cfg(feature = "observability")]
+                    tracing::error!(error = %_error, "could not read the cold tier for the provenance chain");
                 }
             }
         }

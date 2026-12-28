@@ -292,3 +292,43 @@ fn an_unknown_version_is_refused() {
         Err(ChainError::HeaderMismatch(_))
     ));
 }
+
+/// Each write must fsync the directory after its rename (or create), or a
+/// power loss can undo it (Issue #4055).
+#[cfg(unix)]
+#[test]
+fn writes_fsync_the_chain_directory() {
+    use crate::core::durable_fs::recorder::{DirSync, take};
+
+    let dir = tempfile::tempdir().unwrap();
+    let synced = |names: &[&str]| {
+        vec![DirSync {
+            dir: dir.path().to_path_buf(),
+            names: names.iter().map(ToString::to_string).collect(),
+        }]
+    };
+    let open = || {
+        ChainStore::open(
+            dir.path(),
+            ChainFsyncMode::Batched,
+            ChainHashAlgorithm::Sha256,
+        )
+        .unwrap()
+    };
+
+    take();
+    let store = open();
+    assert_eq!(take(), synced(&["chain.log"]), "a new log");
+
+    store
+        .write_head_checkpoint(&ChainHead::genesis(ChainHashAlgorithm::Sha256, 1, 2))
+        .unwrap();
+    assert_eq!(take(), synced(&["chain.log", "head"]), "a head checkpoint");
+
+    store.rewrite(&[rec(1), rec(2)]).unwrap();
+    assert_eq!(take(), synced(&["chain.log", "head"]), "a rewrite");
+
+    drop(store);
+    open();
+    assert_eq!(take(), vec![], "opening an existing log creates nothing");
+}

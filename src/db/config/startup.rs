@@ -9,7 +9,7 @@ use super::{
     wal_system_config_from,
 };
 use crate::api::transaction::TxVisibilityManager;
-use crate::config::{AletheiaDBConfig, ReplicationConfig};
+use crate::config::{AletheiaDBConfig, HistoricalConfig, ReplicationConfig};
 use crate::core::commit_clock::CommitClock;
 use crate::core::constraint::ConstraintRegistry;
 use crate::core::error::{Result, StorageError};
@@ -20,7 +20,7 @@ use crate::db::AletheiaDB;
 use crate::encryption::EncryptionManager;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::config::EncryptionConfig;
-use crate::index::temporal::TemporalIndexes;
+use crate::index::temporal::{TemporalIndexConfig, TemporalIndexes};
 use crate::query::planner::Statistics;
 use crate::storage::current::CurrentStorage;
 use crate::storage::dir_lock::DirLock;
@@ -550,6 +550,20 @@ impl Registries {
     }
 }
 
+/// The version cap of the temporal indexes. It follows the historical cap, with
+/// room for structural versions. The historical cap counts the versions in
+/// memory, but the indexes also have the versions on disk, so with cold storage
+/// they have no cap.
+fn temporal_index_config(config: &HistoricalConfig) -> TemporalIndexConfig {
+    if config.enable_cold_storage {
+        TemporalIndexConfig {
+            max_versions_per_entity: usize::MAX,
+        }
+    } else {
+        TemporalIndexConfig::for_logical_cap(config.max_versions_per_entity)
+    }
+}
+
 /// Builds the database struct from the phase outputs. Does no I/O.
 pub(super) fn assemble(
     config: &AletheiaDBConfig,
@@ -560,11 +574,6 @@ pub(super) fn assemble(
     data_root: &Path,
     dir_lock: Arc<DirLock>,
 ) -> AletheiaDB {
-    // The temporal index cap follows the historical cap, with room for
-    // structural versions.
-    let temporal_index_config = crate::index::temporal::TemporalIndexConfig::for_logical_cap(
-        config.historical.max_versions_per_entity,
-    );
     AletheiaDB {
         // Issue #3810: enroll the adjacency indexes in the shared maintenance
         // worker, so reads reach the frozen-CSR fast path.
@@ -575,7 +584,9 @@ pub(super) fn assemble(
         historical: Arc::new(RwLock::new(HistoricalStorage::from_unified_config(
             config.historical.clone(),
         ))),
-        temporal_indexes: Arc::new(TemporalIndexes::with_config(temporal_index_config)),
+        temporal_indexes: Arc::new(TemporalIndexes::with_config(temporal_index_config(
+            &config.historical,
+        ))),
         wal,
         in_flight: Arc::new(crate::api::transaction::write::InFlightLsns::new()),
         current_timestamp: Arc::new(CommitClock::new(time::now())),
@@ -642,6 +653,8 @@ pub(super) fn assemble(
         startup_manifest_lsn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(not(target_arch = "wasm32"))]
         replication_server: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        history_flush: None,
         remove_dir_on_close: crate::db::close_dir::RemoveDirOnClose::default(),
         dir_lock,
         _tempdir: None,
@@ -733,6 +746,10 @@ impl AletheiaDB {
         if let Some(lsn) = loaded_lsn {
             self.apply_manifest_lsn(lsn, tracker);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.historical
+            .write()
+            .link_cold_history(&self.temporal_indexes)?;
 
         // Constraint declarations can be below the snapshot LSN, so fold them
         // from the whole log first (Issue #3429). Refuse a pre-v13 declaration
@@ -887,9 +904,8 @@ impl AletheiaDB {
 
     /// Starts the background persistence worker.
     ///
-    /// The worker starts before the cold-tier resume passes. That is safe only
-    /// because the index manager uses the end-state cipher: the enable DEK when
-    /// an enable is pending, plaintext when a disable is pending (Issue #3616
+    /// The index manager must use the end-state cipher: the enable DEK when an
+    /// enable is pending, plaintext when a disable is pending (Issue #3616
     /// PR3/PR4). Else the worker could write over freshly wrapped or unwrapped
     /// index files.
     #[cfg(not(target_arch = "wasm32"))]
@@ -928,13 +944,18 @@ impl AletheiaDB {
         self.persistence_thread_handle = Some(handle);
     }
 
-    /// Builds and wires the cold tier, then finishes the cold layer of a
-    /// pending rotation, enable, or disable.
+    /// Opens the cold tier and attaches it to the history, before the state is
+    /// restored.
+    ///
+    /// The restore reads cold versions, so each stored value must be readable
+    /// after this step. A pending enable or disable finishes its cold layer here.
+    /// A pending rotation gets its new key here, and
+    /// [`finish_cold_tier`](Self::finish_cold_tier) re-encrypts the values.
     ///
     /// With no cold tier, a ledger that records a pending cold layer gives an
     /// error, so it cannot stay stuck with no diagnostic (Issue #3616).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn open_cold_tier(
+    pub(super) fn attach_cold_tier(
         &self,
         config: &AletheiaDBConfig,
         keys: &AtRestKeys,
@@ -950,24 +971,62 @@ impl AletheiaDB {
             self.fail_if_pending_enable_cold_without_tier()?;
             return self.fail_if_pending_disable_cold_without_tier();
         };
-        let cold_storage = build_cold_store(cold_path, keys, resume)?;
-        let tiered_storage = TieredStorage::new(TieredStorageConfig::default(), cold_storage);
+        let cold = build_cold_store(cold_path, keys, resume)?;
+        if let Some(manager) = manager
+            && config.encryption.enabled
+        {
+            crate::db::rotation::install_pending_cold_generation(
+                manager,
+                &config.encryption,
+                &cold,
+            )?;
+        }
+        // The cold tier can hold ids that the snapshot and the WAL do not: a
+        // flush can be newer than the snapshot. A new version must not get one.
+        if let Some(highest) = cold.highest_version_sequence()? {
+            self.version_id_gen.ensure_at_least(highest + 1);
+        }
+        self.historical
+            .write()
+            .set_tiered_storage(Arc::new(TieredStorage::new(
+                TieredStorageConfig::default(),
+                cold,
+            )));
+
+        // Issue #3616 PR3/PR4: finish the cold layer of a pending enable or
+        // disable, then flip the authority and clear the ledger. Each is a
+        // no-op when none is pending.
+        self.resume_pending_enable_cold()?;
+        self.resume_pending_disable_cold()
+    }
+
+    /// Finishes the cold tier after the restore: the cold layer of a pending key
+    /// rotation, and the cold part of the temporal extent.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn finish_cold_tier(
+        &self,
+        config: &AletheiaDBConfig,
+        manager: Option<&Arc<IndexPersistenceManager>>,
+    ) -> Result<()> {
+        let Some(tiered) = self.historical.read().tiered_storage_arc() else {
+            return Ok(());
+        };
 
         // Issue #3617 PR3: finish a resumed cold key rotation. The cold store
-        // is the last layer to settle. A no-op when none is pending.
+        // settles after the index and the WAL. A no-op when none is pending.
         if let Some(manager) = manager
             && config.encryption.enabled
         {
             crate::db::rotation::finalize_resumed_cold_rotation(
                 manager,
                 &config.encryption,
-                tiered_storage.cold_storage(),
+                tiered.cold_storage(),
             )?;
         }
 
         // Issue #3389: widen the temporal extent with the cold tier's bounds.
-        // `wire_temporal_indexes` used the hot tier only. Merging never narrows.
-        if let Some(bounds) = tiered_storage.cold_storage().get_temporal_extent_bounds()? {
+        // Merging never narrows.
+        if let Some(bounds) = tiered.cold_storage().get_temporal_extent_bounds()? {
             self.temporal_indexes.merge_extent_bounds(
                 bounds.valid_earliest,
                 bounds.valid_latest,
@@ -975,16 +1034,7 @@ impl AletheiaDB {
                 bounds.tx_latest,
             );
         }
-
-        self.historical
-            .write()
-            .set_tiered_storage(Arc::new(tiered_storage));
-
-        // Issue #3616 PR3/PR4: finish the cold layer of a pending enable or
-        // disable, then flip the authority and clear the ledger. Each is a
-        // no-op when none is pending.
-        self.resume_pending_enable_cold()?;
-        self.resume_pending_disable_cold()
+        Ok(())
     }
 
     /// Finishes the subject-keyring re-wrap of a full MEK rotation (crypto-shred,
@@ -1146,6 +1196,12 @@ impl AletheiaDB {
     }
 }
 
+/// Page cache of the cold tier file. The default of redb is 1 GB, which would
+/// give back the memory that a flush saves. The warm cache holds the decoded
+/// versions, so the pages need little.
+#[cfg(not(target_arch = "wasm32"))]
+const COLD_PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Builds the redb cold store under the right cipher.
 ///
 /// - Encryption on: the manager's cold cipher, at the provisioned key version
@@ -1161,7 +1217,8 @@ fn build_cold_store(
     keys: &AtRestKeys,
     resume: &ResumeCiphers,
 ) -> Result<Arc<RedbColdStorage>> {
-    let cold = RedbColdStorage::new(path, RedbConfig::new())?;
+    let config = RedbConfig::new().cache_size_bytes(COLD_PAGE_CACHE_BYTES);
+    let cold = RedbColdStorage::new(path, config)?;
     let cold = if let Some(ref mgr) = keys.manager {
         let cipher = Arc::clone(mgr.cold_cipher());
         match keys.provisioned_key_version {

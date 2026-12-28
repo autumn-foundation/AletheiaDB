@@ -6887,7 +6887,7 @@ mod reused_version_id {
         )
         .unwrap();
         for (id, carry) in [(vid(7), carry), (vid(8), vid(7))] {
-            let plan = h.plan_node_update(node, 2000.into());
+            let plan = h.plan_node_update(node, 2000.into()).unwrap();
             assert!(plan.carry_from.is_some());
             assert_refused(h.apply_node_update(
                 node,
@@ -6901,7 +6901,7 @@ mod reused_version_id {
                 Some(carry),
                 None,
             ));
-            let plan = h.plan_edge_update(edge, 2000.into());
+            let plan = h.plan_edge_update(edge, 2000.into()).unwrap();
             assert_refused(h.apply_edge_update(
                 edge,
                 &plan,

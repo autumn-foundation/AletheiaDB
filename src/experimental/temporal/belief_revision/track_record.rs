@@ -237,7 +237,7 @@ pub struct TrackRecordReport {
     pub unattributed_claims: usize,
     /// Entities whose claims were judged.
     pub entities_scanned: usize,
-    /// Entities left out because part of their history has left the hot tier.
+    /// Entities left out because part of their history cannot be read.
     pub entities_skipped: usize,
     /// Properties left out, counted per entity, because crypto-shred erased a
     /// value: it can no longer be compared.

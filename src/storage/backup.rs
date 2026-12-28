@@ -43,20 +43,26 @@ use crate::core::GLOBAL_INTERNER;
 use crate::encryption::KeyDerivationAlgorithm;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::factory::{Algorithm, algorithm_from_id};
+use crate::storage::historical::linked_cold_versions;
 use crate::storage::index_persistence::common::{
     decrypt_index_bytes, encrypt_index_bytes_versioned, index_file_key_version, is_encrypted_index,
 };
-use crate::storage::index_persistence::formats::IndexManifest;
+// An artifact holds the index data in its version 4 shape, in every format
+// version. So an older build can read the backup of a newer one.
+use crate::storage::index_persistence::formats::legacy_v4::{
+    self, GraphIndexDataV4 as GraphIndexData, TemporalIndexDataV4 as TemporalIndexData,
+};
 use crate::storage::index_persistence::formats::{
-    GraphIndexData, StringInternerData, TemporalIndexData,
+    EdgeAnchorEntry, EdgeVersionEntry, GraphIndexData as LiveGraphIndexData, IndexManifest,
+    NodeAnchorEntry, NodeVersionEntry, StringInternerData,
+    TemporalIndexData as LiveTemporalIndexData,
 };
-use crate::storage::index_persistence::graph::{
-    persist_property_map, save_graph_index_with_keyring,
-};
+use crate::storage::index_persistence::graph::save_backup_graph_with_keyring;
 use crate::storage::index_persistence::strings::{for_each_graph_id, for_each_temporal_id};
 use crate::storage::index_persistence::temporal::{
-    convert_edge_version, convert_node_version, save_temporal_index_with_keyring,
+    convert_edge_version_in, convert_node_version_in, save_backup_temporal_with_keyring,
 };
+use crate::storage::index_persistence::texts::{TextTable, text_position};
 use crate::storage::index_persistence::{
     INTERNER_MAGIC, IndexPersistenceManager, MANIFEST_VERSION, TEMPORAL_MAGIC,
 };
@@ -338,8 +344,8 @@ impl From<BackupPayloadV1> for BackupPayload {
 /// shape (provenance without the `principal` field, no tx-end / chain-link
 /// fields). Kept only so `read_artifact` can restore version-2 artifacts.
 ///
-/// Note this shape reuses the LIVE `StringInternerData`/`GraphIndexData`
-/// structs (FORMAT-FROZEN, see `index_persistence::formats`): they are
+/// Note this shape reuses the live `StringInternerData`
+/// struct (FORMAT-FROZEN, see `index_persistence::formats`): they are
 /// unchanged since v1, and any future layout change to them must freeze
 /// copies here first.
 #[derive(Debug, Clone, Encode, Decode)]
@@ -394,7 +400,7 @@ impl From<BackupPayloadV2> for BackupPayload {
 ///
 /// Frozen reference: the live `BackupPayload` as of trunk commit f2e02c6
 /// (the #3421 merge, the last pre-#3387 trunk commit). Note this shape
-/// reuses the LIVE `StringInternerData`/`GraphIndexData` structs
+/// reuses the live `StringInternerData` structs
 /// (FORMAT-FROZEN, see `index_persistence::formats`): they are unchanged
 /// since v1, and any future layout change to them must freeze copies here
 /// first.
@@ -444,7 +450,7 @@ impl From<BackupPayloadV3> for BackupPayload {
 /// `BACKUP_FORMAT_VERSION == 4`.
 ///
 /// Identical to [`BackupPayload`] but without the `schema_constraints` field
-/// (it uses the LIVE `TemporalIndexData`, unchanged since v4). Kept only so
+/// (it uses the `TemporalIndexData` of [`BackupPayload`], unchanged since v4). Kept only so
 /// `read_artifact` can restore version-4 artifacts; the `From` impl defaults
 /// the schema constraints to empty.
 #[derive(Debug, Clone, Encode, Decode)]
@@ -493,7 +499,7 @@ impl From<BackupPayloadV4> for BackupPayload {
 /// `BACKUP_FORMAT_VERSION == 5`.
 ///
 /// Identical to [`BackupPayload`] but without the `unique_constraints` field
-/// (it uses the LIVE `TemporalIndexData`, unchanged since v4). Kept only so
+/// (it uses the `TemporalIndexData` of [`BackupPayload`], unchanged since v4). Kept only so
 /// `read_artifact` can restore version-5 artifacts; the `From` impl defaults
 /// the uniqueness constraints to empty.
 #[derive(Debug, Clone, Encode, Decode)]
@@ -544,7 +550,7 @@ impl From<BackupPayloadV5> for BackupPayload {
 /// `BACKUP_FORMAT_VERSION == 6`.
 ///
 /// Identical to [`BackupPayload`] but without the `keyring_sidecar` field
-/// (it uses the LIVE `TemporalIndexData`, unchanged since v4). Kept only so
+/// (it uses the `TemporalIndexData` of [`BackupPayload`], unchanged since v4). Kept only so
 /// `read_artifact` can restore version-6 artifacts; the `From` impl defaults
 /// the keyring sidecar to empty — a v5/v6 archive predates the crypto-shred
 /// keyring fold, so any designated properties it holds restore
@@ -657,24 +663,36 @@ impl From<BackupPayloadV7> for BackupPayload {
 ///
 /// Delegates to the canonical implementation in
 /// `crate::storage::index_persistence::graph::extract_graph_data_from_snapshot`.
-fn build_graph_data(snapshot: &CurrentStorageSnapshot) -> Result<GraphIndexData, BackupError> {
+fn build_graph_data(snapshot: &CurrentStorageSnapshot) -> Result<LiveGraphIndexData, BackupError> {
     crate::storage::index_persistence::graph::extract_graph_data_from_snapshot(snapshot)
         .map_err(|e| BackupError::Serialization(e.to_string()))
 }
 
-/// Extract `TemporalIndexData` from a `HistoricalStorageSnapshot` and optional
+/// Extract temporal index data from a `HistoricalStorageSnapshot` and optional
 /// cold-tier versions.  Deduplicates by `version_id` so cold and hot tiers can
 /// be merged without double-counting.
 fn build_temporal_data(
     snapshot: &HistoricalStorageSnapshot,
     cold_node_versions: Vec<crate::core::version::NodeVersion>,
     cold_edge_versions: Vec<crate::core::version::EdgeVersion>,
-) -> Result<TemporalIndexData, BackupError> {
+) -> Result<LiveTemporalIndexData, BackupError> {
     use std::collections::HashSet;
+
+    // The cold tier was read after the snapshot, so it can hold versions that
+    // the snapshot does not know.
+    let cold_node_versions = linked_cold_versions(
+        snapshot.shared_node_versions().iter().map(AsRef::as_ref),
+        cold_node_versions,
+    );
+    let cold_edge_versions = linked_cold_versions(
+        snapshot.shared_edge_versions().iter().map(AsRef::as_ref),
+        cold_edge_versions,
+    );
 
     let mut node_version_ids: HashSet<u64> = HashSet::new();
     let mut edge_version_ids: HashSet<u64> = HashSet::new();
 
+    let mut texts = TextTable::default();
     let mut node_versions = Vec::new();
     let mut node_anchors = Vec::new();
     let mut edge_versions = Vec::new();
@@ -684,13 +702,13 @@ fn build_temporal_data(
     for v_arc in snapshot.iter_node_versions() {
         let v = &*v_arc;
         if node_version_ids.insert(v.id.as_u64()) {
-            let entry =
-                convert_node_version(v).map_err(|e| BackupError::Serialization(e.to_string()))?;
+            let entry = convert_node_version_in(v, &mut texts)
+                .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
                 crate::storage::index_persistence::formats::PersistedVersionType::Anchor
             ) {
-                node_anchors.push(build_node_anchor_entry(v)?);
+                node_anchors.push(node_anchor_entry(&entry));
             }
             node_versions.push(entry);
         }
@@ -699,13 +717,13 @@ fn build_temporal_data(
     // Cold-tier node versions (fold in, deduplicated by version_id).
     for v in cold_node_versions {
         if node_version_ids.insert(v.id.as_u64()) {
-            let entry =
-                convert_node_version(&v).map_err(|e| BackupError::Serialization(e.to_string()))?;
+            let entry = convert_node_version_in(&v, &mut texts)
+                .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
                 crate::storage::index_persistence::formats::PersistedVersionType::Anchor
             ) {
-                node_anchors.push(build_node_anchor_entry(&v)?);
+                node_anchors.push(node_anchor_entry(&entry));
             }
             node_versions.push(entry);
         }
@@ -715,13 +733,13 @@ fn build_temporal_data(
     for v_arc in snapshot.iter_edge_versions() {
         let v = &*v_arc;
         if edge_version_ids.insert(v.id.as_u64()) {
-            let entry =
-                convert_edge_version(v).map_err(|e| BackupError::Serialization(e.to_string()))?;
+            let entry = convert_edge_version_in(v, &mut texts)
+                .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
                 crate::storage::index_persistence::formats::PersistedVersionType::Anchor
             ) {
-                edge_anchors.push(build_edge_anchor_entry(v)?);
+                edge_anchors.push(edge_anchor_entry(&entry));
             }
             edge_versions.push(entry);
         }
@@ -730,113 +748,106 @@ fn build_temporal_data(
     // Cold-tier edge versions.
     for v in cold_edge_versions {
         if edge_version_ids.insert(v.id.as_u64()) {
-            let entry =
-                convert_edge_version(&v).map_err(|e| BackupError::Serialization(e.to_string()))?;
+            let entry = convert_edge_version_in(&v, &mut texts)
+                .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
                 crate::storage::index_persistence::formats::PersistedVersionType::Anchor
             ) {
-                edge_anchors.push(build_edge_anchor_entry(&v)?);
+                edge_anchors.push(edge_anchor_entry(&entry));
             }
             edge_versions.push(entry);
         }
     }
 
-    Ok(TemporalIndexData {
+    Ok(LiveTemporalIndexData {
         magic: TEMPORAL_MAGIC,
         version: MANIFEST_VERSION,
         node_versions,
         node_anchors,
         edge_versions,
         edge_anchors,
+        texts: texts.into_file(),
     })
 }
 
-fn build_node_anchor_entry(
-    v: &crate::core::version::NodeVersion,
-) -> Result<crate::storage::index_persistence::formats::NodeAnchorEntry, BackupError> {
-    use crate::core::version::VersionData;
-    let full_state = match &v.data {
-        VersionData::Anchor { properties, .. } => persist_property_map(properties)
-            .map_err(|e| BackupError::Serialization(e.to_string()))?,
-        VersionData::Delta { .. } => {
-            return Err(BackupError::Serialization(format!(
-                "Expected Anchor version data for anchor entry, node version id={}",
-                v.id.as_u64()
-            )));
-        }
-    };
-    Ok(
-        crate::storage::index_persistence::formats::NodeAnchorEntry {
-            node_id: v.node_id.as_u64(),
-            anchor_tx_time: v.temporal.transaction_time().start().wallclock(),
-            full_state,
-            vector_snapshot_id: None,
-        },
-    )
+fn node_anchor_entry(anchor: &NodeVersionEntry) -> NodeAnchorEntry {
+    NodeAnchorEntry {
+        node_id: anchor.node_id,
+        anchor_tx_time: anchor.tx_time,
+        full_state: anchor.properties.clone(),
+        vector_snapshot_id: None,
+    }
 }
 
-fn build_edge_anchor_entry(
-    v: &crate::core::version::EdgeVersion,
-) -> Result<crate::storage::index_persistence::formats::EdgeAnchorEntry, BackupError> {
-    use crate::core::version::VersionData;
-    let full_state = match &v.data {
-        VersionData::Anchor { properties, .. } => persist_property_map(properties)
-            .map_err(|e| BackupError::Serialization(e.to_string()))?,
-        VersionData::Delta { .. } => {
-            return Err(BackupError::Serialization(format!(
-                "Expected Anchor version data for anchor entry, edge version id={}",
-                v.id.as_u64()
-            )));
-        }
-    };
-    Ok(
-        crate::storage::index_persistence::formats::EdgeAnchorEntry {
-            edge_id: v.edge_id.as_u64(),
-            anchor_tx_time: v.temporal.transaction_time().start().wallclock(),
-            full_state,
-        },
-    )
+fn edge_anchor_entry(anchor: &EdgeVersionEntry) -> EdgeAnchorEntry {
+    EdgeAnchorEntry {
+        edge_id: anchor.edge_id,
+        anchor_tx_time: anchor.tx_time,
+        full_state: anchor.properties.clone(),
+    }
 }
 
 /// Capture the string table of one backup: the strings that `graph` and
-/// `temporal` reference, at their live interner ids.
+/// `temporal` reference, and the text of their string properties after them.
+/// Returns the table with the data that refers to it.
 ///
-/// The interner is process-global, so it holds the labels, property keys and
-/// string values of every database in the process: every tenant of a
-/// `TenantManager`. A backup is one database's artifact, so writing the whole
-/// table handed each tenant's backup the strings of every other tenant. Each
-/// position this backup's data does not reference holds an empty string
-/// instead.
+/// The interner is process-global, so it holds the labels and property keys of
+/// every database in the process: every tenant of a `TenantManager`. A backup is
+/// one database's artifact, so writing the whole table handed each tenant's
+/// backup the strings of every other tenant. Each position this backup's data
+/// does not reference holds an empty string instead.
 ///
 /// Positions keep their ids. The payload stores live ids, restore translates
-/// them through the table position by position (`restore_string_interner`),
-/// and legacy point-in-time restore range-checks raw WAL ids against the
-/// table (see `src/db/pitr.rs`, which treats an emptied position as missing).
+/// them through the table position by position (`InternerRemap`), and legacy
+/// point-in-time restore range-checks raw WAL ids against the table (see
+/// `src/db/pitr.rs`, which treats an emptied position as missing). Such WAL
+/// ends before a backup that this build makes starts, so the check never sees
+/// the appended texts.
+///
+/// An index file has its texts in a table of its own. A backup puts them in
+/// the string table, as before ADR-0089, so older builds can read it.
 fn capture_interner_data(
-    graph: &mut GraphIndexData,
-    temporal: &mut TemporalIndexData,
-) -> StringInternerData {
+    mut graph: LiveGraphIndexData,
+    mut temporal: LiveTemporalIndexData,
+) -> Result<(StringInternerData, GraphIndexData, TemporalIndexData), BackupError> {
     let mut strings = GLOBAL_INTERNER.get_all_strings();
-    let mut referenced = vec![false; strings.len()];
-    let mut mark = |id: &mut u32| {
-        if let Some(slot) = referenced.get_mut(*id as usize) {
+    let names = strings.len();
+    let mut texts = TextTable::from_file(std::mem::take(&mut graph.texts));
+    let graph_texts: Vec<u32> = (0..).take(texts.len()).collect();
+    let temporal_texts = std::mem::take(&mut temporal.texts)
+        .iter()
+        .map(|text| texts.position_of(text))
+        .collect::<Result<Vec<u32>, _>>()
+        .map_err(|e| BackupError::Serialization(e.to_string()))?;
+
+    let mut referenced = vec![false; names];
+    let mut place = |id: &mut u32, texts: &[u32]| {
+        if let Some(position) = text_position(*id) {
+            *id = texts
+                .get(position)
+                .and_then(|text| u32::try_from(names).ok()?.checked_add(*text))
+                .unwrap_or(u32::MAX);
+        } else if let Some(slot) = referenced.get_mut(*id as usize) {
             *slot = true;
         }
     };
-    for_each_graph_id(graph, &mut mark);
-    for_each_temporal_id(temporal, &mut mark);
+    for_each_graph_id(&mut graph, |_, id| place(id, &graph_texts));
+    for_each_temporal_id(&mut temporal, |_, id| place(id, &temporal_texts));
     for (string, keep) in strings.iter_mut().zip(referenced) {
         if !keep {
             string.clear();
         }
     }
-    StringInternerData {
+    strings.extend(texts.into_file().iter().map(ToString::to_string));
+
+    let interner = StringInternerData {
         magic: INTERNER_MAGIC,
-        version: MANIFEST_VERSION,
+        version: legacy_v4::VERSION,
         string_count: strings.len() as u64,
         strings,
-    }
+    };
+    Ok((interner, graph.into(), temporal.into()))
 }
 
 // ============================================================================
@@ -1190,7 +1201,7 @@ pub(crate) fn materialize_to_dir(
     // detected" WAL-serialize errors or silent wrong-label reads on the
     // concurrent DB (the concurrent-restore corruption regression).
     //
-    // It is unnecessary: `save_graph_index` / `save_temporal_index` serialize
+    // It is unnecessary: the saves below serialize
     // `payload.graph` / `payload.temporal` verbatim in the backup's file-space
     // ids (they never resolve against `GLOBAL_INTERNER`), and the reopen path
     // (`load_manifest_and_strings_with_remap`, Issue #3490) re-derives a
@@ -1210,12 +1221,12 @@ pub(crate) fn materialize_to_dir(
 
     // 3. Graph index.
     let graph_path = manager.graph_path().join("adjacency.idx");
-    save_graph_index_with_keyring(&payload.graph, &graph_path, keyring.as_ref())
+    save_backup_graph_with_keyring(&payload.graph, &graph_path, keyring.as_ref())
         .map_err(|e| BackupError::Io(e.to_string()))?;
 
     // 4. Temporal index.
     let temporal_path = manager.temporal_path().join("versions.idx");
-    save_temporal_index_with_keyring(&payload.temporal, &temporal_path, keyring.as_ref())
+    save_backup_temporal_with_keyring(&payload.temporal, &temporal_path, keyring.as_ref())
         .map_err(|e| BackupError::Io(e.to_string()))?;
 
     // 5. Manifest (written last — acts as the committed marker).
@@ -1263,13 +1274,13 @@ pub(crate) fn build_payload(
     let current_node_count = current_snapshot.node_count() as u64;
     let current_edge_count = current_snapshot.edge_count() as u64;
 
-    let mut graph = build_graph_data(&current_snapshot)?;
-    let mut temporal =
+    let graph = build_graph_data(&current_snapshot)?;
+    let temporal =
         build_temporal_data(&historical_snapshot, cold_node_versions, cold_edge_versions)?;
 
     let node_version_count = temporal.node_versions.len() as u64;
     let edge_version_count = temporal.edge_versions.len() as u64;
-    let interner = capture_interner_data(&mut graph, &mut temporal);
+    let (interner, graph, temporal) = capture_interner_data(graph, temporal)?;
 
     Ok(BackupPayload {
         created_at_micros,

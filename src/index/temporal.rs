@@ -1194,6 +1194,13 @@ impl TemporalIndexes {
         Ok(())
     }
 
+    /// `true` if the index has an entry for this version of `entity_id`.
+    pub(crate) fn contains_version(&self, entity_id: EntityId, version_id: VersionId) -> bool {
+        self.index
+            .get(&entity_id)
+            .is_some_and(|timelines| timelines.find_metadata_index(version_id).is_some())
+    }
+
     /// Insert a version into the locked timelines of its entity.
     fn insert_version_into(
         &self,
@@ -1723,10 +1730,9 @@ impl TemporalIndexes {
     /// Index entries are inserted for every committed write (including
     /// delete tombstones) and, once inserted, are never removed — a
     /// version's payload migrating to cold storage does not shrink the
-    /// bounds while the process runs. Note that at **startup** the indexes
-    /// (and therefore these bounds) are rebuilt from hot-tier historical
-    /// versions only: versions migrated to cold storage before the last
-    /// restart are not reflected.
+    /// bounds while the process runs. At **startup** the indexes
+    /// are rebuilt from the versions in memory, and [`merge_extent_bounds`](Self::merge_extent_bounds)
+    /// adds the bounds of cold storage.
     ///
     /// Returns `None` when no versions have ever been recorded (empty
     /// database), so callers can report explicit "no data" instead of a

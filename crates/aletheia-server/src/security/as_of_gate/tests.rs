@@ -16,13 +16,20 @@ fn query_keys_are_percent_decoded() {
 #[test]
 fn a_body_is_parsed_only_when_it_can_hold_the_key() {
     let plain = br#"{"as_of_valid_time": 1}"#;
-    assert_eq!(body_arguments(plain), Some(json!({"as_of_valid_time": 1})));
-    let escaped = br#"{"as\u005fof_valid_time": 1}"#;
     assert_eq!(
-        body_arguments(escaped),
+        body_arguments("get_node", plain),
         Some(json!({"as_of_valid_time": 1}))
     );
-    assert_eq!(body_arguments(br#"{"label": "P"}"#), None);
-    assert_eq!(body_arguments(b"as_of_ not json"), None);
-    assert_eq!(body_arguments(b""), None);
+    let escaped = br#"{"as\u005fof_valid_time": 1}"#;
+    assert_eq!(
+        body_arguments("get_node", escaped),
+        Some(json!({"as_of_valid_time": 1}))
+    );
+    assert_eq!(body_arguments("get_node", br#"{"label": "P"}"#), None);
+    assert_eq!(
+        body_arguments("create_node", br#"{"label": "P"}"#),
+        Some(json!({"label": "P"}))
+    );
+    assert_eq!(body_arguments("get_node", b"as_of_ not json"), None);
+    assert_eq!(body_arguments("get_node", b""), None);
 }

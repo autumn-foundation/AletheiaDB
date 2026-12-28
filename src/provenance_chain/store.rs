@@ -25,6 +25,7 @@ use super::canonical::ChainHashAlgorithm;
 use super::config::ChainFsyncMode;
 use super::error::{ChainError, ChainResult};
 use super::record::{ChainHead, ChainTxRecord};
+use crate::core::durable_fs::fsync_parent_dir;
 
 const LOG_MAGIC: &[u8; 8] = b"ALCHAIN1";
 const HEAD_MAGIC: &[u8; 8] = b"ALCHEAD1";
@@ -102,6 +103,9 @@ impl ChainStore {
             header.extend_from_slice(&format_version(hash).to_be_bytes());
             f.write_all(&header)?;
             f.sync_all()?;
+            // Later appends fsync only the file, so its directory entry must
+            // be durable from the start.
+            fsync_parent_dir(&log_path);
             hash
         };
 
@@ -176,6 +180,8 @@ impl ChainStore {
             f.sync_all()?;
         }
         std::fs::rename(&tmp_path, &self.log_path)?;
+        // Without this, a power loss can bring back the old log.
+        fsync_parent_dir(&self.log_path);
 
         // Re-point the append handle at the rewritten log.
         let new_append = OpenOptions::new().append(true).open(&self.log_path)?;
@@ -241,7 +247,7 @@ impl ChainStore {
     }
 
     /// Atomically write the head checkpoint (temp file + rename), fsyncing the
-    /// temp file first.
+    /// temp file before the rename and the directory after it.
     pub fn write_head_checkpoint(&self, head: &ChainHead) -> ChainResult<()> {
         self.check_hash(head.hash_algorithm())?;
         self.check_hash(head.digest.algorithm())?;
@@ -261,6 +267,8 @@ impl ChainStore {
             f.sync_all()?;
         }
         std::fs::rename(&tmp_path, &self.head_path)?;
+        // Without this, a power loss can bring back the old head, or none.
+        fsync_parent_dir(&self.head_path);
         Ok(())
     }
 
