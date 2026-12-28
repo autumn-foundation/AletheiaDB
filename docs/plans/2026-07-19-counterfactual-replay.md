@@ -159,8 +159,8 @@ On view creation (as implemented):
 1. **Snapshot** the raw version records from the real `HistoricalStorage` under a
    brief read guard (shallow, Arc-backed clones only), then release the guard —
    history reconstruction happens **off-lock** in a throwaway source store, so
-   writers are not stalled for the whole replay. Enumeration is **hot-tier only**
-   (cold-migrated history is out of scope — see §8).
+   writers are not stalled for the whole replay. Enumeration was **hot-tier only**
+   at first (see §8); since ADR-0089 it reads the cold tier too.
 2. **Fold per entity, in sorted id order.** Rather than materialising the global
    `ChangeCursor` stream, the implementation reconstructs each entity's history
    (`get_*_history`, oldest-first) and folds it independently. The per-entity
@@ -407,7 +407,8 @@ Names may be refined during implementation to match repo conventions observed in
 
 ### Coverage caveats (documented)
 
-- **Hot-tier only.** Enumeration reads the hot-tier `HistoricalStorage`
+- **Hot-tier only** (no longer true since ADR-0089: both tiers are read).
+  Enumeration reads the hot-tier `HistoricalStorage`
   version maps; history migrated to the cold tier is **omitted** from the view,
   the divergence report, and the cap count (mirroring how `temporal_extent`'s
   per-label breakdown and the snapshot registry document their hot-tier scope).

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI: the nightly workflow runs its tests. The nightly-Rust job filled the
+  runner disk while it compiled, and the Miri job stopped at its first test but
+  reported success. Miri now checks the WAL ring buffer and the vector
+  serialization, and fails when it finds a problem.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in
@@ -26,12 +30,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the erasure first.
 ### Added
 
+- Loose ends (experimental, `semantic-temporal`):
+  `AletheiaDB::loose_ends(&LooseEndsQuery)` answers "this fact changed, so which
+  others should have changed with it?". It learns from the history of a label or
+  edge type which properties change together, and lists the ones left behind: the
+  work email still on record after the employer changed. Read-only.
 - Volatility shift (experimental, `semantic-temporal`):
   `AletheiaDB::volatility_shift(&VolatilityShiftQuery)` answers "is this kind of
   fact changing faster than it used to?". It cuts valid time at a date you give,
   compares facts of equal age on the two sides (log-rank test), and says
   `Faster`, `Slower`, `NotShown` or `InsufficientData`, with the rate ratio and
   the half-life on each side. Read-only.
+- **Old history can move from memory to disk.** With cold storage on, a
+  background flush moves old versions of nodes and edges to the cold tier by
+  age, by number of versions, or by memory use. `flush_history()` and
+  `flush_history_with(&HistoryFlushOptions)` do it on demand, and
+  `history_flush_stats()` reports it. New `HistoricalConfig` settings:
+  `auto_flush`, `flush_interval`, `flush_batch_size`, `max_hot_history_bytes`,
+  and `enable_cold_storage_in(data_dir)`. The current version of each node and
+  edge stays in memory, and every query gives the same answer before and after a
+  flush. See [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) and the
+  [tiered-storage guide](docs/guides/tiered-storage-guide.md).
 ### Fixed
 
 - MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
@@ -39,8 +58,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the walk first reached at the depth limit was not followed again from a
   shorter path. On a dense graph most reads lost nodes. This affected current,
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+- **A power loss no longer undoes a finished write by dropping its directory
+  entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
+  checkpoint and a saved sparse vector index fsynced the file but not the
+  directory after the rename. A new WAL segment, a new shard commit log and a
+  new chain log had the same gap, so on some file systems a power loss could
+  drop the whole file, with acknowledged commits in it.
 ### Changed
 
+- **MCP and daemon: a create or update refuses an argument it does not take.**
+  `create_node`, `update_node`, `create_edge`, `update_edge`, the two embedding
+  writes, and the create and update operations of `apply_batch` dropped such an
+  argument and reported success. A `valid_from` in place of `valid_time` recorded
+  the fact as true from now on. They now answer `INVALID_ARGUMENT` with
+  `details.reason: "unknown_argument"` and the accepted names, and write nothing.
+  A client that sends extra keys on these calls must drop them. The Rust API,
+  reads, deletes and retractions are unchanged.
 - **A question about the past no longer builds an index to answer once.** On a
   store with more than 4,096 vectors, the first as-of vector search near a past
   time built an HNSW of that time. The search now scans the snapshot, with exact
@@ -48,6 +81,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   On 8,000 documents, 25 past-time searches run 98% fewer instructions. The top
   10 can differ from before where the HNSW missed a hit.
   `exact_search_limit = 0` still builds at the first search.
+- **A database with cold storage on now moves history to disk after the
+  upgrade.** Before, `migration_age_threshold` and `max_hot_versions` had no
+  effect, and all history stayed in memory. Set `auto_flush = false` to keep
+  that. After a version moved, an older AletheiaDB cannot read `cold.redb`.
+- **Index files have a new format (5).** They carry the text of string properties.
+  Before, that text went in the string table of the process and stayed in memory
+  until the end, also for old versions on disk. In our test with 400,000
+  versions, memory after a restart went from 533 MB without cold storage to
+  132 MB with it. Older files load. An older AletheiaDB cannot read the new
+  files, but it can restore a new backup.
+- `GraphIndexData`, `GraphIndexDelta` and `TemporalIndexData` have a new field
+  `texts`. To restore a property map from one of them, use
+  `restore_property_map_from`.
+- Opening a database with a bad cold storage setting (no path, or a zero batch
+  size, interval or `max_hot_versions`) is an error that names the setting.
+- Half-life, counterfactual, belief revision, lineage and per-label extent reads
+  include history in the cold tier. They left it out before.
+
+### Fixed
+
+- The cold tier stored some versions with a loss: the logical part of a
+  timestamp, changes of vectors, nested arrays, and sparse vectors in arrays.
+- `list_changes` over cold history could leave out a change at a page border when
+  a carried-over slice was at the same place.
+- After `disable_encryption`, versions in the cold tier could not be read until
+  the next open.
+- Many distinct string values no longer fill the string table and stop the
+  background save of the indexes.
+- An open with cold storage no longer decodes every version on disk, and the
+  cache of the cold tier is 64 MB. It could grow to 1 GB.
+- **Listing a rare label in a namespace no longer reads the whole namespace.**
+  `list_nodes_scoped` with a label, and so MCP `list_nodes` without a
+  `namespace`, tested every node of the namespace. It now reads the label index
+  when that is cheaper. On 10,000 nodes, a page of a label that 1% of them have
+  runs 81% fewer instructions. The results are the same.
 
 ## [0.6.0] - 2026-12-27
 

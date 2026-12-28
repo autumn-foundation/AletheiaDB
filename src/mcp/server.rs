@@ -179,6 +179,7 @@ use super::read_point::{ReadPoint, ReadPoints};
 use super::resume::{CursorRows, PagePositions, PageRows, PageSource};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
+use super::unknown_argument;
 use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
 use query_cursor::QueryScan;
@@ -989,6 +990,24 @@ impl AletheiaMcpServer {
     pub fn unsupported_as_of(tool: &str, args: &serde_json::Value) -> Option<String> {
         as_of_guard::refuse_unsupported(tool, args)
             .map(|err| json!({ "error": err.to_json() }).to_string())
+    }
+
+    /// The error JSON for an argument that the create or update tool `tool`
+    /// does not take, or `None` when it takes them all or is another tool.
+    ///
+    /// [`dispatch_tool_json`](Self::dispatch_tool_json) makes this check itself,
+    /// like [`unsupported_as_of`](Self::unsupported_as_of).
+    #[must_use]
+    pub fn unknown_write_argument(tool: &str, args: &serde_json::Value) -> Option<String> {
+        unknown_argument::refuse_unknown(tool, args)
+            .map(|err| json!({ "error": err.to_json() }).to_string())
+    }
+
+    /// Does `tool` refuse an argument that its schema does not list? A surface
+    /// can skip parsing the arguments of any other tool.
+    #[must_use]
+    pub fn takes_only_known_arguments(tool: &str) -> bool {
+        unknown_argument::takes_only_known_arguments(tool)
     }
 
     /// Every advertised tool's classified [`AccessClass`], exposed for
@@ -3872,7 +3891,7 @@ impl AletheiaMcpServer {
     }
 
     /// Namespace-scoped `list_nodes` page (Issue #3349): candidates come from
-    /// the membership index (not a full scan), filtered to the given
+    /// the membership or label index (not a full scan), filtered to the given
     /// (narrowing) `scope`, then offset/limit-paginated and rendered exactly
     /// like the unscoped path (temporal bounds, vector elision, first-class
     /// `namespace` field, provenance filter). Unlike the unscoped path this does
@@ -10368,6 +10387,11 @@ impl AletheiaMcpServer {
         if let Some(err) = as_of_guard::refuse_unsupported(name, &args) {
             return self.error_result(err).into();
         }
+        // A write drops no argument either: it would commit a fact that differs
+        // from the one the caller sent.
+        if let Some(err) = unknown_argument::refuse_unknown(name, &args) {
+            return self.error_result(err).into();
+        }
         // Token-budget-aware response shaping (Issue #3353). For the read tools
         // listed in `BUDGETABLE_READ_TOOLS`, an optional `max_response_tokens` /
         // `max_response_bytes` shapes the successful response to fit the stated
@@ -11659,13 +11683,11 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
              contribute only their start, so latest is the newest finite recorded event \
              coordinate, never +infinity. An empty database returns explicit nulls for every \
              bound, never 0/epoch-1970. Bounds only ever widen while the server runs, so \
-             callers can cache the result for a session. Coverage caveat: bounds span all \
-             history recorded during the current process lifetime plus hot-tier history \
-             restored at startup; on databases with cold-storage migration, versions migrated \
-             to cold storage before the last restart are not reflected. Pass by_label: true \
+             callers can cache the result for a session. Bounds span all \
+             recorded history, in memory and in cold storage. Pass by_label: true \
              to also receive the same bounds per node label (node_labels) and per edge type \
-             (edge_types); per-label bounds are computed from hot-tier history only and may \
-             be narrower than the overall bounds (or a label absent) after cold migration.",
+             (edge_types); this reads the versions in cold storage too, so it is slower with much \
+             history there.",
             make_input_schema::<TemporalExtentRequest>(),
         ),
         Tool::new(
@@ -12204,6 +12226,9 @@ mod edge_tool_tests;
 
 #[cfg(test)]
 mod as_of_refusal_tests;
+
+#[cfg(test)]
+mod unknown_argument_tests;
 
 #[cfg(test)]
 mod temporal_tool_tests;

@@ -14,7 +14,8 @@
 //!   the stdio server's schema for that tool.
 //!
 //! A `tools/call` with an `as_of_*` argument that the tool does not take is
-//! answered here with the stdio server's refusal (Issue #4045).
+//! answered here with the stdio server's refusal (Issue #4045). So is a create
+//! or update with any other argument that the tool does not take.
 //!
 //! The shapes come from [`all_routes`](crate::app::all_routes) and
 //! [`AletheiaMcpServer::tool_input_schemas`], so a new tool needs no entry here.
@@ -198,6 +199,18 @@ fn plan(bytes: &[u8]) -> Plan {
     }
 }
 
+/// Answer a call with a tool error, like the stdio server.
+fn refuse_in_band(id: &Value, text: &str) -> Plan {
+    Plan::Refuse(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{ "type": "text", "text": text }],
+            "isError": true,
+        },
+    }))
+}
+
 fn plan_call(mut frame: Value) -> Plan {
     let id = frame["id"].clone();
     let outer = &mut frame["params"];
@@ -220,14 +233,7 @@ fn plan_call(mut frame: Value) -> Plan {
     if let Some(text) = refusal
         && (id.is_string() || id.is_number())
     {
-        return Plan::Refuse(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "content": [{ "type": "text", "text": text }],
-                "isError": true,
-            },
-        }));
+        return refuse_in_band(&id, &text);
     }
     let args = match call.get_mut("arguments") {
         None => Map::new(),
@@ -237,6 +243,15 @@ fn plan_call(mut frame: Value) -> Plan {
     };
     match shape.route_arguments(args) {
         Ok(routed) => {
+            // The body is flat here, whichever shape the caller sent.
+            let refusal = call["name"].as_str().and_then(|name| {
+                AletheiaMcpServer::unknown_write_argument(name, routed.get("body")?)
+            });
+            if let Some(text) = refusal
+                && (id.is_string() || id.is_number())
+            {
+                return refuse_in_band(&id, &text);
+            }
             call["arguments"] = Value::Object(routed);
             Plan::Rewrite(frame)
         }

@@ -711,6 +711,8 @@ impl SparseVectorIndex {
                 "Failed to rename temp file: {e}"
             )))
         })?;
+        // Without this, a power loss can bring back the old file, or none.
+        crate::core::durable_fs::fsync_parent_dir(path);
 
         Ok(())
     }

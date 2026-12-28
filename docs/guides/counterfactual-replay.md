@@ -76,10 +76,8 @@ dedicated `CounterfactualError` (e.g. `HistoryTooLarge` when the replay exceeds
 - **Labeling:** reads are reachable *only* through a `CounterfactualView`, never
   a real-DB handle — a type-level guarantee. The per-response-envelope
   `counterfactual: true` marker lands with the deferred MCP surface.
-- **Scope:** materialization sees **hot-tier** history only (cold-migrated
-  versions are omitted from the view, report, and version cap). A value that
-  still holds is in the view even if the version that first wrote it is cold.
-  The cap counts *versions*, not bytes.
+- **Scope:** materialization reads history in memory and on disk. The cap counts
+  the versions of both, not bytes.
 
 ## See also
 

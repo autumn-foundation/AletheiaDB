@@ -120,3 +120,6 @@ pr_description.md
 
 # Empty editor/tool scratch copies (ADR-0071, Phase 0)
 *.rs.tmp
+
+# Compat fixtures are complete data directories: ignore nothing in them.
+!/tests/fixtures/compat/aletheiadb-*/**

@@ -1303,7 +1303,7 @@ query touches:
 The overall bounds are read in O(1) from an aggregate the temporal indexes
 maintain at write time; bounds only ever widen while the server runs, so a
 caller can cache the result for the duration of a session. The per-label
-breakdown is folded from the hot-tier historical version store.
+breakdown is folded from the version history, in memory and on disk.
 
 **Coverage (cold storage + restarts).** Overall bounds cover all history
 recorded during the **current process lifetime**, plus the hot-tier history
@@ -1312,11 +1312,9 @@ across restarts (Issue #3389). The cold store persists its min/max extent
 bounds per dimension in metadata (maintained incrementally as versions
 migrate), and those bounds are merged back into the extent aggregate at
 startup, so a fact migrated to cold before a restart still bounds the extent.
-The **per-label breakdown** is still folded from the hot-tier historical
-version store only: after cold migration a label's per-label bounds may be
-narrower than the overall bounds, or a label may be absent entirely (the
-persisted cold bounds are aggregate-only, not per-label). Bounds never
-shrink. One narrow gap: bounds are **not** backfilled for a cold file created
+The **per-label breakdown** covers both tiers too: with `by_label: true`, the
+call also reads the versions on disk, so it takes longer the more history is
+there. Bounds never shrink. One narrow gap: bounds are **not** backfilled for a cold file created
 by a pre-#3389 binary that already held versions — such pre-existing cold
 history is captured only from the first new write onward, so the extent can
 under-report (never over-report) until those versions are re-touched.
@@ -1954,6 +1952,36 @@ duplicates/gaps, and flat latency at depth. Offset paging remains available
 unchanged for backward compatibility and is fine for small, stable, one-shot
 lists where re-planning per page is cheap and concurrent drift is not a
 concern.
+
+## Writes refuse an argument they do not take
+
+`create_node`, `update_node`, `create_edge`, `update_edge`,
+`create_node_with_embedding`, `update_node_embedding`, and the create and update
+operations of `apply_batch` refuse an argument that their input schema does not
+list, at any depth. Nothing is written. For example, the responses call the
+start of a fact `valid_from`, but the argument is `valid_time`:
+
+```json
+{ "error": {
+    "code": "INVALID_ARGUMENT",
+    "message": "`update_edge` does not take `valid_from`. It takes `derived_from`, `edge_id`, `namespace`, `properties`, `provenance`, `valid_time`. Nothing was written.",
+    "retriable": false,
+    "details": {
+      "field": "valid_from",
+      "tool": "update_edge",
+      "reason": "unknown_argument",
+      "accepted": ["derived_from", "edge_id", "namespace", "properties", "provenance", "valid_time"] } } }
+```
+
+- `field` is a path, such as `provenance.confidense`. In `apply_batch` it is
+  `operations[1].valid_from`, and `details` also has `failed_op_index`.
+- A null value counts as absent. The keys inside `properties` are yours.
+- `provenance.principal` is accepted and ignored, because reads return it and
+  the server stamps it.
+- The delete and retract tools, and the reads, still ignore an unknown argument
+  other than `as_of_*`.
+
+The daemon applies the same rule to its HTTP routes and to `/mcp`.
 
 ## Tools that take no `as_of_*` argument (Issue #4045)
 

@@ -5,6 +5,42 @@ AletheiaDB releases**, used to test that newer code can open them. The point is
 to exercise the *real* released byte layouts, not layouts synthesized in-process
 by the current code.
 
+## `aletheiadb-0.2.0/` and later: one fixture per release
+
+Each release has two data directories, `plain/` and `encrypted/` (AES-256-GCM, key:
+`test-key.hex`, a test value). [`generator.rs`](generator.rs) writes them, built
+against the published crate:
+
+1. unique constraints, a vector index, and one of each kind of write, saved by
+   `persist_indexes()`
+2. the same writes again, which stay in the WAL
+3. `backup.albk`
+4. `expected.txt`: all that the release read back, just before it stopped
+   without a clean close
+
+[`tests/integration/release_compat.rs`](../../integration/release_compat.rs)
+opens each directory, closes it, opens it again, and restores each backup. The
+state must be equal to `expected.txt` each time. That includes version ids,
+provenance, namespaces, `AS OF` reads and vector search.
+
+**To add a release** after it is on crates.io:
+
+```bash
+cargo xtask release compat-fixture 0.6.0
+```
+
+The test `every_release_has_a_fixture` fails while a release in `CHANGELOG.md`,
+other than the current version, has none. The `version-bump.yml` workflow runs
+the command for the release that the bump replaces.
+
+**If a change makes this test fail**, the change breaks databases that users
+have. Add a format version and read the old layout as well. Do not edit a
+fixture and do not write one again: it is a record of what the release did.
+
+A round-trip test cannot find such a change. The files of the index and backup
+hold no field names, so if you move a field, this build still reads what this
+build wrote.
+
 ## `aletheiadb-0.1.1/` — a 0.1.1-written data directory
 
 A small bi-temporal graph (**52K** total, well under a 1 MiB cap) written by the

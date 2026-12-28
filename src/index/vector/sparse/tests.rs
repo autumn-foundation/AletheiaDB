@@ -936,3 +936,23 @@ fn test_save_and_load_preserves_search_results() {
         assert!((before.1 - after.1).abs() < 1e-6);
     }
 }
+
+/// `save` must fsync the directory after the rename, or a power loss can undo
+/// it (Issue #4055).
+#[cfg(unix)]
+#[test]
+fn save_fsyncs_the_directory() {
+    use crate::core::durable_fs::recorder::{DirSync, take};
+
+    let dir = tempfile::tempdir().unwrap();
+    let index = SparseVectorIndex::new(SparseIndexConfig::new(10)).unwrap();
+    take();
+    index.save(&dir.path().join("sparse.gsp")).unwrap();
+    assert_eq!(
+        take(),
+        vec![DirSync {
+            dir: dir.path().to_path_buf(),
+            names: vec!["sparse.gsp".to_string()],
+        }]
+    );
+}

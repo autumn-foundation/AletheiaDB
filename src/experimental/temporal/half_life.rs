@@ -76,9 +76,8 @@
 //! effective cap is `min(options.max_entities, max_schema_as_of_entities)`, read
 //! from historical-storage configuration at scan time (Issue #3377 Fix-B M3), so
 //! lowering the storage cap lowers the half-life scan cap in lockstep.
-//! Statistics reflect **available history** — the hot tier plus restored
-//! history; versions migrated to the cold tier follow the Issue #3238
-//! coverage-caveat model. The response discloses the window it saw.
+//! Statistics reflect the history in both tiers. The response discloses the
+//! window it saw ([`CoverageScope`]).
 //!
 //! # Performance & complexity (v1 caveats)
 //!
@@ -152,10 +151,12 @@ use crate::core::namespace::is_reserved_property_key;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{Timestamp, time};
 
+pub mod loose_ends;
 pub mod nowcast;
 pub mod recheck;
 pub mod shift;
 
+pub use loose_ends::{Companion, LooseEnd, LooseEnds, LooseEndsQuery};
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
 pub use shift::{ShiftPeriod, ShiftVerdict, VolatilityShift, VolatilityShiftQuery};
@@ -286,28 +287,31 @@ impl HalfLifeOptions {
 /// Which storage tiers a cohort scan actually covered (Issue #3377 AC8).
 ///
 /// Half-life statistics reflect **available history**. The v1 cohort scan
-/// enumerates hot-tier version heads
+/// enumerates the version heads
 /// ([`versioned_node_ids`](crate::storage::historical)/`versioned_edge_ids`)
-/// plus any history restored into the hot tier; versions migrated to the cold
-/// tier are **excluded** (the Issue #3238 coverage-caveat model). This struct
-/// makes that window explicit on every result so a caller never mistakes a
-/// partial scan for a complete one — it is **distinct from `sampled`**, which
-/// flags only candidate-cap truncation, not tier coverage. A lifespan whose
-/// terminating event lives only in the cold tier can therefore be under-observed
-/// (counted as still-open/censored); `cold_migrated_included == false` discloses
-/// that boundary.
+/// and reads the history of each entity from both tiers. This struct makes
+/// that window explicit on every result. It is **distinct from `sampled`**,
+/// which flags only candidate-cap truncation, not tier coverage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoverageScope {
     /// The hot tier (in-RAM version heads plus restored history) was scanned.
-    /// Always `true` in v1.
+    /// Always `true`.
     pub hot_tier: bool,
-    /// Whether cold-tier-migrated history was included in the scan. Always
-    /// `false` in v1 — the scan sees hot-tier heads only (Issue #3238 model).
+    /// Whether history that moved to the cold tier was included in the scan.
     pub cold_migrated_included: bool,
 }
 
 impl CoverageScope {
-    /// The v1 coverage scope: hot tier scanned, cold-migrated history excluded.
+    /// Both tiers were read.
+    #[must_use]
+    pub const fn all_tiers() -> Self {
+        Self {
+            hot_tier: true,
+            cold_migrated_included: true,
+        }
+    }
+
+    /// The hot tier was read, and history in the cold tier was left out.
     #[must_use]
     pub const fn hot_only() -> Self {
         Self {
@@ -632,9 +636,7 @@ pub fn summarize_with_curve(
         censored_count,
         sampled: false,
         insufficient_data,
-        // The pure summary describes a hot-tier scan; the cold tier is never
-        // enumerated in v1 (Issue #3377 AC8 / #3238 coverage model).
-        coverage: CoverageScope::hot_only(),
+        coverage: CoverageScope::all_tiers(),
     };
     (stats, curve)
 }
@@ -1105,7 +1107,7 @@ impl AletheiaDB {
             total_matching,
             sampled: scan.sampled,
             next_offset,
-            coverage: CoverageScope::hot_only(),
+            coverage: CoverageScope::all_tiers(),
         })
     }
 
@@ -1158,12 +1160,7 @@ impl AletheiaDB {
     /// - A storage error if a version's properties cannot be rebuilt.
     pub fn nowcast(&self, query: &NowcastQuery) -> Result<Nowcast> {
         validate_scan(&query.cohort, &query.options)?;
-        // Nothing is known of what will be recorded by a future time.
-        let now = analysis_now_us(None);
-        let now = query
-            .options
-            .as_of_transaction_time
-            .map_or(now, |t| t.wallclock().min(now));
+        let now = known_until(&query.options);
         query.validate(now)?;
         let mut caster = nowcast::Caster::new(query, now);
         (caster.sampled, caster.entities_skipped) =
@@ -1193,12 +1190,7 @@ impl AletheiaDB {
     /// - A storage error if a version's properties cannot be rebuilt.
     pub fn volatility_shift(&self, query: &VolatilityShiftQuery) -> Result<VolatilityShift> {
         validate_scan(&query.cohort, &query.options)?;
-        // Nothing is known of what will change by a future time.
-        let now = analysis_now_us(None);
-        let now = query
-            .options
-            .as_of_transaction_time
-            .map_or(now, |t| t.wallclock().min(now));
+        let now = known_until(&query.options);
         let mut comparer = shift::Comparer::new(query, now)?;
         (comparer.sampled, comparer.entities_skipped) =
             self.each_history(&query.cohort, &query.options, |_, history, is_erased| {
@@ -1207,10 +1199,41 @@ impl AletheiaDB {
         Ok(comparer.finish())
     }
 
+    /// List the properties that should have changed by now because another one
+    /// did: the work email still on record after the employer changed.
+    ///
+    /// Which properties change together is learned from the history of the
+    /// cohort. To settle one that is still right, write its value again. See
+    /// [`loose_ends`](mod@loose_ends) for the rules and their limits.
+    ///
+    /// Reads across namespaces, and rebuilds the history of every entity in the
+    /// cohort, also with [`LooseEndsQuery::entity`] set. It reads every property
+    /// on its own, so it costs several times a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a property cohort or an empty cohort name, a
+    ///   `window` that is shorter than a microsecond or reaches past the end of
+    ///   representable time, a `min_share` outside `(0, 1]`, a `min_lift` that is
+    ///   not a number of at least 1, or a zero `limit`, `min_events` or
+    ///   `max_entities`.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn loose_ends(&self, query: &LooseEndsQuery) -> Result<LooseEnds> {
+        validate_scan(&query.cohort, &query.options)?;
+        let mut finder = loose_ends::Finder::new(query, known_until(&query.options))?;
+        (finder.sampled, finder.entities_skipped) = self.each_history(
+            &query.cohort,
+            &query.options,
+            |entity, history, is_erased| finder.add(entity, history, is_erased),
+        )?;
+        finder.finish()
+    }
+
     /// Hand `visit` the complete history of each entity in the cohort, and a
     /// test for values that a crypto-shred erasure made impossible to compare.
     /// Returns whether the scan stopped at the entity cap, and how many entities
-    /// were left out because their first versions are no longer in the hot tier.
+    /// were left out because their first versions cannot be read.
     fn each_history(
         &self,
         cohort: &Cohort,
@@ -1423,6 +1446,15 @@ fn analysis_now_us(as_of: Option<Timestamp>) -> i64 {
         Some(t) => t.wallclock(),
         None => time::now().wallclock(),
     }
+}
+
+/// [`analysis_now_us`] for an analysis that cannot forecast: nothing is known of
+/// what will happen by a future `as_of`, so one reads as now.
+fn known_until(options: &HalfLifeOptions) -> i64 {
+    let now = analysis_now_us(None);
+    options
+        .as_of_transaction_time
+        .map_or(now, |t| t.wallclock().min(now))
 }
 
 /// The label/type/property-label string a cohort scopes to.

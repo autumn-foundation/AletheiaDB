@@ -1497,6 +1497,28 @@ impl CurrentStorage {
         self.indexes.namespace_node_ids(namespace)
     }
 
+    /// Node ids currently in any of `namespaces`, which must not repeat one.
+    pub(crate) fn member_node_ids(
+        &self,
+        namespaces: &[crate::core::namespace::Namespace],
+    ) -> Vec<NodeId> {
+        self.indexes.member_node_ids(namespaces)
+    }
+
+    /// Ids that include every node with `label` in `namespaces`, or in the whole
+    /// store when `namespaces` is `None`. An id can have another label, so the
+    /// caller must test it. Order is unspecified.
+    pub(crate) fn label_candidates(
+        &self,
+        label: crate::core::interning::InternedString,
+        namespaces: Option<&[crate::core::namespace::Namespace]>,
+    ) -> Vec<NodeId> {
+        match namespaces {
+            Some(namespaces) => self.indexes.label_candidates_in(label, namespaces),
+            None => self.indexes.filter_nodes_by_label(label).collect(),
+        }
+    }
+
     /// Edge ids currently in `namespace`, from the secondary membership index.
     #[inline]
     pub fn namespace_edge_ids(&self, namespace: &crate::core::namespace::Namespace) -> Vec<EdgeId> {

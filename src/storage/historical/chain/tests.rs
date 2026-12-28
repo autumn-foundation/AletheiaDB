@@ -363,3 +363,46 @@ fn follow_next_stops_at_a_missing_link() {
     let map = versions(vec![a]);
     assert_eq!(follow_next(&map, vid(10), 5), vid(10));
 }
+
+/// Versions 0, 1, 2 and 9 of one entity. 9, 1 and 2 are from one transaction,
+/// in that chain order, and 9 has the highest id.
+fn same_transaction_chain() -> FastHashMap<VersionId, NodeVersion> {
+    let mut list = vec![
+        node(0, 10, true),
+        node(9, 20, true),
+        node(1, 20, true),
+        node(2, 20, true),
+    ];
+    for i in 1..list.len() {
+        list[i].prev_version = Some(list[i - 1].id);
+        list[i - 1].next_version = Some(list[i].id);
+    }
+    versions(list)
+}
+
+fn rebuilt_head(mut map: FastHashMap<VersionId, NodeVersion>) -> VersionId {
+    let (mut heads, mut since) = (FastHashMap::default(), FastHashMap::default());
+    let ids = map.keys().copied().collect();
+    rebuild_chain(&mut map, &mut heads, &mut since, 7u64, ids);
+    heads[&7]
+}
+
+#[test]
+fn rebuild_finds_the_head_behind_a_version_in_the_cold_tier() {
+    assert_eq!(rebuilt_head(same_transaction_chain()), vid(2));
+    for cold in [&[1][..], &[0, 1], &[0], &[9], &[0, 1, 9]] {
+        let mut map = same_transaction_chain();
+        for id in cold {
+            map.remove(&vid(*id));
+        }
+        assert_eq!(rebuilt_head(map), vid(2), "without {cold:?}");
+    }
+}
+
+#[test]
+fn rebuild_keeps_the_end_of_the_links_if_every_version_has_a_next() {
+    let mut map = same_transaction_chain();
+    map.remove(&vid(1));
+    map.remove(&vid(2));
+    assert_eq!(rebuilt_head(map), vid(9));
+}

@@ -337,8 +337,8 @@ update:
 outdated:
     cargo outdated
 
-# Audit every committed Cargo.lock (root, python/, fuzz/) for RustSec advisories,
-# as the CI security job does
+# Check every committed Cargo.lock (root, python/, fuzz/) matches its manifests and
+# has no RustSec advisories, as the CI security job does
 audit:
     cargo xtask ci audit
 
@@ -382,25 +382,21 @@ miri-setup:
     rustup +nightly component add miri
     cargo +nightly miri setup
 
-# Run miri on all tests (excludes FFI-heavy tests automatically via cfg)
+# Run the miri CI lane: every module with unsafe code that miri can run
 miri:
-    cargo +nightly miri test
+    cargo xtask ci miri
 
-# Run miri on a specific test
+# Run miri on the library tests that match a filter
 miri-test TEST:
-    cargo +nightly miri test {{TEST}}
+    MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test --lib -- {{TEST}}
 
-# Run miri with extra verbose output for debugging
-miri-verbose:
-    cargo +nightly miri test -- --nocapture --test-threads=1
+# As miri-test, with the test output and one thread, for debugging
+miri-verbose TEST:
+    MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-backtrace=full" cargo +nightly miri test --lib -- {{TEST}} --nocapture --test-threads=1
 
-# Run miri with tree-borrows instead of stacked-borrows (experimental)
-miri-tree-borrows:
-    MIRIFLAGS="-Zmiri-tree-borrows" cargo +nightly miri test
-
-# Run miri on library only (faster than all tests)
-miri-lib:
-    cargo +nightly miri test --lib
+# As miri-test, with tree borrows instead of stacked borrows (experimental)
+miri-tree-borrows TEST:
+    MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" cargo +nightly miri test --lib -- {{TEST}}
 
 # === Git Worktree Commands ===
 # These commands enable parallel development with multiple Claude instances

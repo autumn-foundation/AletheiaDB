@@ -61,14 +61,11 @@
 //! still-encrypted WAL segments, and [`resume_pending_disable`] finishes the WAL
 //! uninstall + retire and the index/cold unwraps before flipping the authority.
 //!
-//! WAL and index resumes yield a fully-usable session. The COLD layer has one
-//! sharp edge: the cold store is built with the decrypt keyring so the resume can
-//! unwrap its `ACV1` values, but the cold read path decrypts by keyring presence,
-//! so bare (just-unwrapped) values are unreadable through that keyring'd store —
-//! the disable durably completes (values bare, authority `disabled`, ledger
-//! cleared) but a crashed disable WITH a cold tier wants **one more reopen** for
-//! cold reads to work (the next `open()` builds a plaintext cold store). See
-//! [`resume_pending_disable_cold`](AletheiaDB::resume_pending_disable_cold).
+//! Each resume yields a fully usable session. The cold store is built with the
+//! decrypt keyring so that the resume can unwrap its `ACV1` values. The cold read
+//! path decrypts when it has a keyring, so the last step of
+//! [`resume_pending_disable_cold`](AletheiaDB::resume_pending_disable_cold)
+//! removes the keyring.
 
 use crate::core::error::{Error, Result, StorageError};
 use crate::db::AletheiaDB;
@@ -281,15 +278,17 @@ impl AletheiaDB {
         mark_index_complete(&manager)?;
 
         // Cold: unwrap every `ACV1` stored value back to bare on the live (encrypted)
-        // cold store, then record completion (breadcrumb #4). Byte-preserving; full
-        // plaintext cold reads resume at the next open().
+        // cold store, then record completion (breadcrumb #4). Byte-preserving; the
+        // store then drops its keyring, so cold reads work in this session.
         if cold_in_scope {
             let tiered = self.historical.read().tiered_storage_arc().ok_or_else(|| {
                 Error::FailedPrecondition(
                     "cold tier vanished between precondition check and migration".to_string(),
                 )
             })?;
+            let _paused = self.pause_history_flush();
             tiered.cold_storage().unwrap_encrypted_cold_values()?;
+            tiered.cold_storage().uninstall_cold_keyring();
             mark_cold_complete(&manager)?;
         }
 
@@ -390,8 +389,7 @@ impl AletheiaDB {
 
         // Re-read the ledger to reflect the completions just recorded, then decide on
         // the flip from the FRESH per-field state. If any non-WAL layer is still
-        // `Pending` it can only be cold: the cold store is not wired at this point in
-        // `open()` (it is constructed AFTER index load), so DEFER the cold unwrap +
+        // `Pending` it can only be cold, which has its own step in `open()`, so DEFER the cold unwrap +
         // the authority flip + the ledger clear to `resume_pending_disable_cold`.
         // Leaving the ledger present is the binding-order guarantee: the authority is
         // not flipped until every layer, cold included, is settled.
@@ -426,21 +424,8 @@ impl AletheiaDB {
     /// can decrypt each `ACV1` value and rewrite it bare. Idempotent / resumable: an
     /// already-bare value is skipped.
     ///
-    /// # ⚠️ Cold reads on the resuming session require one more reopen
-    ///
-    /// Unlike the WAL and index layers (whose resumed session is fully usable), the
-    /// COLD layer has a sharp edge: this method unwraps the `ACV1` values to bare on
-    /// a cold store that STILL CARRIES the decrypt keyring (there is no live
-    /// `Some → None` cold-keyring uninstall). The cold read path decrypts by keyring
-    /// presence — a bare value read through a keyring'd store is treated as legacy
-    /// bare-ciphertext and fails to decrypt. So while this method durably completes
-    /// the disable (values bare on disk, authority flipped to `disabled`, ledger
-    /// cleared), **cold value reads on THIS resuming session will fail** until the
-    /// database is reopened once more — the next `open()` reads the `disabled`
-    /// authority and builds a PLAINTEXT cold store that reads the bare values
-    /// correctly. This mirrors the driver's loud reopen contract; a crashed disable
-    /// with a cold tier therefore wants one extra reopen to be fully usable. (WAL /
-    /// index resumes need no such extra reopen.)
+    /// The decrypt keyring is removed after the pass, so this session reads the
+    /// plaintext values.
     ///
     /// **Guarded no-op:** returns `Ok(())` when no pending-disable ledger exists or
     /// its cold layer is not `Pending`.
@@ -466,6 +451,7 @@ impl AletheiaDB {
             )
         })?;
         tiered.cold_storage().unwrap_encrypted_cold_values()?;
+        tiered.cold_storage().uninstall_cold_keyring();
         mark_cold_complete(manager)?;
 
         // Every layer is now settled: binding order — flip the authority BEFORE

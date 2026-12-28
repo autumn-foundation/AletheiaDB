@@ -312,21 +312,21 @@ fn locate_in_scope(
 fn namespace_id_of(historical: &HistoricalStorage, reference: LineageRef) -> NamespaceId {
     match reference.entity {
         EntityId::Node(node_id) => historical
-            .get_node_version(reference.version)
+            .node_version_any_tier(reference.version)
             .or_else(|| {
                 historical
                     .get_current_node_version(node_id)
-                    .and_then(|head| historical.get_node_version(head))
+                    .and_then(|head| historical.node_version_any_tier(head))
             })
-            .map(|v| historical.node_version_namespace_id(v)),
+            .map(|v| historical.node_version_namespace_id(&v)),
         EntityId::Edge(edge_id) => historical
-            .get_edge_version(reference.version)
+            .edge_version_any_tier(reference.version)
             .or_else(|| {
                 historical
                     .get_current_edge_version(edge_id)
-                    .and_then(|head| historical.get_edge_version(head))
+                    .and_then(|head| historical.edge_version_any_tier(head))
             })
-            .map(|v| historical.edge_version_namespace_id(v)),
+            .map(|v| historical.edge_version_namespace_id(&v)),
     }
     .unwrap_or_else(unresolved_namespace_id)
 }

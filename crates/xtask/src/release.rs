@@ -8,6 +8,7 @@ use smop::sh;
 
 use crate::gha;
 
+pub mod compat;
 pub mod edge;
 
 /// The `[package]` version of the manifest text.

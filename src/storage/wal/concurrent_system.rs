@@ -1620,6 +1620,21 @@ impl ConcurrentWalSystem {
         result
     }
 
+    /// [`flush`](Self::flush), then make sure that the written entries are on
+    /// disk, in every durability mode.
+    ///
+    /// In the async modes `flush` can leave entries in the page cache: the
+    /// background flusher wrote them, or `flush` itself did not sync. A crash of
+    /// the machine loses such entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the write or of the sync.
+    pub(crate) fn flush_durable(&self) -> Result<()> {
+        self.flush()?;
+        self.coordinator.sync_all_segments()
+    }
+
     /// Drain the ring and open the group-commit epoch for the entries, in
     /// one step under the membership lock (Issue #3908).
     ///

@@ -27,7 +27,6 @@ exclude = [
     "Dockerfile",
     ".dockerignore",
     ".pre-commit-config.yaml",
-    ".mirirc",
 ]
 
 # Workspace layout and policy: docs/adr/0071-workspace-and-module-organization.md.
@@ -739,6 +738,12 @@ required-features = ["mcp-server"]
 name = "bolt_mcp_traverse_workload"
 required-features = ["mcp-server"]
 
+# Bolt profiling workload for the MCP `list_nodes` tool: pages of common and
+# rare labels in the default namespace and in the namespace of one agent.
+[[example]]
+name = "bolt_mcp_list_nodes_workload"
+required-features = ["mcp-server"]
+
 # Bolt profiling workload for the MCP "what changed?" session: `list_changes`,
 # `get_node_history`, `diff_node_versions` and `get_node_at_time`.
 [[example]]
@@ -1010,6 +1015,12 @@ name = "cold_storage"
 harness = false
 path = "benches/cold_storage.rs"
 required-features = []
+
+# Moving old history from memory to the cold tier (ADR-0089)
+[[bench]]
+name = "history_flush"
+harness = false
+path = "benches/history_flush.rs"
 
 # Transaction layer - ACID guarantees and transaction overhead
 [[bench]]

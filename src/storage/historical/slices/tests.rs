@@ -117,7 +117,7 @@ fn storage_update_records_carry_forward_and_tracks_slices() {
         .add_node_version(node, vid(1), ts(10), ts(100), label, props.clone(), false)
         .unwrap();
 
-    let plan = storage.plan_node_update(node, ts(20));
+    let plan = storage.plan_node_update(node, ts(20)).unwrap();
     let carry = VersionId::structural(2).unwrap();
     let applied = storage
         .apply_node_update(
@@ -183,7 +183,7 @@ fn update_capacity_counts_logical_versions_and_is_checked_first() {
         .unwrap();
 
     // Second logical version fits (its carry-forward is exempt).
-    let plan = storage.plan_node_update(node, ts(20));
+    let plan = storage.plan_node_update(node, ts(20)).unwrap();
     storage
         .apply_node_update(
             node,
@@ -202,7 +202,7 @@ fn update_capacity_counts_logical_versions_and_is_checked_first() {
 
     // A third logical version exceeds the cap of 2: rejected before any
     // mutation, so the head stays open.
-    let plan = storage.plan_node_update(node, ts(30));
+    let plan = storage.plan_node_update(node, ts(30)).unwrap();
     let err = storage
         .apply_node_update(
             node,

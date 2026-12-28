@@ -15,9 +15,15 @@ segment version, the index-persistence manifest, or the cold-storage format.
 0.3.0 does not refuse a 0.2.0 WAL tail, so you do not need to drain the WAL
 first.
 
-This is compatible at the format level. No end-to-end test opens a directory
-that a released 0.2.0 binary wrote. Copy the data directory before the first
-0.3.0 open, and check some known entities before you remove the copy.
+A test opens a directory that the published 0.2.0 wrote, with and without
+encryption, and with writes that are only in the WAL
+(`tests/integration/release_compat.rs`). Copy the data directory before the
+first 0.3.0 open all the same.
+
+**If you use the provenance hash chain, close 0.2.0 cleanly before the
+upgrade.** When 0.3.0 or later replays an update from a 0.2.0 WAL, `aletheia
+verify` can report tampering that did not happen. After a clean close nothing is
+replayed, and the chain verifies.
 
 **Do not downgrade after 0.3.0 has written to a data directory.**
 

@@ -17,6 +17,7 @@
 //! | [`VectorMappingsData`] | `vector/{prop}/mappings.idx` | Vector ID mappings |
 
 use bitcode::{Decode, Encode};
+use std::sync::Arc;
 
 // ============================================================================
 // Manifest Formats
@@ -162,9 +163,8 @@ pub struct StringInternerData {
 
 /// Persisted graph index data.
 ///
-/// FORMAT-FROZEN: reused verbatim inside `BackupPayloadV1`/`BackupPayloadV2`
-/// (`storage::backup`). Changing this struct's wire layout requires freezing
-/// a copy for those legacy artifact shapes first.
+/// A backup artifact does not hold this struct. It holds
+/// [`legacy_v4::GraphIndexDataV4`].
 #[derive(Debug, Clone, Encode, Decode)]
 pub struct GraphIndexData {
     /// Magic bytes: "GGRP"
@@ -194,6 +194,10 @@ pub struct GraphIndexData {
     pub incoming_offsets: Vec<u64>,
     /// CSR incoming adjacency: packed edge IDs
     pub incoming_neighbors: Vec<u64>,
+
+    /// The text of the string properties (ADR-0089). See
+    /// [`PersistedPropertyValue::String`].
+    pub texts: Vec<Arc<str>>,
 }
 
 /// Delta encoding for incremental graph index saves.
@@ -225,6 +229,9 @@ pub struct GraphIndexDelta {
     pub new_node_count: u64,
     /// New edge count after applying delta
     pub new_edge_count: u64,
+
+    /// The texts that the delta adds after those of the base.
+    pub texts: Vec<Arc<str>>,
 }
 
 /// Persisted node data.
@@ -338,6 +345,10 @@ pub struct TemporalIndexData {
     pub edge_versions: Vec<EdgeVersionEntry>,
     /// Edge anchor entries
     pub edge_anchors: Vec<EdgeAnchorEntry>,
+
+    /// The text of the string properties (ADR-0089). See
+    /// [`PersistedPropertyValue::String`].
+    pub texts: Vec<Arc<str>>,
 }
 
 /// Persisted node version entry.
@@ -877,17 +888,17 @@ pub mod legacy_v1 {
         }
     }
 
-    impl From<TemporalIndexDataV1> for super::TemporalIndexData {
+    impl From<TemporalIndexDataV1> for super::legacy_v4::TemporalIndexDataV4 {
         fn from(v1: TemporalIndexDataV1) -> Self {
-            super::TemporalIndexData {
+            super::legacy_v4::TemporalIndexDataV4 {
                 magic: v1.magic,
                 // The converted entries are current-shape (provenance field
                 // added by the `NodeVersionEntryV1`/`EdgeVersionEntryV1` `From`
                 // impls above), so the upgraded struct must be stamped with
-                // the current format version, not the legacy one it was read
+                // version 4, whose shape they have, not the legacy one it was read
                 // as. Otherwise `decode_temporal_blob` would misdetect this
                 // struct as legacy on the next load and misdecode it.
-                version: super::super::MANIFEST_VERSION,
+                version: super::legacy_v4::VERSION,
                 node_versions: v1.node_versions.into_iter().map(Into::into).collect(),
                 node_anchors: v1.node_anchors,
                 edge_versions: v1.edge_versions.into_iter().map(Into::into).collect(),
@@ -1080,13 +1091,13 @@ pub mod legacy_v2 {
         }
     }
 
-    impl From<TemporalIndexDataV2> for super::TemporalIndexData {
+    impl From<TemporalIndexDataV2> for super::legacy_v4::TemporalIndexDataV4 {
         fn from(v2: TemporalIndexDataV2) -> Self {
-            super::TemporalIndexData {
+            super::legacy_v4::TemporalIndexDataV4 {
                 magic: v2.magic,
-                // Stamp the upgraded struct with the current format version
+                // Stamp the upgraded struct with the version of its shape
                 // (same rationale as the legacy_v1 upgrade above).
-                version: super::super::MANIFEST_VERSION,
+                version: super::legacy_v4::VERSION,
                 node_versions: v2.node_versions.into_iter().map(Into::into).collect(),
                 node_anchors: v2.node_anchors,
                 edge_versions: v2.edge_versions.into_iter().map(Into::into).collect(),
@@ -1262,17 +1273,199 @@ pub mod legacy_v3 {
         }
     }
 
-    impl From<TemporalIndexDataV3> for super::TemporalIndexData {
+    impl From<TemporalIndexDataV3> for super::legacy_v4::TemporalIndexDataV4 {
         fn from(v3: TemporalIndexDataV3) -> Self {
-            super::TemporalIndexData {
+            super::legacy_v4::TemporalIndexDataV4 {
                 magic: v3.magic,
-                // Stamp the upgraded struct with the current format version
+                // Stamp the upgraded struct with the version of its shape
                 // (same rationale as the legacy_v1 upgrade above).
-                version: super::super::MANIFEST_VERSION,
+                version: super::legacy_v4::VERSION,
                 node_versions: v3.node_versions.into_iter().map(Into::into).collect(),
                 node_anchors: v3.node_anchors,
                 edge_versions: v3.edge_versions.into_iter().map(Into::into).collect(),
                 edge_anchors: v3.edge_anchors,
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Legacy (pre-text-table) Index Formats (ADR-0089)
+// ============================================================================
+
+/// The index file shapes of `MANIFEST_VERSION` 1 to 4 (graph) and 4 (temporal),
+/// before the files had a text table.
+///
+/// A string property of these shapes is an id of the string table. Only the
+/// outer structs changed after version 4; the entries are the same.
+///
+/// Backup artifacts keep these shapes, so a backup stays readable by older
+/// builds.
+///
+/// Do not modify these types. They describe bytes that are on disk.
+pub mod legacy_v4 {
+    use super::{
+        EdgeAnchorEntry, EdgeVersionEntry, NodeAnchorEntry, NodeVersionEntry, PersistedEdge,
+        PersistedNode,
+    };
+    use bitcode::{Decode, Encode};
+
+    /// The version of files with these shapes.
+    pub const VERSION: u16 = 4;
+
+    /// `GraphIndexData` without a text table (`version <= 4`).
+    #[derive(Debug, Clone, Encode, Decode)]
+    pub struct GraphIndexDataV4 {
+        /// Magic bytes: "GGRP"
+        pub magic: [u8; 4],
+        /// Format version
+        pub version: u16,
+        /// Number of nodes
+        pub node_count: u64,
+        /// Number of edges
+        pub edge_count: u64,
+        /// Node data
+        pub nodes: Vec<PersistedNode>,
+        /// Edge data
+        pub edges: Vec<PersistedEdge>,
+        /// Sorted node IDs with outgoing edges
+        pub outgoing_node_ids: Vec<u64>,
+        /// Offsets into `outgoing_neighbors`
+        pub outgoing_offsets: Vec<u64>,
+        /// Packed outgoing edge IDs
+        pub outgoing_neighbors: Vec<u64>,
+        /// Sorted node IDs with incoming edges
+        pub incoming_node_ids: Vec<u64>,
+        /// Offsets into `incoming_neighbors`
+        pub incoming_offsets: Vec<u64>,
+        /// Packed incoming edge IDs
+        pub incoming_neighbors: Vec<u64>,
+    }
+
+    impl From<GraphIndexDataV4> for super::GraphIndexData {
+        fn from(v4: GraphIndexDataV4) -> Self {
+            Self {
+                magic: v4.magic,
+                version: super::super::MANIFEST_VERSION,
+                node_count: v4.node_count,
+                edge_count: v4.edge_count,
+                nodes: v4.nodes,
+                edges: v4.edges,
+                outgoing_node_ids: v4.outgoing_node_ids,
+                outgoing_offsets: v4.outgoing_offsets,
+                outgoing_neighbors: v4.outgoing_neighbors,
+                incoming_node_ids: v4.incoming_node_ids,
+                incoming_offsets: v4.incoming_offsets,
+                incoming_neighbors: v4.incoming_neighbors,
+                texts: Vec::new(),
+            }
+        }
+    }
+
+    impl From<super::GraphIndexData> for GraphIndexDataV4 {
+        /// The texts of `data` must be in the string table already.
+        fn from(data: super::GraphIndexData) -> Self {
+            Self {
+                magic: data.magic,
+                version: VERSION,
+                node_count: data.node_count,
+                edge_count: data.edge_count,
+                nodes: data.nodes,
+                edges: data.edges,
+                outgoing_node_ids: data.outgoing_node_ids,
+                outgoing_offsets: data.outgoing_offsets,
+                outgoing_neighbors: data.outgoing_neighbors,
+                incoming_node_ids: data.incoming_node_ids,
+                incoming_offsets: data.incoming_offsets,
+                incoming_neighbors: data.incoming_neighbors,
+            }
+        }
+    }
+
+    /// `GraphIndexDelta` without a text table (`version <= 4`).
+    #[derive(Debug, Clone, Encode, Decode)]
+    pub struct GraphIndexDeltaV4 {
+        /// Magic bytes: "GDLT"
+        pub magic: [u8; 4],
+        /// Format version
+        pub version: u16,
+        /// Nodes added since base
+        pub added_nodes: Vec<PersistedNode>,
+        /// Nodes modified since base (full new state)
+        pub modified_nodes: Vec<PersistedNode>,
+        /// Node IDs deleted since base
+        pub deleted_node_ids: Vec<u64>,
+        /// Edges added since base
+        pub added_edges: Vec<PersistedEdge>,
+        /// Edges modified since base (full new state)
+        pub modified_edges: Vec<PersistedEdge>,
+        /// Edge IDs deleted since base
+        pub deleted_edge_ids: Vec<u64>,
+        /// New node count after applying delta
+        pub new_node_count: u64,
+        /// New edge count after applying delta
+        pub new_edge_count: u64,
+    }
+
+    impl From<GraphIndexDeltaV4> for super::GraphIndexDelta {
+        fn from(v4: GraphIndexDeltaV4) -> Self {
+            Self {
+                magic: v4.magic,
+                version: super::super::MANIFEST_VERSION,
+                added_nodes: v4.added_nodes,
+                modified_nodes: v4.modified_nodes,
+                deleted_node_ids: v4.deleted_node_ids,
+                added_edges: v4.added_edges,
+                modified_edges: v4.modified_edges,
+                deleted_edge_ids: v4.deleted_edge_ids,
+                new_node_count: v4.new_node_count,
+                new_edge_count: v4.new_edge_count,
+                texts: Vec::new(),
+            }
+        }
+    }
+
+    /// `TemporalIndexData` without a text table (`version == 4`).
+    #[derive(Debug, Clone, Encode, Decode)]
+    pub struct TemporalIndexDataV4 {
+        /// Magic bytes: "GTMP"
+        pub magic: [u8; 4],
+        /// Format version (always 4 for this shape)
+        pub version: u16,
+        /// Node version entries
+        pub node_versions: Vec<NodeVersionEntry>,
+        /// Node anchor entries
+        pub node_anchors: Vec<NodeAnchorEntry>,
+        /// Edge version entries
+        pub edge_versions: Vec<EdgeVersionEntry>,
+        /// Edge anchor entries
+        pub edge_anchors: Vec<EdgeAnchorEntry>,
+    }
+
+    impl From<TemporalIndexDataV4> for super::TemporalIndexData {
+        fn from(v4: TemporalIndexDataV4) -> Self {
+            Self {
+                magic: v4.magic,
+                version: super::super::MANIFEST_VERSION,
+                node_versions: v4.node_versions,
+                node_anchors: v4.node_anchors,
+                edge_versions: v4.edge_versions,
+                edge_anchors: v4.edge_anchors,
+                texts: Vec::new(),
+            }
+        }
+    }
+
+    impl From<super::TemporalIndexData> for TemporalIndexDataV4 {
+        /// The texts of `data` must be in the string table already.
+        fn from(data: super::TemporalIndexData) -> Self {
+            Self {
+                magic: data.magic,
+                version: VERSION,
+                node_versions: data.node_versions,
+                node_anchors: data.node_anchors,
+                edge_versions: data.edge_versions,
+                edge_anchors: data.edge_anchors,
             }
         }
     }

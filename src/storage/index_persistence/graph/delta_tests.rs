@@ -231,6 +231,7 @@ fn test_delta_uncompressed_loads_correctly() {
         deleted_edge_ids: vec![],
         new_node_count: 2,
         new_edge_count: 0,
+        texts: vec![],
     };
 
     let encoded = bitcode::encode(&delta);
@@ -313,4 +314,100 @@ fn test_load_mmap_empty() {
 
     let result = load_graph_index_mmap(&path);
     assert!(result.is_err());
+}
+
+/// A graph with one node per `(id, text)`.
+fn graph_of_texts(nodes: &[(u64, &str)]) -> GraphIndexData {
+    let mut texts = TextTable::default();
+    let mut data = new_graph_index_data();
+    for (id, text) in nodes {
+        let properties = PropertyMapBuilder::new()
+            .insert("delta_text", *text)
+            .build();
+        let mut node = create_test_node(*id, 1, *id);
+        node.properties = persist_property_map_in(&properties, &mut texts).unwrap();
+        data.nodes.push(node);
+    }
+    data.node_count = nodes.len() as u64;
+    data.texts = texts.into_file();
+    data
+}
+
+/// The same text has other ids in the two files. The delta holds only the node
+/// whose text changed, and only the text that the base lacks.
+#[test]
+fn a_delta_compares_texts_and_not_their_ids() {
+    let dir = tempdir().unwrap();
+    let (base_path, delta_path) = (dir.path().join("base.idx"), dir.path().join("delta.idx"));
+    let base = graph_of_texts(&[(1, "one"), (2, "two"), (3, "three")]);
+    let modified = graph_of_texts(&[(3, "three"), (2, "changed"), (1, "one"), (4, "two")]);
+    save_graph_index(&base, &base_path).unwrap();
+    save_graph_index_delta(&base, &modified, &delta_path, 3).unwrap();
+
+    let bytes = std::fs::read(&delta_path).unwrap();
+    let bytes = zstd::decode_all(&bytes[..bytes.len() - 4]).unwrap();
+    let delta: GraphIndexDelta = bitcode::decode(&bytes).unwrap();
+    assert_eq!(delta.modified_nodes.len(), 1);
+    assert_eq!(delta.texts, [Arc::from("changed")]);
+
+    let loaded = load_graph_index_with_delta(&base_path, &delta_path, None).unwrap();
+    let mut found: Vec<_> = loaded
+        .nodes
+        .iter()
+        .map(|node| {
+            let properties = restore_property_map_from(&node.properties, &loaded.texts).unwrap();
+            let text = properties.get("delta_text").and_then(|v| v.as_str());
+            (node.id, text.map(ToString::to_string).unwrap())
+        })
+        .collect();
+    found.sort();
+    let expected = [(1, "one"), (2, "changed"), (3, "three"), (4, "two")];
+    assert_eq!(found, expected.map(|(id, text)| (id, text.to_string())));
+}
+
+/// Files of version 4 have no text table.
+#[test]
+fn files_without_a_text_table_load() {
+    let dir = tempdir().unwrap();
+    let (base_path, delta_path) = (dir.path().join("base.idx"), dir.path().join("delta.idx"));
+    let mut base = new_graph_index_data();
+    base.nodes.push(create_test_node(1, 1, 100));
+    save_backup_graph_with_keyring(&base.clone().into(), &base_path, None).unwrap();
+    let delta = GraphIndexDeltaV4 {
+        magic: DELTA_MAGIC,
+        version: legacy_v4::VERSION,
+        added_nodes: vec![create_test_node(2, 2, 101)],
+        modified_nodes: vec![],
+        deleted_node_ids: vec![],
+        added_edges: vec![],
+        modified_edges: vec![],
+        deleted_edge_ids: vec![],
+        new_node_count: 2,
+        new_edge_count: 0,
+    };
+    let mut file = bitcode::encode(&delta);
+    let checksum = crc32fast::hash(&file);
+    file.extend_from_slice(&checksum.to_le_bytes());
+    std::fs::write(&delta_path, file).unwrap();
+
+    let loaded = load_graph_index(&base_path).unwrap();
+    assert_eq!(loaded.version, MANIFEST_VERSION);
+    assert_eq!(loaded.nodes, base.nodes);
+    let loaded = load_graph_index_with_delta(&base_path, &delta_path, None).unwrap();
+    assert_eq!(loaded.nodes.len(), 2);
+}
+
+/// A file of a newer build is refused with its version.
+#[test]
+fn a_graph_file_of_a_newer_version_is_unsupported() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("graph.idx");
+    let mut data = new_graph_index_data();
+    data.version = MANIFEST_VERSION + 1;
+    save_graph_index(&data, &path).unwrap();
+    let error = load_graph_index(&path).unwrap_err();
+    assert!(
+        matches!(error, IndexPersistenceError::UnsupportedVersion { .. }),
+        "{error}"
+    );
 }

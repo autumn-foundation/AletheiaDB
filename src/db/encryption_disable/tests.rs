@@ -700,8 +700,7 @@ fn disable_cold_crash_after_ledger_resumes() {
     assert!(!indexes.join("rotation.state").exists(), "ledger cleared");
 
     // Reopen #2 (clean, authority=disabled → plaintext cold): the bare cold value
-    // now reads back as the identical record — the one-extra-reopen the cold
-    // resume contract documents.
+    // reads back as the identical record.
     {
         let db =
             AletheiaDB::with_unified_config(encrypted_durable_config_with_cold(dir.path(), &key))

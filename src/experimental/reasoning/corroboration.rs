@@ -666,11 +666,11 @@ impl AletheiaDB {
             .iter()
             .filter_map(|&version| {
                 let entity = historical
-                    .get_node_version(version)
+                    .node_version_any_tier(version)
                     .map(|v| EntityId::Node(v.node_id))
                     .or_else(|| {
                         historical
-                            .get_edge_version(version)
+                            .edge_version_any_tier(version)
                             .map(|v| EntityId::Edge(v.edge_id))
                     })?;
                 Some(LineageRef::new(entity, version))

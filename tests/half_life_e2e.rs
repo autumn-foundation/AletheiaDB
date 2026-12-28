@@ -952,8 +952,8 @@ fn coverage_scope_is_disclosed_on_results() {
         .expect("stats");
     assert!(stats.coverage.hot_tier, "the hot tier is scanned");
     assert!(
-        !stats.coverage.cold_migrated_included,
-        "cold-migrated history is excluded in v1 (AC8 / #3238)"
+        stats.coverage.cold_migrated_included,
+        "history in the cold tier is read too"
     );
 
     let page = db
@@ -966,7 +966,7 @@ fn coverage_scope_is_disclosed_on_results() {
         )
         .expect("page");
     assert!(page.coverage.hot_tier);
-    assert!(!page.coverage.cold_migrated_included);
+    assert!(page.coverage.cold_migrated_included);
 }
 
 // ===========================================================================

@@ -216,6 +216,16 @@ impl HistoricalStorageSnapshot {
         self.lsn
     }
 
+    /// The node versions of the snapshot.
+    pub(crate) fn shared_node_versions(&self) -> &[Arc<NodeVersion>] {
+        &self.node_versions
+    }
+
+    /// The edge versions of the snapshot.
+    pub(crate) fn shared_edge_versions(&self) -> &[Arc<EdgeVersion>] {
+        &self.edge_versions
+    }
+
     /// Get number of node versions in snapshot
     pub fn node_version_count(&self) -> usize {
         self.node_versions.len()

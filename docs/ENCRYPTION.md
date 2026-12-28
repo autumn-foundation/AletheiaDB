@@ -297,6 +297,16 @@ path = "/etc/aletheiadb/master.key"
 Both algorithms provide authenticated encryption (AEAD), ensuring both
 confidentiality and integrity of encrypted data.
 
+> **Name the algorithm if the data directory can move to another CPU type.**
+> `auto` is resolved again at each open. A directory written on x86_64 uses
+> AES-256-GCM, but `auto` on ARM (Apple Silicon, Graviton) selects
+> ChaCha20-Poly1305 and cannot read it. When the WAL has one segment, that open
+> does not fail: the database is empty, and it replaces the index snapshot.
+> Close it, do not write to it, and open it again with
+> `algorithm = "aes-256-gcm"`. A database that `encryption enable` encrypted, or
+> that was restored from an encrypted backup, keeps its algorithm in
+> `encryption.state` and is not affected.
+
 ### Programmatic Configuration
 
 ```rust

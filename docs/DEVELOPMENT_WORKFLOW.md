@@ -457,10 +457,13 @@ GitHub Actions run on every PR:
 
 1. Update version in `Cargo.toml`
 2. Update `CHANGELOG.md`
-3. Create release PR
-4. After merge, tag release: `git tag v0.x.0`
-5. Push tag: `git push origin v0.x.0`
-6. GitHub Actions attaches the binaries and publishes the crate through Trusted Publishing.
+3. Add the compat fixture of the release before this one:
+   `cargo xtask release compat-fixture <previous version>`
+   ([why](../tests/fixtures/compat/README.md))
+4. Create release PR
+5. After merge, tag release: `git tag v0.x.0`
+6. Push tag: `git push origin v0.x.0`
+7. GitHub Actions attaches the binaries and publishes the crate through Trusted Publishing.
 
 The `aletheiadb` crate requires Trusted Publishing. Its crates.io configuration
 trusts the `autumn-foundation/AletheiaDB` repository, the `release.yml` workflow,

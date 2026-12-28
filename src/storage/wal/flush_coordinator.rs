@@ -299,6 +299,10 @@ pub struct FlushCoordinator {
     /// feed's gap-withholding turns the residual all-sealed-truncated corner
     /// into an observable stall rather than silent skip.
     truncated_up_to_lsn: AtomicU64,
+    /// The first sealed segment that may not be on disk yet: an async mode
+    /// seals without a sync, and an earlier process may have done so too.
+    /// [`Self::sync_all_segments`] moves it. Changed under `writer`.
+    first_unsynced_segment: AtomicU64,
     /// Test only: while set, the holder stops at the fsync point, as on a
     /// hung volume.
     #[cfg(test)]
@@ -328,6 +332,7 @@ impl FlushCoordinator {
             current_segment_max_lsn: AtomicU64::new(0),
             current_segment_entry_count: AtomicU64::new(0),
             truncated_up_to_lsn: AtomicU64::new(0),
+            first_unsynced_segment: AtomicU64::new(0),
             #[cfg(test)]
             test_stall_fsync: AtomicBool::new(false),
         };
@@ -585,6 +590,11 @@ impl FlushCoordinator {
                     e
                 )))
             })?;
+        // Commits fsync only the file. Without its directory entry, a power
+        // loss can drop the whole segment, and acknowledged commits with it.
+        if current_len == 0 {
+            crate::core::durable_fs::fsync_parent_dir(&path);
+        }
 
         // Clone handle for sync
         let sync_file = file.try_clone().map_err(|e| {
@@ -1095,6 +1105,39 @@ impl FlushCoordinator {
         let start = Instant::now();
         let writer_guard = self.lock_writer_bounded(site)?;
         self.drain_and_write_locked(writer_guard, sync, drain, start)
+    }
+
+    /// Sync every segment that may not be on disk, whatever `sync_on_flush` says.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the segment writer lock is not free within the bound, or when
+    /// a sync fails. The next call then syncs the same segments again.
+    pub(crate) fn sync_all_segments(&self) -> Result<()> {
+        let sync_failed =
+            |e| Error::Storage(StorageError::IoError(format!("Failed to sync WAL: {e}")));
+        let writer_guard = self.lock_writer_bounded(WriterSite::Flush)?;
+        writer_guard.set_phase(WriterPhase::Fsync);
+        let active = self.current_segment_id.load(Ordering::Relaxed);
+        let first = self.first_unsynced_segment.load(Ordering::Relaxed);
+        for segment_id in first..active {
+            match OpenOptions::new()
+                .write(true)
+                .open(self.segment_path(segment_id))
+            {
+                Ok(segment) => segment.sync_data().map_err(sync_failed)?,
+                // Truncation or retention removed it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(sync_failed(e)),
+            }
+        }
+        let sync_guard = self.sync_handle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(file) = sync_guard.as_ref() {
+            file.sync_data().map_err(sync_failed)?;
+        }
+        // The active segment can get entries after this, so it is not done.
+        self.first_unsynced_segment.store(active, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Take the segment writer lock with no bound, then flush what `drain`

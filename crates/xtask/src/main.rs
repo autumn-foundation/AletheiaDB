@@ -12,6 +12,7 @@ mod docker_smoke;
 mod fuzz;
 mod gha;
 mod lanes;
+mod lockfiles;
 mod mutants;
 mod quickstart;
 mod release;
@@ -76,6 +77,8 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Check that every committed Cargo.lock matches its manifests.
+    Lockfiles,
     /// List what an lcov report never ran.
     #[command(subcommand)]
     Coverage(CoverageCmd),
@@ -180,6 +183,9 @@ enum MutantsCmd {
         /// With --shards-dir: exactly this many artifacts must be present.
         #[arg(long, requires = "shards_dir")]
         expected_shards: Option<usize>,
+        /// Mutants the plan left out of a sampled run, for the report.
+        #[arg(long, default_value_t = 0)]
+        skipped: u64,
         /// The gate configuration.
         #[arg(long, default_value = ".github/mutants-gate.toml")]
         config: PathBuf,
@@ -251,6 +257,12 @@ enum ReleaseCmd {
         /// The output name.
         #[arg(long, default_value = "version")]
         output: String,
+    },
+    /// Write the compat fixture of a published release: the data directory
+    /// that later builds must open.
+    CompatFixture {
+        /// The published version, such as `0.6.0`.
+        version: String,
     },
     /// The rolling `edge` prerelease of trunk (ADR-0075).
     #[command(subcommand)]
@@ -474,6 +486,7 @@ fn mutants(root: &Path, cmd: MutantsCmd) -> Result<Done> {
             mutants_out,
             shards_dir,
             expected_shards,
+            skipped,
             config,
             allow_missing,
         } => {
@@ -486,7 +499,7 @@ fn mutants(root: &Path, cmd: MutantsCmd) -> Result<Done> {
                 (Some(dir), None) => Input::Single { dir, allow_missing },
                 (None, None) => anyhow::bail!("gate needs --mutants-out or --shards-dir"),
             };
-            let verdict = gate::gate(&input, config)?;
+            let verdict = gate::gate(&input, config)?.with_skipped(skipped);
             gha::summary(&verdict.markdown);
             Ok(if verdict.pass {
                 Done::Ok
@@ -523,6 +536,7 @@ fn release(root: &Path, cmd: ReleaseCmd) -> Result<()> {
         ReleaseCmd::Publish => release::publish(root),
         ReleaseCmd::BumpType { requested } => release::bump_type(root, &requested).map(|_| ()),
         ReleaseCmd::Version { output } => release::version(root, &output).map(|_| ()),
+        ReleaseCmd::CompatFixture { version } => release::compat::write_fixture(root, &version),
         ReleaseCmd::Edge(cmd) => edge(root, cmd),
     }
 }
@@ -619,6 +633,7 @@ fn dispatch(cli: Cli) -> Result<Done> {
             dry_run,
         } => ci(root, &lane, &runner::Selection { only, skip }, dry_run),
         Command::FreeDisk { aggressive, force } => disk::free(aggressive, force).map(|()| Done::Ok),
+        Command::Lockfiles => lockfiles::check(root, lanes::AUDITED_LOCKFILES).map(|()| Done::Ok),
         Command::Coverage(cmd) => {
             let text = match cmd {
                 CoverageCmd::Functions { lcov, root: prefix } => {

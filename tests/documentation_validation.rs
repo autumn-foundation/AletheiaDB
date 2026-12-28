@@ -751,7 +751,6 @@ const UNKNOWN_API_BUDGET: &[(&str, usize)] = &[
     ("docs/OBSERVABILITY_PHASE5.md", 6),
     ("docs/VECTOR_SEARCH_DESIGN.md", 3),
     ("docs/architecture/durability-modes.md", 2),
-    ("docs/guides/PERSISTENCE.md", 4),
     ("docs/guides/hybrid-query-guide.md", 5),
     ("docs/guides/index-persistence-guide.md", 19),
     ("docs/guides/query-pipeline-guide.md", 3),

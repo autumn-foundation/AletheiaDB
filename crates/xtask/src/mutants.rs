@@ -7,6 +7,7 @@
 
 pub mod gate;
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -28,7 +29,8 @@ pub const FEATURES: &str = "config-toml,mcp-server,sharding-rpc,sql,cypher,http-
 /// the baseline up to 28, so a shard of 7 fits the 150-minute job limit.
 pub const PR_MUTANTS_PER_SHARD: usize = 7;
 
-/// PR mode: the most shard jobs one PR may start.
+/// PR mode: the most shard jobs one PR may start. A diff with more mutants than
+/// they can test in time gets a sample (see [`pr_shards`]).
 pub const PR_MAX_SHARDS: usize = 25;
 
 /// Weekly mode: round-robin shards the whole mutant set is split into.
@@ -49,21 +51,38 @@ pub const OUTCOME_FILES: [&str; 4] = ["caught.txt", "missed.txt", "timeout.txt",
 
 const SECONDS_PER_WEEK: u64 = 604_800;
 
-/// Shard jobs for `mutants` mutants, and whether the cap cut the count.
+/// The shard jobs of one PR diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrShards {
+    /// Shards the mutants are split into, round-robin.
+    pub of: usize,
+    /// The shards that run. All of them, or [`PR_MAX_SHARDS`] spread evenly
+    /// over `0..of` when there are more: the run is then a sample.
+    pub run: Vec<usize>,
+    /// Mutants in the shards that do not run.
+    pub skipped: usize,
+}
+
+/// Split `mutants` mutants into shards of at most [`PR_MUTANTS_PER_SHARD`],
+/// and pick the ones to run.
 #[must_use]
-pub const fn shard_count(mutants: usize) -> (usize, bool) {
-    let wanted = mutants.div_ceil(PR_MUTANTS_PER_SHARD);
-    if wanted > PR_MAX_SHARDS {
-        (PR_MAX_SHARDS, true)
-    } else {
-        (wanted, false)
+pub fn pr_shards(mutants: usize) -> PrShards {
+    let of = mutants.div_ceil(PR_MUTANTS_PER_SHARD);
+    let jobs = of.min(PR_MAX_SHARDS);
+    let run: Vec<usize> = (0..jobs).map(|i| i * of / jobs).collect();
+    // Round-robin: shard `i` gets the mutants `i`, `i + of`, `i + 2 * of`, ...
+    let tested: usize = run.iter().map(|i| (mutants - i).div_ceil(of)).sum();
+    PrShards {
+        of,
+        run,
+        skipped: mutants - tested,
     }
 }
 
-/// The JSON matrix `[0, 1, ..., shards - 1]`.
+/// The JSON matrix of `shards`, for example `[0,1,2]`.
 #[must_use]
-pub fn matrix(shards: usize) -> String {
-    let items: Vec<String> = (0..shards).map(|i| i.to_string()).collect();
+pub fn matrix(shards: &[usize]) -> String {
+    let items: Vec<String> = shards.iter().map(ToString::to_string).collect();
     format!("[{}]", items.join(","))
 }
 
@@ -126,7 +145,8 @@ pub fn write_diff(root: &Path, base: Option<&str>) -> Result<u64> {
 }
 
 /// Plan the PR shards: list the diff's mutants, size the matrix, and set the
-/// `shards` and `matrix` step outputs.
+/// `shards` (jobs to run), `of` (shards in all), `skipped` (mutants left out)
+/// and `matrix` step outputs.
 ///
 /// # Errors
 ///
@@ -154,18 +174,26 @@ pub fn plan(root: &Path, base: Option<&str>) -> Result<usize> {
             .filter(|l| !l.is_empty())
             .count()
     };
-    let (shards, capped) = shard_count(count);
-    if capped {
+    let PrShards { of, run, skipped } = pr_shards(count);
+    let shards = run.len();
+    let mut plan = format!("{count} mutants in diff -> {shards} shard(s)");
+    if skipped > 0 {
         gha::warning(&format!(
-            "{count} mutants exceed {PR_MAX_SHARDS} shards of {PR_MUTANTS_PER_SHARD}; shards can time out"
+            "SAMPLED: {count} mutants are more than {shards} jobs can test in time. This run tests an even sample of {} and skips {skipped}.",
+            count - skipped
         ));
+        let _ = write!(
+            plan,
+            " of {of}. SAMPLED: {} tested, {skipped} skipped",
+            count - skipped
+        );
     }
-    println!("{count} mutants in diff -> {shards} shard(s)");
+    println!("{plan}");
     gha::set_output("shards", &shards.to_string())?;
-    gha::set_output("matrix", &matrix(shards))?;
-    gha::summary_only(&format!(
-        "## Mutation test plan: {count} mutants, {shards} shard(s)"
-    ));
+    gha::set_output("of", &of.to_string())?;
+    gha::set_output("skipped", &skipped.to_string())?;
+    gha::set_output("matrix", &matrix(&run))?;
+    gha::summary_only(&format!("## Mutation test plan\n\n{plan}"));
     Ok(shards)
 }
 

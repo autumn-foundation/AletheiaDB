@@ -1460,14 +1460,14 @@ flowchart TB
 
     subgraph Tiers["Storage Tiers"]
         subgraph Hot["HOT TIER<br/>(Always RAM)"]
-            HN["Current nodes"]
-            HE["Current edges"]
+            HN["Current nodes and edges"]
+            HE["Recent history"]
             HI["CSR indexes"]
             HL["22ns lookup"]
         end
 
         subgraph Warm["WARM TIER<br/>(RAM Cache)"]
-            WH["Recent history"]
+            WH["Old versions read lately"]
             WC["LRU cache"]
             WL["<1μs lookup"]
         end
@@ -1484,7 +1484,7 @@ flowchart TB
     TQ --> Warm
     TQ --> Cold
 
-    Hot -.->|"Migration Service<br/>(Background)"| Cold
+    Hot -.->|"History flush<br/>(background or manual)"| Cold
     Cold -->|"Cache Miss"| Warm
 ```
 
@@ -1492,7 +1492,7 @@ flowchart TB
 
 | Tier | Storage | Latency | Content |
 |------|---------|---------|---------|
-| **Hot** | RAM (DashMap) | 22-70ns | Current state, live indexes |
+| **Hot** | RAM (DashMap) | 22-70ns | Current state, recent history, live indexes |
 | **Warm** | RAM (LRU Cache) | 100ns-1µs | Recently accessed history |
 | **Cold** | Disk (Redb) | 100µs-1ms | Compressed historical versions |
 
@@ -1526,6 +1526,28 @@ sequenceDiagram
             HistoricalStorage->>WarmCache: insert(id, version)
             HistoricalStorage-->>Client: Ok(version)
         end
+    end
+```
+
+### History Flush
+
+`src/db/history_flush.rs` moves versions from the hot to the cold tier
+([ADR-0089](adr/0089-history-flush-to-cold-tier.md)). The current version of each
+node and edge stays in memory. The order of the steps makes a crash safe:
+
+```mermaid
+sequenceDiagram
+    participant F as Flusher
+    participant H as HistoricalStorage
+    participant W as WAL
+    participant C as Cold tier
+
+    F->>H: choose old versions (read lock)
+    F->>W: sync, and wait for running commits
+    loop each batch
+        F->>H: copy (read lock)
+        F->>C: store, one durable transaction (no lock)
+        F->>H: remove from memory (write lock)
     end
 ```
 

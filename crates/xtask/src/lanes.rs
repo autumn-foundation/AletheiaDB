@@ -142,6 +142,26 @@ pub const FEATURE_CHECKS: &[(&str, &[&str])] = &[
 /// `tests.rs` fails when a committed lockfile is missing from this list.
 pub const AUDITED_LOCKFILES: &[&str] = &["Cargo.lock", "python/Cargo.lock", "fuzz/Cargo.lock"];
 
+/// Flags for every Miri step. Isolation stays on: Miri then uses a virtual
+/// clock, so the timeout tests do not depend on the speed of the runner.
+pub const MIRI_FLAGS: &str = "-Zmiri-strict-provenance";
+
+/// The modules the `miri` lane interprets, as `(step id, test filter, source
+/// file)`. A source file with `unsafe` code belongs here, or in
+/// `MIRI_CANNOT_RUN` in `lanes/tests.rs` with the reason; a test checks it.
+pub const MIRI_MODULES: &[(&str, &str, &str)] = &[
+    (
+        "ring-buffer",
+        "storage::wal::ring_buffer::",
+        "src/storage/wal/ring_buffer.rs",
+    ),
+    (
+        "vector-bytes",
+        "core::vector::serialization::",
+        "src/core/vector/serialization.rs",
+    ),
+];
+
 /// The program a step runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
@@ -394,21 +414,27 @@ fn audit() -> Lane {
     Lane {
         name: "audit",
         job: "ci.yml security",
-        about: "RustSec advisory scan of every committed Cargo.lock",
+        about: "Every committed Cargo.lock is current and has no RustSec advisory",
         keep_going: true,
+        // First, each lockfile is the one cargo builds from: a scan of a
+        // stale one covers versions that nothing uses.
+        //
         // `.cargo/audit.toml` (no ignores) applies to every file. A
         // vulnerability fails the step; unmaintained, unsound and yanked
         // crates are reported as warnings, as `rustsec/audit-check` did.
-        steps: AUDITED_LOCKFILES
-            .iter()
-            .map(|&lockfile| {
-                Step::cargo(
-                    lockfile,
-                    format!("cargo audit: {lockfile}"),
-                    &["audit", "--file", lockfile],
-                )
-            })
-            .collect(),
+        steps: std::iter::once(Step::xtask(
+            "lockfiles",
+            "Lockfiles match their manifests",
+            &["lockfiles"],
+        ))
+        .chain(AUDITED_LOCKFILES.iter().map(|&lockfile| {
+            Step::cargo(
+                lockfile,
+                format!("cargo audit: {lockfile}"),
+                &["audit", "--file", lockfile],
+            )
+        }))
+        .collect(),
     }
 }
 
@@ -562,47 +588,43 @@ fn nightly() -> Lane {
     Lane {
         name: "nightly",
         job: "nightly.yml test-nightly",
-        about: "Tests and a check on nightly rustc (informational)",
+        about: "Tests and a check on nightly rustc",
         keep_going: true,
         steps: vec![
             Step::cargo(
                 "test",
                 "Run tests on nightly",
                 &["+nightly", "test", "--verbose", "--all-features"],
-            )
-            .allow_failure(),
+            ),
             Step::cargo(
                 "check",
                 "Check for unstable features",
                 &["+nightly", "check", "--all-features"],
-            )
-            .allow_failure(),
+            ),
         ],
     }
 }
 
 fn miri() -> Lane {
+    let mut steps = vec![Step::cargo(
+        "setup",
+        "Setup miri",
+        &["+nightly", "miri", "setup"],
+    )];
+    steps.extend(MIRI_MODULES.iter().map(|(id, filter, file)| {
+        Step::cargo(
+            id,
+            format!("Run miri on {file}"),
+            &["+nightly", "miri", "test", "--lib", "--", filter],
+        )
+        .env("MIRIFLAGS", MIRI_FLAGS)
+    }));
     Lane {
         name: "miri",
         job: "nightly.yml miri",
-        about: "Miri over the library and integration tests (informational)",
+        about: "Miri over every module with unsafe code that it can run",
         keep_going: true,
-        steps: vec![
-            Step::cargo("setup", "Setup miri", &["+nightly", "miri", "setup"]),
-            Step::cargo(
-                "lib",
-                "Run miri on library tests",
-                &["+nightly", "miri", "test", "--lib"],
-            )
-            .allow_failure(),
-            // FFI calls fail under miri, so this one is informational too.
-            Step::cargo(
-                "tests",
-                "Run miri on integration tests",
-                &["+nightly", "miri", "test", "--tests"],
-            )
-            .allow_failure(),
-        ],
+        steps,
     }
 }
 
