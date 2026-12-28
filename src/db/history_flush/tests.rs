@@ -301,3 +301,44 @@ fn an_index_save_after_a_flush_reads_the_versions_on_disk() {
         assert_eq!(saved, Some(vector.as_slice()));
     }
 }
+
+/// See [`an_index_save_after_a_flush_reads_the_versions_on_disk`].
+#[test]
+fn a_backup_has_the_whole_vector_of_each_version() {
+    for flush in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(&dir);
+        let props = |x: f32| {
+            let mut vector = vec![0.5f32; 128];
+            vector[3] = x;
+            PropertyMapBuilder::new()
+                .insert_vector("embedding", &vector)
+                .build()
+        };
+        let node = db.create_node("Doc", props(0.0)).unwrap();
+        let edge = db.create_edge(node, node, "SELF", props(0.0)).unwrap();
+        for change in [0.25, 0.75] {
+            db.write(|tx| {
+                tx.update_node(node, props(change))?;
+                tx.update_edge(edge, props(change))
+            })
+            .unwrap();
+        }
+        if flush {
+            db.flush_history().unwrap();
+        }
+        let file = dir.path().join("copy.albk");
+        db.backup(&file).unwrap();
+
+        let copy = AletheiaDB::restore(&file).unwrap();
+        let history = |db: &AletheiaDB| -> Vec<_> {
+            let nodes = db.get_node_history(node).unwrap().versions;
+            let edges = db.get_edge_history(edge).unwrap().versions;
+            let nodes = nodes.into_iter().map(|v| v.properties);
+            nodes
+                .chain(edges.into_iter().map(|v| v.properties))
+                .collect()
+        };
+        assert_eq!(history(&copy), history(&db));
+    }
+}

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A backup no longer fails after a small change to a vector.** An update that
+  changed fewer than half of the elements of a vector made every later `backup`
+  fail with "VectorDelta::Sparse found".
 - `persist_indexes` works again after a history flush. It failed when a node or
   edge had a small change to a long vector and the version before it was on disk.
 - CI: the nightly workflow runs its tests. The nightly-Rust job filled the

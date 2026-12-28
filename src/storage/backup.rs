@@ -63,6 +63,7 @@ use crate::storage::index_persistence::temporal::{
     convert_edge_version_in, convert_node_version_in, save_backup_temporal_with_keyring,
 };
 use crate::storage::index_persistence::texts::{TextTable, text_position};
+use crate::storage::index_persistence::vector_deltas::with_full_vectors;
 use crate::storage::index_persistence::{
     INTERNER_MAGIC, IndexPersistenceManager, MANIFEST_VERSION, TEMPORAL_MAGIC,
 };
@@ -702,7 +703,8 @@ fn build_temporal_data(
     for v_arc in snapshot.iter_node_versions() {
         let v = &*v_arc;
         if node_version_ids.insert(v.id.as_u64()) {
-            let entry = convert_node_version_in(v, &mut texts)
+            let entry = with_full_vectors(v, |id| snapshot.find_node_version(id))
+                .and_then(|v| convert_node_version_in(&v, &mut texts))
                 .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
@@ -717,7 +719,8 @@ fn build_temporal_data(
     // Cold-tier node versions (fold in, deduplicated by version_id).
     for v in cold_node_versions {
         if node_version_ids.insert(v.id.as_u64()) {
-            let entry = convert_node_version_in(&v, &mut texts)
+            let entry = with_full_vectors(&v, |id| snapshot.find_node_version(id))
+                .and_then(|v| convert_node_version_in(&v, &mut texts))
                 .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
@@ -733,7 +736,8 @@ fn build_temporal_data(
     for v_arc in snapshot.iter_edge_versions() {
         let v = &*v_arc;
         if edge_version_ids.insert(v.id.as_u64()) {
-            let entry = convert_edge_version_in(v, &mut texts)
+            let entry = with_full_vectors(v, |id| snapshot.find_edge_version(id))
+                .and_then(|v| convert_edge_version_in(&v, &mut texts))
                 .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
@@ -748,7 +752,8 @@ fn build_temporal_data(
     // Cold-tier edge versions.
     for v in cold_edge_versions {
         if edge_version_ids.insert(v.id.as_u64()) {
-            let entry = convert_edge_version_in(&v, &mut texts)
+            let entry = with_full_vectors(&v, |id| snapshot.find_edge_version(id))
+                .and_then(|v| convert_edge_version_in(&v, &mut texts))
                 .map_err(|e| BackupError::Serialization(e.to_string()))?;
             if matches!(
                 entry.version_type,
