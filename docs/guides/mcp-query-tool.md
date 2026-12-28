@@ -1955,6 +1955,36 @@ unchanged for backward compatibility and is fine for small, stable, one-shot
 lists where re-planning per page is cheap and concurrent drift is not a
 concern.
 
+## Writes refuse an argument they do not take
+
+`create_node`, `update_node`, `create_edge`, `update_edge`,
+`create_node_with_embedding`, `update_node_embedding`, and the create and update
+operations of `apply_batch` refuse an argument that their input schema does not
+list, at any depth. Nothing is written. For example, the responses call the
+start of a fact `valid_from`, but the argument is `valid_time`:
+
+```json
+{ "error": {
+    "code": "INVALID_ARGUMENT",
+    "message": "`update_edge` does not take `valid_from`. It takes `derived_from`, `edge_id`, `namespace`, `properties`, `provenance`, `valid_time`. Nothing was written.",
+    "retriable": false,
+    "details": {
+      "field": "valid_from",
+      "tool": "update_edge",
+      "reason": "unknown_argument",
+      "accepted": ["derived_from", "edge_id", "namespace", "properties", "provenance", "valid_time"] } } }
+```
+
+- `field` is a path, such as `provenance.confidense`. In `apply_batch` it is
+  `operations[1].valid_from`, and `details` also has `failed_op_index`.
+- A null value counts as absent. The keys inside `properties` are yours.
+- `provenance.principal` is accepted and ignored, because reads return it and
+  the server stamps it.
+- The delete and retract tools, and the reads, still ignore an unknown argument
+  other than `as_of_*`.
+
+The daemon applies the same rule to its HTTP routes and to `/mcp`.
+
 ## Tools that take no `as_of_*` argument (Issue #4045)
 
 A tool takes `as_of_valid_time` / `as_of_transaction_time` only if its input

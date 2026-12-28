@@ -179,6 +179,7 @@ use super::read_point::{ReadPoint, ReadPoints};
 use super::resume::{CursorRows, PagePositions, PageRows, PageSource};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
+use super::unknown_argument;
 use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
 use query_cursor::QueryScan;
@@ -989,6 +990,24 @@ impl AletheiaMcpServer {
     pub fn unsupported_as_of(tool: &str, args: &serde_json::Value) -> Option<String> {
         as_of_guard::refuse_unsupported(tool, args)
             .map(|err| json!({ "error": err.to_json() }).to_string())
+    }
+
+    /// The error JSON for an argument that the create or update tool `tool`
+    /// does not take, or `None` when it takes them all or is another tool.
+    ///
+    /// [`dispatch_tool_json`](Self::dispatch_tool_json) makes this check itself,
+    /// like [`unsupported_as_of`](Self::unsupported_as_of).
+    #[must_use]
+    pub fn unknown_write_argument(tool: &str, args: &serde_json::Value) -> Option<String> {
+        unknown_argument::refuse_unknown(tool, args)
+            .map(|err| json!({ "error": err.to_json() }).to_string())
+    }
+
+    /// Does `tool` refuse an argument that its schema does not list? A surface
+    /// can skip parsing the arguments of any other tool.
+    #[must_use]
+    pub fn takes_only_known_arguments(tool: &str) -> bool {
+        unknown_argument::takes_only_known_arguments(tool)
     }
 
     /// Every advertised tool's classified [`AccessClass`], exposed for
@@ -10366,6 +10385,11 @@ impl AletheiaMcpServer {
         // An `as_of_*` key the tool does not take is an error, not a key to
         // drop: the caller would read current state as history (Issue #4045).
         if let Some(err) = as_of_guard::refuse_unsupported(name, &args) {
+            return self.error_result(err).into();
+        }
+        // A write drops no argument either: it would commit a fact that differs
+        // from the one the caller sent.
+        if let Some(err) = unknown_argument::refuse_unknown(name, &args) {
             return self.error_result(err).into();
         }
         // Token-budget-aware response shaping (Issue #3353). For the read tools

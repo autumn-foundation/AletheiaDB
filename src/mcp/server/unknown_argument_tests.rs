@@ -142,6 +142,21 @@ fn a_batch_operation_reports_its_index_and_the_batch_writes_nothing() {
     assert_eq!(state(&db, &server), before);
 }
 
+/// A read returns `provenance.principal`, so a caller that copies the bundle
+/// sends it back. It stays accepted and ignored, and hides no other key.
+#[test]
+fn a_copied_provenance_bundle_is_accepted() {
+    let (_db, server) = setup();
+    let mut args = json!({"label": "P", "provenance": {"principal": "x", "source": "hr"}});
+    let (value, is_error) = call(&server, "create_node", args.clone());
+    assert!(!is_error, "{value}");
+    assert_eq!(value["provenance"], json!({"source": "hr"}), "{value}");
+
+    args["provenance"]["zz"] = json!(1);
+    let (value, _) = call(&server, "create_node", args);
+    assert_eq!(value["error"]["details"]["field"], "provenance.zz");
+}
+
 /// Property names are the caller's, a null counts as absent, and every
 /// documented argument still works.
 #[test]
@@ -191,6 +206,9 @@ fn older_refusals_keep_their_reason() {
         json!({"label": "P", "as_of_valid_time": T}),
     );
     assert_eq!(value["error"]["details"]["reason"], "as_of_not_supported");
+    let (value, _) = call(&server, "create_node", json!({"nope": 1}));
+    let message = value["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("missing field `label`"), "{message}");
     let (value, _) = call(
         &server,
         "apply_batch",

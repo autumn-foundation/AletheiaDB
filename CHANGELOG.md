@@ -41,6 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
 ### Changed
 
+- **MCP and daemon: a create or update refuses an argument it does not take.**
+  `create_node`, `update_node`, `create_edge`, `update_edge`, the two embedding
+  writes, and the create and update operations of `apply_batch` dropped such an
+  argument and reported success. A `valid_from` in place of `valid_time` recorded
+  the fact as true from now on. They now answer `INVALID_ARGUMENT` with
+  `details.reason: "unknown_argument"` and the accepted names, and write nothing.
+  A client that sends extra keys on these calls must drop them. The Rust API,
+  reads, deletes and retractions are unchanged.
 - **A question about the past no longer builds an index to answer once.** On a
   store with more than 4,096 vectors, the first as-of vector search near a past
   time built an HNSW of that time. The search now scans the snapshot, with exact
