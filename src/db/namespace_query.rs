@@ -168,9 +168,9 @@ impl AletheiaDB {
     /// List node ids visible in `scope`, optionally filtered by `label`
     /// (Issue #3349). The scoped counterpart of a `list_nodes` scan.
     ///
-    /// Fast for an explicit scope: candidates come from the membership index,
-    /// not a full property scan. Results are sorted by node id for
-    /// deterministic pagination.
+    /// Fast for an explicit scope: candidates come from the membership index or
+    /// from the label index, whichever costs less, not from a full property
+    /// scan. Results are sorted by node id for deterministic pagination.
     ///
     /// # Errors
     ///
@@ -182,23 +182,8 @@ impl AletheiaDB {
         scope: &NamespaceScope,
     ) -> Result<Vec<NodeId>> {
         self.validate_scope(scope)?;
-        let mut ids: Vec<NodeId> = match scope.explicit_namespaces() {
-            // Explicit scope: enumerate members via the index. NodeIds are
-            // globally unique and namespaces are disjoint (a node lives in
-            // exactly one), and `explicit_namespaces()` already dedups the ns
-            // list — so a flat extend needs no set dedup; the final
-            // `sort_unstable` gives deterministic order.
-            Some(namespaces) => {
-                let mut ids = Vec::new();
-                for ns in &namespaces {
-                    ids.extend(self.current.namespace_node_ids(ns));
-                }
-                ids
-            }
-            // `All`: no namespace filter — every current node is a candidate.
-            None => self.get_all_node_ids(),
-        };
-        if let Some(label) = label {
+        let namespaces = scope.explicit_namespaces();
+        let mut ids: Vec<NodeId> = if let Some(label) = label {
             // A read must never add to the process-global interner (it never
             // evicts, so a reader could otherwise exhaust it and block every
             // writer). Resolve the label with `get_id`, like every other read
@@ -208,13 +193,23 @@ impl AletheiaDB {
             let Some(want) = crate::core::interning::GLOBAL_INTERNER.get_id(label) else {
                 return Ok(Vec::new());
             };
+            let mut ids = self.current.label_candidates(want, namespaces.as_deref());
             ids.retain(|id| {
                 self.current
                     .get_node_label(*id)
                     .map(|l| l == want)
                     .unwrap_or(false)
             });
-        }
+            ids
+        } else {
+            match namespaces {
+                // Explicit scope: enumerate members via the index.
+                // `explicit_namespaces()` already dedups the ns list.
+                Some(namespaces) => self.current.member_node_ids(&namespaces),
+                // `All`: no namespace filter — every current node is a candidate.
+                None => self.get_all_node_ids(),
+            }
+        };
         ids.sort_unstable();
         Ok(ids)
     }

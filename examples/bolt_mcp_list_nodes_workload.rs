@@ -36,6 +36,16 @@
 //! `BOLT_DIGEST=1` also prints a digest of every response without its times.
 //! Compare it between two builds to prove that responses did not change. Leave
 //! it off when you count allocations.
+//!
+//! Recorded on trunk `423847c`, and after the change that reads the label index
+//! when it is cheaper than the namespace (`CurrentIndexes::label_candidates_in`).
+//! The digest is `194539895b17f455` for both.
+//!
+//! | Counter | Before | After |
+//! |---------|-------:|------:|
+//! | callgrind `Ir`, read phase | 159,668,551 | 82,690,365 |
+//! | the same, call 1 only | 22,170,036 | 4,194,870 |
+//! | DHAT bytes, read phase | 26,887,730 | 10,865,954 |
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::mcp::AletheiaMcpServer;
