@@ -12206,6 +12206,9 @@ mod edge_tool_tests;
 mod as_of_refusal_tests;
 
 #[cfg(test)]
+mod unknown_argument_tests;
+
+#[cfg(test)]
 mod temporal_tool_tests;
 
 #[cfg(test)]
