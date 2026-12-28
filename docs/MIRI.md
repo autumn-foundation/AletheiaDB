@@ -11,7 +11,7 @@
 - Violations of Rust's aliasing rules (Stacked Borrows / Tree Borrows)
 - Uninitialized memory reads
 
-**Status**: AletheiaDB uses Miri to validate unsafe code in SIMD operations, WAL ring buffer, and lock-free data structures.
+**Status**: Miri runs every night on each module with `unsafe` code that it can interpret. See [What Miri Validates](#what-miri-validates-in-aletheiadb).
 
 ## Quick Start
 
@@ -29,86 +29,45 @@ cargo +nightly miri setup
 ### Running Miri
 
 ```bash
-# Run miri on all tests
+# Run the CI lane: every module with unsafe code that Miri can run
 just miri
 
-# Run specific test
-just miri-test test_name
+# Run the library tests that match a filter
+just miri-test storage::wal::ring_buffer::
 
-# Verbose output for debugging
-just miri-verbose
-
-# Run library tests only (faster)
-just miri-lib
+# The same, with test output
+just miri-verbose storage::wal::ring_buffer::
 ```
 
 ## Configuration
 
-Miri configuration is stored in `.mirirc` at the project root:
+Miri reads its flags only from the `MIRIFLAGS` environment variable. The CI lane
+sets `MIRI_FLAGS` from `crates/xtask/src/lanes.rs`, and the `just` recipes set
+the same value.
 
-```text
-# Strict provenance tracking
--Zmiri-strict-provenance
+| Flag | Purpose |
+|------|---------|
+| `-Zmiri-strict-provenance` | Rejects pointer-integer casts that lose provenance |
 
-# Track raw pointer tags
--Zmiri-tag-raw-pointers
-
-# Weak memory emulation (detects data races)
--Zmiri-preemption-rate=0.01
-
-# Allow system interactions (env vars, file I/O)
--Zmiri-disable-isolation
-
-# Better diagnostics
--Zmiri-backtrace=full
-```
-
-### Key Flags Explained
-
-| Flag | Purpose | Impact |
-|------|---------|--------|
-| `-Zmiri-strict-provenance` | Enforces strict pointer-integer casts | Catches invalid pointer operations |
-| `-Zmiri-tag-raw-pointers` | Tracks pointer aliasing violations | Detects use-after-free, aliasing bugs |
-| `-Zmiri-preemption-rate=N` | Thread interleaving frequency | Detects data races (0.01 = 1% chance per operation) |
-| `-Zmiri-disable-isolation` | Allows env/FS access | Required for integration tests |
-| `-Zmiri-backtrace=full` | Full stack traces on errors | Easier debugging |
+Do not add `-Zmiri-disable-isolation` to the lane. With isolation, Miri uses a
+virtual clock, so tests with timeouts do not depend on the speed of the machine.
+A test that uses files needs it: pass it by hand.
 
 ## Known Limitations
 
-### 1. SIMD Intrinsics
+### 1. Foreign Function Interface (FFI)
 
-**Issue**: Miri cannot execute SIMD instructions (AVX2, SSE2).
+**Issue**: Miri cannot execute external C/C++ code. usearch (the vector index)
+and simsimd (the vector distance functions) are such code.
 
-**Solution**: Use `cfg(not(miri))` to conditionally disable SIMD:
+### 2. One unsupported operation stops the run
 
-```rust
-#[cfg(not(miri))]
-use std::arch::x86_64::*;
+**Issue**: Miri stops the whole test process at the first operation it does not
+support: an FFI call, a file mapping, or a file access with isolation on. The
+tests after it do not run.
 
-pub fn vector_distance(a: &[f32], b: &[f32]) -> f32 {
-    #[cfg(not(miri))]
-    {
-        if is_x86_feature_detected!("avx2") {
-            unsafe { dot_product_avx2(a, b) }
-        } else {
-            scalar_fallback(a, b)
-        }
-    }
-
-    #[cfg(miri)]
-    {
-        scalar_fallback(a, b)
-    }
-}
-```
-
-**Status**: SIMD code in `src/core/vector/simd.rs` is automatically skipped under Miri.
-
-### 2. Foreign Function Interface (FFI)
-
-**Issue**: Miri cannot execute external C/C++ code (e.g., usearch).
-
-**Solution**: Skip FFI-heavy tests with `#[cfg_attr(miri, ignore)]`:
+**Solution**: Give Miri a filter that names only tests it can run. If one test of
+a module needs an unsupported operation, skip that test:
 
 ```rust
 #[test]
@@ -117,8 +76,6 @@ fn test_usearch_integration() {
     // Test that calls usearch
 }
 ```
-
-**Affected**: Vector search tests using usearch are automatically skipped.
 
 ### 3. Async Runtime Limitations
 
@@ -140,26 +97,30 @@ async fn test_complex_async() {
 
 **Solution**:
 - Run selectively: `just miri-test specific_test`
-- Use `just miri-lib` to test library code only (faster than full suite)
 - Focus on unsafe code modules
 
 ## What Miri Validates in AletheiaDB
 
-### ✅ Currently Validated
+The lists are `MIRI_MODULES` in `crates/xtask/src/lanes.rs` and
+`MIRI_CANNOT_RUN` in `crates/xtask/src/lanes/tests.rs`. A test in xtask fails when a source file with
+`unsafe` code is in neither list.
 
-| Module | Unsafe Operations | Validation |
-|--------|------------------|------------|
-| `src/core/vector/simd.rs` | SIMD pointer operations | Scalar fallback under Miri |
-| `src/storage/wal/ring_buffer.rs` | Lock-free ring buffer | Concurrency checks |
-| `src/storage/wal/segment_reader.rs` | Memory-mapped I/O | Provenance tracking |
-| `src/index/vector/hnsw.rs` | Concurrent graph updates | Data race detection |
-| `src/core/property.rs` | Transmute, raw pointers | Strict provenance |
+### Validated every night
 
-### ⚠️ Skipped (FFI/SIMD)
+| Module | Unsafe operations |
+|--------|-------------------|
+| `src/storage/wal/ring_buffer.rs` | Lock-free slots shared between threads |
+| `src/core/vector/serialization.rs` | Views of vectors as bytes |
 
-- `tests/vector_api_tests.rs` - usearch integration
-- `benches/current_state.rs` - SIMD benchmarks
-- Some vector search tests - usearch FFI
+### Not validated: Miri cannot run it
+
+| Module | Reason |
+|--------|--------|
+| `src/daemon_lock.rs` | Calls `libc::kill` |
+| `src/index/vector/hnsw.rs` | Calls usearch, a C++ library |
+| `src/storage/index_persistence/graph.rs` | Maps a file into memory |
+| `src/storage/wal/segment_reader.rs` | Maps a file into memory |
+| `src/storage/wal/flush_coordinator.rs` | Test-only code that turns a socket into a file |
 
 ## Interpreting Miri Errors
 
@@ -215,6 +176,10 @@ Miri is **not** part of pre-commit hooks (too slow). Run manually for unsafe cod
 # After modifying unsafe code
 just miri-test module_name
 
+# After adding unsafe code to a new file, list the file in MIRI_MODULES
+# (crates/xtask/src/lanes.rs) or MIRI_CANNOT_RUN (lanes/tests.rs)
+cargo test -p xtask
+
 # Or for specific unsafe function
 just miri-test test_unsafe_function
 ```
@@ -224,8 +189,9 @@ just miri-test test_unsafe_function
 Miri runs nightly in `.github/workflows/nightly.yml`:
 
 - **Frequency**: Daily at 00:00 UTC + on-demand
-- **Mode**: `continue-on-error: true` (advisory)
-- **Target**: Make strict in future versions
+- **Command**: `cargo xtask ci miri`
+- **Mode**: Strict. Undefined behavior or a failed test turns the job red. The
+  workflow does not run on pull requests.
 
 ### When to Run Miri
 
@@ -249,7 +215,7 @@ Miri runs nightly in `.github/workflows/nightly.yml`:
 Alternative aliasing model to Stacked Borrows:
 
 ```bash
-just miri-tree-borrows
+just miri-tree-borrows storage::wal::ring_buffer::
 ```
 
 **Pros**: More permissive, fewer false positives
@@ -257,7 +223,7 @@ just miri-tree-borrows
 
 ### Custom Flags
 
-Override `.mirirc` with environment variables:
+Set `MIRIFLAGS` yourself:
 
 ```bash
 # Increase preemption rate for more thorough race detection
@@ -364,7 +330,6 @@ cargo +nightly miri setup
 
 ## Future Work
 
-- [ ] Gradually tighten Miri in CI (remove `continue-on-error`)
 - [ ] Add Miri to pre-merge checks for unsafe code PRs
 - [ ] Create Miri-specific test suite for concurrency edge cases
 - [ ] Investigate Tree Borrows for production use

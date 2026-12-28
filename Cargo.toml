@@ -27,7 +27,6 @@ exclude = [
     "Dockerfile",
     ".dockerignore",
     ".pre-commit-config.yaml",
-    ".mirirc",
 ]
 
 # Workspace layout and policy: docs/adr/0071-workspace-and-module-organization.md.
