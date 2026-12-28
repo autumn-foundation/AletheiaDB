@@ -2191,6 +2191,20 @@ fn test_recover_legacy_v2_checkpoint_with_wal_replay_tail() -> Result<()> {
     Ok(())
 }
 
+/// A checkpoint and an index save have the same rules for sparse vector deltas.
+#[test]
+fn a_checkpoint_follows_the_save_rules_for_sparse_vector_deltas() {
+    let dir = TempDir::new().unwrap();
+    let manager = CheckpointManager::new(CheckpointConfig::with_data_dir(dir.path())).unwrap();
+    crate::storage::snapshot::test_sparse_chains::assert_save_rules(
+        |snapshot| manager.extract_temporal_data_from_snapshot(snapshot),
+        |error| {
+            let expected = |e: &StorageError| matches!(e, StorageError::CheckpointError { .. });
+            matches!(error, crate::core::error::Error::Storage(e) if expected(e))
+        },
+    );
+}
+
 // ------------------------------------------------------------------
 // Issue #3387: snapshot base-reconstruction walker error branches
 // ------------------------------------------------------------------

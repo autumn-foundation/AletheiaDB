@@ -316,4 +316,6 @@ impl ExactSizeIterator for HistoricalEdgeVersionIterator {
 }
 
 #[cfg(test)]
+pub(crate) mod test_sparse_chains;
+#[cfg(test)]
 mod tests;

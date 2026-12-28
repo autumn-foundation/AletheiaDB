@@ -989,6 +989,24 @@ fn test_persist_temporal_index_from_snapshot_materializes_sparse_vector_deltas()
     );
 }
 
+/// A checkpoint and an index save have the same rules for sparse vector deltas.
+#[test]
+fn an_index_save_follows_the_save_rules_for_sparse_vector_deltas() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(IndexPersistenceManager::new(dir.path()));
+    let tracker = Arc::new(PersistenceTracker::new());
+    crate::storage::snapshot::test_sparse_chains::assert_save_rules(
+        |snapshot| {
+            persist_temporal_index_from_snapshot(snapshot, &manager, &tracker, 0)?;
+            Ok(load_temporal_index(&manager.temporal_path().join("versions.idx")).unwrap())
+        },
+        |error| {
+            let expected = |e: &StorageError| matches!(e, StorageError::PersistenceError(_));
+            matches!(error, crate::core::error::Error::Storage(e) if expected(e))
+        },
+    );
+}
+
 /// A sparse delta whose base version is not in the snapshot (for example,
 /// migrated to cold storage) fails the persist rather than writing an entry
 /// that cannot be reconstructed.
