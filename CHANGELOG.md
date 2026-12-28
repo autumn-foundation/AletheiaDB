@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   On 8,000 documents, 25 past-time searches run 98% fewer instructions. The top
   10 can differ from before where the HNSW missed a hit.
   `exact_search_limit = 0` still builds at the first search.
+- **Listing a rare label in a namespace no longer reads the whole namespace.**
+  `list_nodes_scoped` with a label, and so MCP `list_nodes` without a
+  `namespace`, tested every node of the namespace. It now reads the label index
+  when that is cheaper. On 10,000 nodes, a page of a label that 1% of them have
+  runs 81% fewer instructions. The results are the same.
 
 ## [0.6.0] - 2026-12-27
 
