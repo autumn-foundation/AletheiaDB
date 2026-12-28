@@ -2,6 +2,7 @@
 //!
 //! cell <arm> <writers> <seconds> <latency-file> [rate]   one measured cell, prints a TSV row
 //! acks <arm> <writers> <dir>                             commit forever, print each acked key
+//! idle <arm> <databases> <seconds>                       CPU share of idle open databases
 //! keys <dir>                                             reopen and print every key found
 use aletheiadb::api::WriteOps;
 use aletheiadb::config::{WalConfigBuilder, durable_config_for_data_dir};
@@ -157,6 +158,21 @@ fn keys(dir: &str) {
     std::process::exit(0);
 }
 
+fn idle(arm: &str, count: usize, secs: f64) {
+    let dir = tempfile_dir();
+    let dbs: Vec<_> = (0..count).map(|n| open(&dir.join(n.to_string()), arm)).collect();
+    for db in &dbs {
+        commit(db, 0, 0);
+    }
+    std::thread::sleep(Duration::from_secs(1)); // let open-time work finish
+    let (cpu, start) = (cpu_seconds(), Instant::now());
+    std::thread::sleep(Duration::from_secs_f64(secs));
+    println!("{:.3}", 100.0 * (cpu_seconds() - cpu) / start.elapsed().as_secs_f64());
+    std::io::stdout().flush().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    std::process::exit(0);
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a[0].as_str() {
@@ -168,6 +184,7 @@ fn main() {
             a.get(5).map(|r| r.parse().unwrap()),
         ),
         "acks" => acks(&a[1], a[2].parse().unwrap(), &a[3]),
+        "idle" => idle(&a[1], a[2].parse().unwrap(), a[3].parse().unwrap()),
         "keys" => keys(&a[1]),
         other => panic!("unknown mode {other}"),
     }
