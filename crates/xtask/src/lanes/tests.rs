@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
 
 use super::*;
 
@@ -135,14 +136,120 @@ fn nightly_steps_use_the_rustup_proxy() {
 
 #[test]
 fn informational_lanes_never_fail_on_their_checks() {
-    for name in ["docs-quality", "nightly"] {
-        assert!(
-            find(name)
-                .expect("lane")
-                .steps
+    assert!(
+        find("docs-quality")
+            .expect("lane")
+            .steps
+            .iter()
+            .all(|s| s.allow_failure),
+        "docs-quality must stay informational"
+    );
+}
+
+/// With tolerated failures the Miri job was green every night while its first
+/// test aborted the run, so no test had finished.
+#[test]
+fn nightly_and_miri_fail_when_their_checks_fail() {
+    for name in ["nightly", "miri"] {
+        for step in find(name).expect("lane").steps {
+            assert!(
+                !step.allow_failure,
+                "{name}/{} must not be tolerated",
+                step.id
+            );
+        }
+    }
+}
+
+/// Source files with `unsafe` code that Miri cannot interpret, and why.
+const MIRI_CANNOT_RUN: &[(&str, &str)] = &[
+    ("src/daemon_lock.rs", "calls libc::kill"),
+    ("src/index/vector/hnsw.rs", "calls usearch, a C++ library"),
+    (
+        "src/storage/index_persistence/graph.rs",
+        "maps a file into memory",
+    ),
+    (
+        "src/storage/wal/flush_coordinator.rs",
+        "test-only: turns a socket into a file",
+    ),
+    (
+        "src/storage/wal/segment_reader.rs",
+        "maps a file into memory",
+    ),
+];
+
+/// Every `.rs` file under `dir` that is not test code.
+fn production_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("entry").path();
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        if path.is_dir() {
+            if name != "tests" {
+                production_sources(&path, out);
+            }
+        } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// True when a line of `text` that is not a comment uses the `unsafe` keyword.
+fn has_unsafe_code(text: &str) -> bool {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .any(|l| {
+            ["unsafe {", "unsafe fn", "unsafe impl", "unsafe extern"]
                 .iter()
-                .all(|s| s.allow_failure),
-            "{name} must stay informational"
+                .any(|k| l.contains(k))
+        })
+}
+
+#[test]
+fn every_unsafe_file_is_in_the_miri_lane_or_excused() {
+    let root = crate::workspace_root();
+    let mut files = Vec::new();
+    production_sources(&root.join("src"), &mut files);
+    let found: BTreeSet<String> = files
+        .iter()
+        .filter(|f| has_unsafe_code(&std::fs::read_to_string(f).expect("read source")))
+        .map(|f| {
+            f.strip_prefix(&root)
+                .expect("under root")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let listed: BTreeSet<String> = MIRI_MODULES
+        .iter()
+        .map(|(_, _, file)| (*file).to_owned())
+        .chain(MIRI_CANNOT_RUN.iter().map(|(file, _)| (*file).to_owned()))
+        .collect();
+    assert_eq!(
+        found, listed,
+        "list each file with unsafe code in MIRI_MODULES, or in MIRI_CANNOT_RUN with the reason"
+    );
+}
+
+/// A filter that matches no test passes with "0 passed", so tie each filter
+/// to the module's test file.
+#[test]
+fn every_miri_filter_names_a_module_with_tests() {
+    let root = crate::workspace_root();
+    for (id, filter, file) in MIRI_MODULES {
+        let module = file.trim_start_matches("src/").trim_end_matches(".rs");
+        assert_eq!(*filter, format!("{}::", module.replace('/', "::")), "{id}");
+        let tests = root.join("src").join(module).join("tests.rs");
+        let text = std::fs::read_to_string(&tests)
+            .unwrap_or_else(|e| panic!("{id}: {}: {e}", tests.display()));
+        assert!(
+            text.contains("#[test]"),
+            "{id}: {} has no test",
+            tests.display()
         );
     }
 }
