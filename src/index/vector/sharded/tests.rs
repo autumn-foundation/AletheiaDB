@@ -768,9 +768,9 @@ fn test_save_and_load() -> Result<()> {
 
     // Create and populate index
     let index = ShardedVectorIndex::new(config.clone())?;
+    let vector = |i: u64| [i as f32, 1.0, 0.0, 0.0];
     for i in 1..=10 {
-        let node = NodeId::new(i).unwrap();
-        index.add(node, &[i as f32, 0.0, 0.0, 0.0])?;
+        index.add(NodeId::new(i).unwrap(), &vector(i))?;
     }
     assert_eq!(index.len(), 10);
 
@@ -782,10 +782,11 @@ fn test_save_and_load() -> Result<()> {
     assert_eq!(loaded.len(), 10);
     assert_eq!(loaded.num_shards(), 2);
 
-    // Verify search still works
-    let query = vec![5.0, 0.0, 0.0, 0.0];
-    let results = loaded.search(&query, 5)?;
-    assert!(!results.is_empty());
+    // Each shard kept its own mappings, so each vector finds its node.
+    for i in 1..=10 {
+        let results = loaded.search(&vector(i), 1)?;
+        assert_eq!(results[0].0, NodeId::new(i).unwrap());
+    }
 
     Ok(())
 }
@@ -835,5 +836,23 @@ fn test_add_batch_ref() -> Result<()> {
 
     assert_eq!(index.len(), 10);
 
+    Ok(())
+}
+
+/// A release before 0.7 wrote `path.shard_N`. With one shard no other shard
+/// wrote over its mappings, so its files still load.
+#[test]
+fn test_load_of_the_old_shard_file_name() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(Error::Io)?;
+    let path = dir.path().join("test_index");
+    let config =
+        ShardedVectorConfig::new(1).with_hnsw_config(HnswConfig::new(4, DistanceMetric::Cosine));
+    let shard = HnswIndex::new(config.hnsw_config.clone())?;
+    let node = NodeId::new(1).unwrap();
+    shard.add(node, &[1.0, 0.0, 0.0, 0.0])?;
+    shard.save(&dir.path().join("test_index.shard_0"))?;
+
+    let loaded = ShardedVectorIndex::load(&path, config)?;
+    assert_eq!(loaded.search(&[1.0, 0.0, 0.0, 0.0], 1)?[0].0, node);
     Ok(())
 }

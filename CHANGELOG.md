@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Vector index: a process that died during a save no longer blocks the
+  index.** The save writes the usearch file, then the id mappings. A process
+  that died between the two left vectors that no node owns. Then
+  `rebuild_vector_index` failed on every open with "the vector operation is not
+  valid", because usearch refused a key that it already held. The open now
+  skips such an index with a warning, as it does for a corrupted file, and
+  `rebuild_vector_index` builds it again from the nodes.
+- **`ShardedVectorIndex`: a save keeps the mappings of each shard.** All shards
+  wrote one mappings file, so a loaded index named the wrong nodes. The shard
+  files are now `<path>.shard_N.usearch`. An index of one shard that an earlier
+  version saved still loads. An index of more shards is refused in most cases,
+  because its mappings are lost: build it again.
 - CI: the nightly workflow runs its tests. The nightly-Rust job filled the
   runner disk while it compiled, and the Miri job stopped at its first test but
   reported success. Miri now checks the WAL ring buffer and the vector

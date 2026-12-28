@@ -499,7 +499,7 @@ impl ShardedVectorIndex {
     ///
     /// # Arguments
     ///
-    /// * `path` - Base path used when saving (shards are at path.shard_N)
+    /// * `path` - Base path used when saving (shards are at path.shard_N.usearch)
     /// * `config` - Configuration matching the saved index
     ///
     /// # Errors
@@ -515,8 +515,15 @@ impl ShardedVectorIndex {
         let mut shards = Vec::with_capacity(config.num_shards);
 
         for i in 0..config.num_shards {
-            let shard_path = Self::shard_path(path, i)?;
+            let mut shard_path = Self::shard_path(path, i)?;
+            // A release before 0.7 named the file with no `.usearch`.
+            let old_path = shard_path.with_extension("");
+            if !shard_path.exists() && old_path.exists() {
+                shard_path = old_path;
+            }
             let shard = HnswIndex::load(&shard_path, config.hnsw_config.clone())?;
+            // The mappings of an old save can be those of another shard.
+            shard.check_mapped()?;
             shards.push(Arc::new(shard));
         }
 
@@ -544,6 +551,10 @@ impl ShardedVectorIndex {
     }
 
     /// Generate the path for a specific shard.
+    ///
+    /// [`HnswIndex`] puts its mappings beside the file and replaces the
+    /// extension. So the name ends in `.usearch`. With `.shard_N` as the
+    /// extension, each shard wrote the same mappings file over the last one.
     fn shard_path(base_path: &Path, shard_index: usize) -> Result<std::path::PathBuf> {
         let file_name = base_path
             .file_name()
@@ -554,7 +565,7 @@ impl ShardedVectorIndex {
                 ))
             })?;
 
-        Ok(base_path.with_file_name(format!("{file_name}.shard_{shard_index}")))
+        Ok(base_path.with_file_name(format!("{file_name}.shard_{shard_index}.usearch")))
     }
 
     /// Merge search results from multiple shards using a min-heap for efficiency.

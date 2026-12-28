@@ -348,6 +348,12 @@ fn load_single_vector_index(
         }
     }
 
+    // An index that a cut save left refuses new vectors. Skip it, so that
+    // `rebuild_vector_index` builds a new one.
+    if let Err(e) = index.check_mapped() {
+        return Err(skipped(&property_name, e.to_string()));
+    }
+
     Ok(LoadedVectorIndex {
         property_name,
         index,
