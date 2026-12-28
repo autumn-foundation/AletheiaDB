@@ -285,6 +285,10 @@ feature.
 - **Replicas are read-only.** Every write or admin surface except
   `POST /admin/promote` answers `FAILED_PRECONDITION` with
   `details.reason: "read_only_replica"`.
+- **Every release's files must open.** `tests/integration/release_compat.rs`
+  opens a data directory and a backup from each published release since 0.2.0.
+  If a change fails it, add a format version and keep the old reader. Never edit
+  a fixture. A round-trip test does not find a moved or added field.
 - **Encryption is opt-in.** A default build has no encryption code on the write
   path.
 - `just check-features` (`cargo xtask ci features`) must pass: each

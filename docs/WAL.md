@@ -1340,6 +1340,8 @@ To add one:
 4. Raise `PROTOCOL_VERSION` in `src/storage/replication/tcp.rs`, and keep the old
    layout for peers that speak the old version.
 5. Test that a segment of the previous version still replays.
+   `tests/integration/release_compat.rs` does this with a data directory from
+   each release.
 
 ## References
 

@@ -25,8 +25,9 @@ The temporal vector index now writes a spill file under
 stays the source of truth, and the file is rebuilt when it is missing. See
 [ADR-0072](../adr/0072-temporal-vector-snapshot-tiers.md).
 
-As with every upgrade, copy the data directory before the first 0.4.0 open.
-No end-to-end test opens a directory that a released 0.3.0 binary wrote.
+As with every upgrade, copy the data directory before the first 0.4.0 open. A
+test opens a directory that the published 0.3.0 wrote
+(`tests/integration/release_compat.rs`).
 
 ---
 
