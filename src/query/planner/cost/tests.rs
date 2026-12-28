@@ -152,6 +152,31 @@ fn test_edge_scan_cardinality() {
     assert_eq!(model.estimate_cardinality(&op, &stats), 750);
 }
 
+/// The scan reads every edge from history, so it costs more than the scan of
+/// the current edges.
+#[test]
+fn a_temporal_edge_scan_is_estimated_over_every_edge() {
+    use crate::query::planner::physical::ReadTime;
+
+    let model = CostModel::default();
+    let stats = test_stats();
+    stats.refresh(10, 200, 0, vec![], 1.0);
+    let now = crate::core::temporal::time::now();
+    let past = PhysicalOp::TemporalEdgeScan {
+        edge_type: None,
+        read_time: ReadTime::At {
+            valid_time: now,
+            transaction_time: now,
+        },
+    };
+    let current = PhysicalOp::EdgeScan {
+        edge_type: None,
+        estimated_rows: stats.edge_count(),
+    };
+    assert_eq!(model.estimate_cardinality(&past, &stats), 200);
+    assert!(model.estimate(&past, &stats).cpu > model.estimate(&current, &stats).cpu);
+}
+
 #[test]
 fn test_edge_scan_cost_matches_node_scan_for_now() {
     // The edge scan cost model currently mirrors node scan.

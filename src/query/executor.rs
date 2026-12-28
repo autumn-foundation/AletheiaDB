@@ -632,6 +632,7 @@ impl QueryExecutor {
             PhysicalOp::TemporalNodeLookup { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalEdgeScan { .. }
             | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::TemporalVectorSearch { .. } => self.build_temporal_source(op)?,
             PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
@@ -778,6 +779,10 @@ impl QueryExecutor {
                 Arc::clone(&self.historical),
                 None,
             )),
+            PhysicalOp::TemporalEdgeScan {
+                edge_type,
+                read_time,
+            } => Box::new(self.temporal_edge_scan(edge_type.as_deref(), *read_time)),
             PhysicalOp::TemporalVectorSearch {
                 embedding,
                 k,
@@ -795,6 +800,16 @@ impl QueryExecutor {
             }
             _ => return Err(unsupported_op_error(op)),
         })
+    }
+
+    /// A scan of the edges at a past time (SQL `FROM edges` with a time clause,
+    /// Issue #4261).
+    fn temporal_edge_scan(
+        &self,
+        edge_type: Option<&str>,
+        read_time: ReadTime,
+    ) -> iterators::TemporalEdgeScanIterator {
+        iterators::TemporalEdgeScanIterator::new(edge_type, read_time, Arc::clone(&self.historical))
     }
 
     /// Build a single-input operator over its built input `input_iter`.
@@ -1261,17 +1276,18 @@ fn unsupported_op_error(op: &PhysicalOp) -> crate::core::error::Error {
 }
 
 /// Returns `true` when the row stream produced by `op` is composed of edge rows,
-/// i.e. the subtree is rooted at an [`PhysicalOp::EdgeScan`] reached through only
-/// row-preserving unary operators (Issue #3622).
+/// i.e. the subtree is rooted at an [`PhysicalOp::EdgeScan`] or a
+/// [`PhysicalOp::TemporalEdgeScan`] reached through only row-preserving unary
+/// operators (Issue #3622).
 ///
 /// Used to decide whether a `Filter`/`Sort` above the subtree should evaluate
-/// property predicates / sort keys against the edge's own properties. `EdgeScan`
-/// is emitted **only** by the SQL `FROM edges` lane (AQL/Cypher traverse edges
+/// property predicates / sort keys against the edge's own properties. Both scans
+/// are emitted **only** by the SQL `FROM edges` lane (AQL/Cypher traverse edges
 /// via `TraversalIterator`, which yields target *nodes*), so this is a
 /// zero-false-positive proxy for "pure edge stream where every bare property key
 /// unambiguously refers to the edge". The walked unary ops preserve edge rows
 /// unchanged (`ProjectIterator` rewrites only node rows). Any other operator --
-/// including binary set ops, aggregation, and node/temporal scans -- is treated
+/// including binary set ops, aggregation, and node scans -- is treated
 /// as not edge-typed, so the conservative default is the existing pass-through /
 /// node-only behavior.
 /// Whether `op` is a **source leaf** that produces entity rows directly from
@@ -1298,6 +1314,7 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
             | PhysicalOp::TemporalVectorSearch { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalEdgeScan { .. }
             | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
@@ -1308,7 +1325,7 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
 
 fn subtree_yields_edges(op: &PhysicalOp) -> bool {
     match op {
-        PhysicalOp::EdgeScan { .. } => true,
+        PhysicalOp::EdgeScan { .. } | PhysicalOp::TemporalEdgeScan { .. } => true,
         PhysicalOp::Filter { input, .. }
         | PhysicalOp::Sort { input, .. }
         | PhysicalOp::Limit { input, .. }
@@ -1393,6 +1410,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalEdgeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
@@ -1438,6 +1456,7 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalEdgeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
@@ -1516,6 +1535,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalEdgeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }

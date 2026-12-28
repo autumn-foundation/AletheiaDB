@@ -556,6 +556,17 @@ fn test_subtree_yields_edges_detects_edge_rooted_streams() {
         estimated_rows: 0,
     };
     assert!(subtree_yields_edges(&edge_scan));
+    let now = crate::core::temporal::time::now();
+    let temporal_edge_scan = PhysicalOp::TemporalEdgeScan {
+        edge_type: None,
+        read_time: ReadTime::At {
+            valid_time: now,
+            transaction_time: now,
+        },
+    };
+    assert!(subtree_yields_edges(&temporal_edge_scan));
+    // The namespace scope wraps it, like every other scan.
+    assert!(is_scoped_source_leaf(&temporal_edge_scan));
 
     // Filter/Sort/Limit over an EdgeScan preserve the edge typing.
     let filtered = PhysicalOp::Filter {

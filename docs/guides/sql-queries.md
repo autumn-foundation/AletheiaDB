@@ -60,11 +60,14 @@ SELECT * FROM Person ORDER BY age DESC, name LIMIT 2 OFFSET 1
 SELECT * FROM Person FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-15 10:00:00'
 SELECT * FROM Person FOR VALID_TIME AS OF TIMESTAMP '2024-01-15'
 SELECT * FROM Person FOR VALID_TIME BETWEEN TIMESTAMP '2024-01-01' AND TIMESTAMP '2024-12-31'
+SELECT * FROM edges FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-15'
 ```
 
 `SYSTEM_TIME` is transaction time: what the database knew. `VALID_TIME` is when
 the fact was true. Use both clauses to set both. The dimension that you do not
-set is now.
+set is now. Both clauses work on every table, `edges` included. With
+`SYSTEM_TIME`, an edge deleted since then is a row, and one created since then
+is not.
 
 A `SYSTEM_TIME BETWEEN` range is refused when the query runs.
 
