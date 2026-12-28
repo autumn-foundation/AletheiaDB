@@ -29,6 +29,7 @@ constants there and nowhere else.
 | `lint` | ci.yml `lint` (fmt, then clippy with `-D warnings`) |
 | `features` | ci.yml `feature-matrix`; also `just check-features` |
 | `wasm` | ci.yml `wasm-check` |
+| `audit` | ci.yml `security`: every committed `Cargo.lock` matches its manifests, then `cargo audit` on each; also `just audit` |
 | `coverage`, `coverage-gate` | ci.yml `coverage`, before and after the Codecov upload |
 | `docs`, `docs-quality` | docs.yml |
 | `eval` | eval-harness.yml |
@@ -44,6 +45,7 @@ annotation, and the lane writes a summary table to the job summary.
 | Command | Module | Used by |
 | --- | --- | --- |
 | `free-disk [--aggressive]` | `disk.rs` | jobs with large builds (Linux runners only) |
+| `lockfiles` | `lockfiles.rs` | the `audit` lane |
 | `coverage functions\|lines` | `coverage.rs` | the `coverage-gate` lane |
 | `mutants plan\|shard\|check-jobs\|gate\|weekly-setup\|weekly-shard\|summarize` | `mutants.rs`, `mutants/gate.rs` | mutants.yml |
 | `release preflight\|notes\|asset\|check-token\|publish\|bump-type\|version` | `release.rs` | release.yml, version-bump.yml |

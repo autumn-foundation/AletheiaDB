@@ -217,6 +217,17 @@ fn audit_lane_scans_every_committed_lockfile() {
     assert_eq!(scanned, lanes::AUDITED_LOCKFILES);
 }
 
+/// Without this step a lockfile that contradicts `Cargo.toml` merges green
+/// (#3931, #3932) and the `--locked` image build fails on trunk.
+#[test]
+fn audit_lane_checks_the_lockfiles_are_current() {
+    let lane = lanes::find("audit").expect("audit lane");
+    let first = lane.steps.first().expect("a step");
+    assert_eq!(first.command_line(), "cargo xtask lockfiles");
+    assert!(!first.allow_failure);
+    assert!(Cli::try_parse_from(["cargo xtask", "lockfiles"]).is_ok());
+}
+
 #[test]
 fn no_workflow_calls_a_ported_script() {
     for (file, text) in workflows() {
