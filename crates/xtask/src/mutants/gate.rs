@@ -368,6 +368,22 @@ pub fn judge(counts: &Counts, config: Config) -> Verdict {
     Verdict { pass, markdown }
 }
 
+impl Verdict {
+    /// Say in the report that the run was a sample that left `skipped` mutants
+    /// out. No change when it left none out.
+    #[must_use]
+    pub fn with_skipped(mut self, skipped: u64) -> Self {
+        if skipped > 0 {
+            let _ = write!(
+                self.markdown,
+                "\n**Sampled:** the diff has more mutants than the jobs can test in time. \
+                 This score is from an even sample; {skipped} mutants were not tested.\n"
+            );
+        }
+        self
+    }
+}
+
 /// What the gate reads.
 #[derive(Debug, Clone)]
 pub enum Input {

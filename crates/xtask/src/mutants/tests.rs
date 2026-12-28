@@ -1,19 +1,41 @@
 use super::*;
 
 #[test]
-fn shard_count_rounds_up_and_caps() {
-    assert_eq!(shard_count(0), (0, false));
-    assert_eq!(shard_count(1), (1, false));
-    assert_eq!(shard_count(7), (1, false));
-    assert_eq!(shard_count(8), (2, false));
-    assert_eq!(shard_count(175), (25, false));
-    assert_eq!(shard_count(176), (25, true));
+fn a_diff_that_fits_runs_every_shard() {
+    for (mutants, shards) in [(0, 0), (1, 1), (7, 1), (8, 2), (175, 25)] {
+        let plan = pr_shards(mutants);
+        assert_eq!(plan.of, shards, "{mutants} mutants");
+        assert_eq!(plan.run, (0..shards).collect::<Vec<_>>());
+        assert_eq!(plan.skipped, 0);
+    }
+}
+
+#[test]
+fn a_large_diff_runs_an_even_sample() {
+    for mutants in [176, 177, 350, 796, 5_000] {
+        let plan = pr_shards(mutants);
+        assert_eq!(plan.run.len(), PR_MAX_SHARDS, "{mutants} mutants");
+        assert!(plan.run.iter().all(|i| *i < plan.of));
+        // No two gaps differ by more than one, and no shard runs twice.
+        let gaps: Vec<usize> = plan.run.windows(2).map(|w| w[1] - w[0]).collect();
+        let (min, max) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+        assert!(*min >= 1 && max - min <= 1, "{gaps:?}");
+
+        let sizes: Vec<usize> = plan
+            .run
+            .iter()
+            .map(|shard| (0..mutants).filter(|m| m % plan.of == *shard).count())
+            .collect();
+        assert!(sizes.iter().all(|n| *n <= PR_MUTANTS_PER_SHARD));
+        assert_eq!(plan.skipped, mutants - sizes.iter().sum::<usize>());
+    }
+    assert_eq!(pr_shards(796).of, 114);
 }
 
 #[test]
 fn matrix_lists_every_shard() {
-    assert_eq!(matrix(0), "[]");
-    assert_eq!(matrix(3), "[0,1,2]");
+    assert_eq!(matrix(&[]), "[]");
+    assert_eq!(matrix(&[0, 4, 9]), "[0,4,9]");
 }
 
 #[test]
