@@ -128,17 +128,3860 @@
 <tr>
                 <td>Current-state single-hop traversal</td>
                 <td><1µs</td>
-                <td>29.50 ns <em>(97.0% faster than target)</em></td>
+                <td>13.14 ns <em>(98.7% faster than target)</em></td>
                 <td>✅ PASS</td>
             </tr>
 <tr>
                 <td>Current-state 3-hop traversal</td>
                 <td><100µs</td>
-                <td>151.93 ns <em>(99.8% faster than target)</em></td>
+                <td>132.15 ns <em>(99.9% faster than target)</em></td>
                 <td>✅ PASS</td>
             </tr>
 </tbody></table>
         </div>
+
+<div class="benchmark-suite">
+    <h2>3_hop_traversal</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>3_hop_traversal</code></td>
+                <td>10.87 µs</td>
+                <td>± 43.82 µs</td>
+                <td>10.84 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>add_batch_optimization</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>add_batch_optimization/10</code></td>
+                <td>9.44 µs</td>
+                <td>± 28.31 µs</td>
+                <td>9.43 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>add_batch_optimization/100</code></td>
+                <td>1.02 ms</td>
+                <td>± 2.40 ms</td>
+                <td>1.02 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>add_batch_optimization/1000</code></td>
+                <td>15.63 ms</td>
+                <td>± 276.31 ms</td>
+                <td>15.53 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>add_batch_optimization/50</code></td>
+                <td>258.38 µs</td>
+                <td>± 475.87 µs</td>
+                <td>258.24 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>add_batch_optimization/500</code></td>
+                <td>7.23 ms</td>
+                <td>± 388.14 ms</td>
+                <td>7.05 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>add_batch_throughput</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>add_batch_throughput/100</code></td>
+                <td>1.01 ms</td>
+                <td>± 9.41 ms</td>
+                <td>1.01 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>add_batch_throughput/1000</code></td>
+                <td>15.21 ms</td>
+                <td>± 527.42 ms</td>
+                <td>15.34 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>add_batch_throughput/500</code></td>
+                <td>6.89 ms</td>
+                <td>± 132.89 ms</td>
+                <td>6.93 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>add_batch_throughput/5000</code></td>
+                <td>74.69 ms</td>
+                <td>± 325.78 ms</td>
+                <td>74.56 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_3_hop_traversal</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_3_hop_traversal</code></td>
+                <td>218.69 ns</td>
+                <td>± 4.11 ns</td>
+                <td>217.43 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_batch</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_batch/10</code></td>
+                <td>38.82 ms</td>
+                <td>± 18.31 ms</td>
+                <td>33.35 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>aletheiadb_batch/100</code></td>
+                <td>266.55 ms</td>
+                <td>± 33.83 ms</td>
+                <td>255.69 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>aletheiadb_batch/1000</code></td>
+                <td>2.92 s</td>
+                <td>± 519.27 s</td>
+                <td>2.82 s</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_edge_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_edge_creation</code></td>
+                <td>6.69 µs</td>
+                <td>± 1.88 µs</td>
+                <td>6.26 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_fast_path</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_fast_path/100</code></td>
+                <td>38.18 ns</td>
+                <td>± 0.49 ns</td>
+                <td>38.00 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>aletheiadb_fast_path/1000</code></td>
+                <td>38.10 ns</td>
+                <td>± 0.43 ns</td>
+                <td>37.97 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>aletheiadb_fast_path/10000</code></td>
+                <td>38.12 ns</td>
+                <td>± 0.53 ns</td>
+                <td>37.95 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_historical_stats</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_historical_stats</code></td>
+                <td>310.64 ns</td>
+                <td>± 0.65 ns</td>
+                <td>310.55 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_in_degree</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_in_degree</code></td>
+                <td>31.27 ns</td>
+                <td>± 0.07 ns</td>
+                <td>31.26 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_labeled_traversal</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_labeled_traversal</code></td>
+                <td>79.86 ns</td>
+                <td>± 0.95 ns</td>
+                <td>79.47 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_node_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_node_creation</code></td>
+                <td>4.91 µs</td>
+                <td>± 1.54 µs</td>
+                <td>4.47 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_out_degree</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_out_degree</code></td>
+                <td>31.75 ns</td>
+                <td>± 1.41 ns</td>
+                <td>31.30 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>aletheiadb_single_hop</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>aletheiadb_single_hop/10000_nodes</code></td>
+                <td>39.85 ns</td>
+                <td>± 0.39 ns</td>
+                <td>39.71 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>aletheiadb_single_hop/1000_nodes</code></td>
+                <td>38.00 ns</td>
+                <td>± 0.22 ns</td>
+                <td>37.94 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>aletheiadb_single_hop/100_nodes</code></td>
+                <td>37.93 ns</td>
+                <td>± 0.11 ns</td>
+                <td>37.91 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>apply_changes_large_tx</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>apply_changes_large_tx/creates_1000_ops</code></td>
+                <td>3.75 ms</td>
+                <td>± 516.45 ms</td>
+                <td>3.59 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/creates_100_ops</code></td>
+                <td>5.82 ms</td>
+                <td>± 2.85 ms</td>
+                <td>5.30 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/creates_10_ops</code></td>
+                <td>5.47 ms</td>
+                <td>± 1.59 ms</td>
+                <td>5.02 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/deletes_1000_ops</code></td>
+                <td>6.67 ms</td>
+                <td>± 2.34 ms</td>
+                <td>6.30 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/deletes_100_ops</code></td>
+                <td>3.18 ms</td>
+                <td>± 778.89 ms</td>
+                <td>2.95 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/deletes_10_ops</code></td>
+                <td>2.79 ms</td>
+                <td>± 440.44 ms</td>
+                <td>2.68 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/mixed_1000_ops</code></td>
+                <td>3.56 ms</td>
+                <td>± 277.91 ms</td>
+                <td>3.45 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/mixed_100_ops</code></td>
+                <td>2.74 ms</td>
+                <td>± 266.57 ms</td>
+                <td>2.68 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>apply_changes_large_tx/mixed_10_ops</code></td>
+                <td>16.30 ms</td>
+                <td>± 16.68 ms</td>
+                <td>9.27 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>arc_overhead</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>arc_overhead/arc_clone_drop</code></td>
+                <td>8.77 ns</td>
+                <td>± 0.02 ns</td>
+                <td>8.77 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>arc_overhead/direct_access</code></td>
+                <td>4.94 ns</td>
+                <td>± 0.01 ns</td>
+                <td>4.94 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>as_of_traversal</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>as_of_traversal/updates_0</code></td>
+                <td>516.14 µs</td>
+                <td>± 4.14 µs</td>
+                <td>514.51 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>as_of_traversal/updates_10</code></td>
+                <td>628.75 µs</td>
+                <td>± 2.02 µs</td>
+                <td>629.01 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>async_batched_batch_sizes</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>async_batched_batch_sizes/10</code></td>
+                <td>5.01 s</td>
+                <td>± 545.01 s</td>
+                <td>5.01 s</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_batch_sizes/100</code></td>
+                <td>5.01 s</td>
+                <td>± 218.15 s</td>
+                <td>5.01 s</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_batch_sizes/200</code></td>
+                <td>5.01 s</td>
+                <td>± 793.51 s</td>
+                <td>5.01 s</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_batch_sizes/50</code></td>
+                <td>5.01 s</td>
+                <td>± 371.87 s</td>
+                <td>5.01 s</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_batch_sizes/500</code></td>
+                <td>5.01 s</td>
+                <td>± 312.72 s</td>
+                <td>5.01 s</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>async_batched_delays</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>async_batched_delays/1</code></td>
+                <td>106.51 ms</td>
+                <td>± 38.34 ms</td>
+                <td>106.51 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_delays/10</code></td>
+                <td>1.01 s</td>
+                <td>± 279.58 s</td>
+                <td>1.01 s</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_delays/20</code></td>
+                <td>2.01 s</td>
+                <td>± 950.67 s</td>
+                <td>2.01 s</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_delays/5</code></td>
+                <td>509.34 ms</td>
+                <td>± 348.06 ms</td>
+                <td>509.48 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>async_batched_delays/50</code></td>
+                <td>5.01 s</td>
+                <td>± 828.65 s</td>
+                <td>5.01 s</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>batch_delete_1000_edges</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>batch_delete_1000_edges</code></td>
+                <td>3.82 ms</td>
+                <td>± 1.99 ms</td>
+                <td>3.11 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>batch_edge_insertions</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>batch_edge_insertions/batch_10000_edges</code></td>
+                <td>52.45 ms</td>
+                <td>± 37.70 ms</td>
+                <td>40.27 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>batch_edge_insertions/batch_1000_edges</code></td>
+                <td>6.37 ms</td>
+                <td>± 5.98 ms</td>
+                <td>4.54 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>batch_edge_insertions/batch_100_edges</code></td>
+                <td>4.86 ms</td>
+                <td>± 1.92 ms</td>
+                <td>4.74 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>batch_insertions_prepopulated</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>batch_insertions_prepopulated/add_1000_to_10000_existing</code></td>
+                <td>17.97 ms</td>
+                <td>± 18.20 ms</td>
+                <td>12.04 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>batch_insertions_prepopulated/add_1000_to_1000_existing</code></td>
+                <td>34.26 ms</td>
+                <td>± 47.78 ms</td>
+                <td>14.32 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>batch_throughput</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>batch_throughput/async</code></td>
+                <td>3.79 ms</td>
+                <td>± 70.13 ms</td>
+                <td>3.80 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>batch_throughput/async_batched</code></td>
+                <td>10.10 s</td>
+                <td>± 5.56 s</td>
+                <td>10.10 s</td>
+            </tr>
+
+            <tr>
+                <td><code>batch_throughput/group_commit</code></td>
+                <td>12.76 s</td>
+                <td>± 1.73 s</td>
+                <td>12.04 s</td>
+            </tr>
+
+            <tr>
+                <td><code>batch_throughput/synchronous</code></td>
+                <td>219.96 ms</td>
+                <td>± 36.24 ms</td>
+                <td>223.23 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>batch_update_1000_edges</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>batch_update_1000_edges</code></td>
+                <td>6.83 ms</td>
+                <td>± 5.82 ms</td>
+                <td>3.80 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>calculate_consecutive_drift</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>calculate_consecutive_drift/100snapshots</code></td>
+                <td>35.68 ns</td>
+                <td>± 0.34 ns</td>
+                <td>35.54 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>calculate_consecutive_drift/10snapshots</code></td>
+                <td>26.60 ns</td>
+                <td>± 0.19 ns</td>
+                <td>26.55 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>calculate_consecutive_drift/50snapshots</code></td>
+                <td>35.98 ns</td>
+                <td>± 1.98 ns</td>
+                <td>34.77 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>checkpoint_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>checkpoint_creation/100</code></td>
+                <td>4.53 ms</td>
+                <td>± 4.58 ms</td>
+                <td>2.71 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>checkpoint_creation/1000</code></td>
+                <td>3.08 ms</td>
+                <td>± 568.50 ms</td>
+                <td>3.05 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>checkpoint_creation/10000</code></td>
+                <td>5.93 ms</td>
+                <td>± 4.18 ms</td>
+                <td>3.70 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>checkpoint_load</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>checkpoint_load/100</code></td>
+                <td>107.36 µs</td>
+                <td>± 363.06 µs</td>
+                <td>107.31 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>checkpoint_load/1000</code></td>
+                <td>593.21 µs</td>
+                <td>± 4.16 µs</td>
+                <td>591.95 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>checkpoint_load/10000</code></td>
+                <td>5.24 ms</td>
+                <td>± 35.06 ms</td>
+                <td>5.23 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>closure_write_10_operations</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>closure_write_10_operations</code></td>
+                <td>2.57 ms</td>
+                <td>± 234.97 ms</td>
+                <td>2.49 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>closure_write_empty_commit</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>closure_write_empty_commit</code></td>
+                <td>2.06 ms</td>
+                <td>± 1.15 ms</td>
+                <td>2.06 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>closure_write_single_node</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>closure_write_single_node</code></td>
+                <td>4.44 ms</td>
+                <td>± 2.62 ms</td>
+                <td>3.62 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>commit_vector_overhead</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>commit_vector_overhead/commit_100_ops_with_vectors</code></td>
+                <td>3.61 ms</td>
+                <td>± 404.15 ms</td>
+                <td>3.41 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>commit_vector_overhead/commit_100_ops_without_vectors</code></td>
+                <td>3.44 ms</td>
+                <td>± 619.90 ms</td>
+                <td>3.20 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>commit_vector_overhead/commit_with_vectors</code></td>
+                <td>3.53 ms</td>
+                <td>± 542.57 ms</td>
+                <td>3.41 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>commit_vector_overhead/commit_without_vectors</code></td>
+                <td>4.73 ms</td>
+                <td>± 1.81 ms</td>
+                <td>3.97 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>concurrent_add_operations</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>concurrent_add_operations/1threads</code></td>
+                <td>636.04 µs</td>
+                <td>± 5.68 µs</td>
+                <td>634.47 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_add_operations/2threads</code></td>
+                <td>2.67 ms</td>
+                <td>± 28.11 ms</td>
+                <td>2.67 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_add_operations/4threads</code></td>
+                <td>8.41 ms</td>
+                <td>± 91.32 ms</td>
+                <td>8.42 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_add_operations/8threads</code></td>
+                <td>18.60 ms</td>
+                <td>± 333.61 ms</td>
+                <td>18.68 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>concurrent_reads_same_entity</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>concurrent_reads_same_entity/16_readers</code></td>
+                <td>455.69 µs</td>
+                <td>± 11.22 µs</td>
+                <td>452.13 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_reads_same_entity/2_readers</code></td>
+                <td>73.53 µs</td>
+                <td>± 999.94 µs</td>
+                <td>73.36 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_reads_same_entity/4_readers</code></td>
+                <td>115.21 µs</td>
+                <td>± 1.29 µs</td>
+                <td>115.03 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_reads_same_entity/8_readers</code></td>
+                <td>212.34 µs</td>
+                <td>± 4.61 µs</td>
+                <td>211.06 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>concurrent_time_travel_reads</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>concurrent_time_travel_reads/1</code></td>
+                <td>9.30 µs</td>
+                <td>± 734.34 µs</td>
+                <td>9.35 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_time_travel_reads/10</code></td>
+                <td>21.17 µs</td>
+                <td>± 753.95 µs</td>
+                <td>21.28 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_time_travel_reads/2</code></td>
+                <td>12.37 µs</td>
+                <td>± 341.13 µs</td>
+                <td>12.40 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_time_travel_reads/4</code></td>
+                <td>11.88 µs</td>
+                <td>± 1.07 µs</td>
+                <td>11.67 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_time_travel_reads/8</code></td>
+                <td>17.27 µs</td>
+                <td>± 363.70 µs</td>
+                <td>17.25 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>concurrent_tx_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>concurrent_tx_creation/100_active_txs</code></td>
+                <td>577.71 µs</td>
+                <td>± 160.00 µs</td>
+                <td>536.33 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_tx_creation/10_active_txs</code></td>
+                <td>2.04 ms</td>
+                <td>± 2.51 ms</td>
+                <td>383.32 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_tx_creation/50_active_txs</code></td>
+                <td>766.35 µs</td>
+                <td>± 1.12 µs</td>
+                <td>412.66 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>concurrent_visibility</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>concurrent_visibility/1_threads</code></td>
+                <td>40.63 µs</td>
+                <td>± 476.09 µs</td>
+                <td>40.68 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_visibility/2_threads</code></td>
+                <td>69.08 µs</td>
+                <td>± 672.99 µs</td>
+                <td>69.11 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_visibility/4_threads</code></td>
+                <td>104.89 µs</td>
+                <td>± 1.37 µs</td>
+                <td>104.43 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_visibility/8_threads</code></td>
+                <td>184.94 µs</td>
+                <td>± 2.20 µs</td>
+                <td>185.03 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>concurrent_writes</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>concurrent_writes/2</code></td>
+                <td>79.75 µs</td>
+                <td>± 1.43 µs</td>
+                <td>79.39 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_writes/4</code></td>
+                <td>112.32 µs</td>
+                <td>± 1.67 µs</td>
+                <td>111.89 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_writes/8</code></td>
+                <td>205.59 µs</td>
+                <td>± 2.86 µs</td>
+                <td>204.91 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_writes/async</code></td>
+                <td>716.19 µs</td>
+                <td>± 23.89 µs</td>
+                <td>717.03 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_writes/async_batched</code></td>
+                <td>101.33 ms</td>
+                <td>± 63.28 ms</td>
+                <td>101.31 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_writes/group_commit</code></td>
+                <td>115.06 ms</td>
+                <td>± 19.22 ms</td>
+                <td>105.61 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>concurrent_writes/synchronous</code></td>
+                <td>26.44 ms</td>
+                <td>± 8.25 ms</td>
+                <td>23.12 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>cosine_similarity</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>cosine_similarity/1024</code></td>
+                <td>2.42 µs</td>
+                <td>± 1.78 µs</td>
+                <td>2.42 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>cosine_similarity/1536</code></td>
+                <td>3.67 µs</td>
+                <td>± 1.95 µs</td>
+                <td>3.67 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>cosine_similarity/3072</code></td>
+                <td>7.45 µs</td>
+                <td>± 6.42 µs</td>
+                <td>7.45 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>cosine_similarity/384</code></td>
+                <td>844.87 ns</td>
+                <td>± 0.47 ns</td>
+                <td>844.86 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>cosine_similarity/768</code></td>
+                <td>1.79 µs</td>
+                <td>± 0.58 µs</td>
+                <td>1.79 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>cosine_similarity_batch</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>cosine_similarity_batch/10</code></td>
+                <td>797.69 ns</td>
+                <td>± 2.10 ns</td>
+                <td>796.88 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>cosine_similarity_batch/100</code></td>
+                <td>7.86 µs</td>
+                <td>± 22.41 µs</td>
+                <td>7.86 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>cosine_similarity_batch/1000</code></td>
+                <td>81.71 µs</td>
+                <td>± 116.85 µs</td>
+                <td>81.67 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>cosine_similarity_normalized</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>cosine_similarity_normalized/1536</code></td>
+                <td>315.69 ns</td>
+                <td>± 0.51 ns</td>
+                <td>315.50 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>cosine_similarity_normalized/384</code></td>
+                <td>74.86 ns</td>
+                <td>± 0.31 ns</td>
+                <td>74.93 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>cosine_similarity_openai_1536d</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>cosine_similarity_openai_1536d</code></td>
+                <td>310.06 ns</td>
+                <td>± 0.89 ns</td>
+                <td>309.69 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>distance_metrics</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>distance_metrics/Cosine</code></td>
+                <td>66.24 µs</td>
+                <td>± 279.00 µs</td>
+                <td>66.14 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>distance_metrics/Euclidean</code></td>
+                <td>58.57 µs</td>
+                <td>± 304.31 µs</td>
+                <td>58.55 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>dot_product</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>dot_product/1024</code></td>
+                <td>803.38 ns</td>
+                <td>± 1.33 ns</td>
+                <td>802.72 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>dot_product/1536</code></td>
+                <td>1.22 µs</td>
+                <td>± 0.65 µs</td>
+                <td>1.22 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>dot_product/3072</code></td>
+                <td>2.48 µs</td>
+                <td>± 1.23 µs</td>
+                <td>2.48 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>dot_product/384</code></td>
+                <td>279.56 ns</td>
+                <td>± 0.27 ns</td>
+                <td>279.52 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>dot_product/768</code></td>
+                <td>593.54 ns</td>
+                <td>± 0.49 ns</td>
+                <td>593.45 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>dot_product_batch</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>dot_product_batch/10</code></td>
+                <td>266.61 ns</td>
+                <td>± 1.03 ns</td>
+                <td>266.30 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>dot_product_batch/100</code></td>
+                <td>2.68 µs</td>
+                <td>± 9.81 µs</td>
+                <td>2.68 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>dot_product_batch/1000</code></td>
+                <td>29.85 µs</td>
+                <td>± 97.06 µs</td>
+                <td>29.82 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>dot_product_openai_1536d</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>dot_product_openai_1536d</code></td>
+                <td>121.54 ns</td>
+                <td>± 1.07 ns</td>
+                <td>121.21 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>dot_product_self</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>dot_product_self/1536</code></td>
+                <td>112.50 ns</td>
+                <td>± 0.19 ns</td>
+                <td>112.54 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>dot_product_self/384</code></td>
+                <td>25.58 ns</td>
+                <td>± 0.32 ns</td>
+                <td>25.54 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>edge_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>edge_creation</code></td>
+                <td>4.58 µs</td>
+                <td>± 2.18 µs</td>
+                <td>4.57 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>edge_lookup</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>edge_lookup</code></td>
+                <td>25.41 ns</td>
+                <td>± 0.26 ns</td>
+                <td>25.32 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>euclidean_distance</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>euclidean_distance/1024</code></td>
+                <td>817.82 ns</td>
+                <td>± 0.49 ns</td>
+                <td>817.60 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>euclidean_distance/1536</code></td>
+                <td>1.24 µs</td>
+                <td>± 0.63 µs</td>
+                <td>1.24 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>euclidean_distance/3072</code></td>
+                <td>2.50 µs</td>
+                <td>± 13.88 µs</td>
+                <td>2.49 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>euclidean_distance/384</code></td>
+                <td>294.26 ns</td>
+                <td>± 0.12 ns</td>
+                <td>294.23 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>euclidean_distance/768</code></td>
+                <td>608.45 ns</td>
+                <td>± 0.39 ns</td>
+                <td>608.38 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>euclidean_distance_batch</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>euclidean_distance_batch/10</code></td>
+                <td>264.54 ns</td>
+                <td>± 1.24 ns</td>
+                <td>264.21 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>euclidean_distance_batch/100</code></td>
+                <td>2.62 µs</td>
+                <td>± 10.07 µs</td>
+                <td>2.62 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>euclidean_distance_batch/1000</code></td>
+                <td>30.08 µs</td>
+                <td>± 3.67 µs</td>
+                <td>28.72 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>euclidean_distance_openai_1536d</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>euclidean_distance_openai_1536d</code></td>
+                <td>106.15 ns</td>
+                <td>± 0.20 ns</td>
+                <td>106.08 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>explicit_transaction_commit</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>explicit_transaction_commit</code></td>
+                <td>4.48 ms</td>
+                <td>± 3.05 ms</td>
+                <td>3.23 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>filter_vs_index_size</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>filter_vs_index_size/1000</code></td>
+                <td>128.63 µs</td>
+                <td>± 454.51 µs</td>
+                <td>128.50 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>filter_vs_index_size/10000</code></td>
+                <td>447.54 µs</td>
+                <td>± 874.85 µs</td>
+                <td>447.37 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>filter_vs_index_size/20000</code></td>
+                <td>321.34 µs</td>
+                <td>± 1.06 µs</td>
+                <td>321.20 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>filter_vs_index_size/5000</code></td>
+                <td>238.75 µs</td>
+                <td>± 443.99 µs</td>
+                <td>238.65 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>find_neighbors</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>find_neighbors</code></td>
+                <td>427.02 ns</td>
+                <td>± 2.87 ns</td>
+                <td>425.92 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>find_nodes_by_property</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>find_nodes_by_property/10000_nodes</code></td>
+                <td>332.64 µs</td>
+                <td>± 4.40 µs</td>
+                <td>331.97 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>find_nodes_by_property/1000_nodes</code></td>
+                <td>29.74 µs</td>
+                <td>± 29.21 µs</td>
+                <td>29.73 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>find_nodes_by_property/100_nodes</code></td>
+                <td>3.97 µs</td>
+                <td>± 44.29 µs</td>
+                <td>3.98 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>get_outgoing_allocation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>get_outgoing_allocation/degree_1</code></td>
+                <td>14.96 ns</td>
+                <td>± 0.05 ns</td>
+                <td>14.95 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>get_outgoing_allocation/degree_10</code></td>
+                <td>14.94 ns</td>
+                <td>± 0.05 ns</td>
+                <td>14.93 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>get_outgoing_allocation/degree_100</code></td>
+                <td>14.96 ns</td>
+                <td>± 0.06 ns</td>
+                <td>14.95 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>group_commit_batch_sizes</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>group_commit_batch_sizes/10</code></td>
+                <td>5.25 s</td>
+                <td>± 222.18 s</td>
+                <td>5.16 s</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_batch_sizes/100</code></td>
+                <td>5.61 s</td>
+                <td>± 436.09 s</td>
+                <td>5.66 s</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_batch_sizes/200</code></td>
+                <td>5.43 s</td>
+                <td>± 323.04 s</td>
+                <td>5.30 s</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_batch_sizes/50</code></td>
+                <td>5.38 s</td>
+                <td>± 304.30 s</td>
+                <td>5.31 s</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_batch_sizes/500</code></td>
+                <td>5.41 s</td>
+                <td>± 232.24 s</td>
+                <td>5.44 s</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>group_commit_delays</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>group_commit_delays/1</code></td>
+                <td>321.44 ms</td>
+                <td>± 194.05 ms</td>
+                <td>266.50 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_delays/10</code></td>
+                <td>1.18 s</td>
+                <td>± 130.62 s</td>
+                <td>1.11 s</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_delays/20</code></td>
+                <td>2.42 s</td>
+                <td>± 377.96 s</td>
+                <td>2.37 s</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_delays/5</code></td>
+                <td>589.69 ms</td>
+                <td>± 56.73 ms</td>
+                <td>561.26 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_delays/50</code></td>
+                <td>5.46 s</td>
+                <td>± 201.77 s</td>
+                <td>5.46 s</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>group_commit_lock_acquisition</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>group_commit_lock_acquisition/64</code></td>
+                <td>12.38 ns</td>
+                <td>± 0.13 ns</td>
+                <td>12.38 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_lock_acquisition/8</code></td>
+                <td>9.38 ns</td>
+                <td>± 0.09 ns</td>
+                <td>9.36 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_lock_acquisition/finish_flush_wakeup_200_waiters</code></td>
+                <td>1.49 ms</td>
+                <td>± 158.56 ms</td>
+                <td>1.51 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>group_commit_lock_acquisition/register_transaction_uncontended</code></td>
+                <td>8.47 ns</td>
+                <td>± 0.01 ns</td>
+                <td>8.46 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>hnsw_param_ef_construction</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>hnsw_param_ef_construction/128</code></td>
+                <td>1.80 ms</td>
+                <td>± 4.43 ms</td>
+                <td>1.80 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_ef_construction/200</code></td>
+                <td>1.80 ms</td>
+                <td>± 11.10 ms</td>
+                <td>1.79 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_ef_construction/400</code></td>
+                <td>1.82 ms</td>
+                <td>± 28.63 ms</td>
+                <td>1.80 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_ef_construction/64</code></td>
+                <td>1.71 ms</td>
+                <td>± 10.22 ms</td>
+                <td>1.70 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>hnsw_param_ef_search</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>hnsw_param_ef_search/10</code></td>
+                <td>24.92 µs</td>
+                <td>± 63.76 µs</td>
+                <td>24.90 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_ef_search/100</code></td>
+                <td>78.70 µs</td>
+                <td>± 255.98 µs</td>
+                <td>78.62 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_ef_search/200</code></td>
+                <td>95.79 µs</td>
+                <td>± 318.16 µs</td>
+                <td>95.66 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_ef_search/50</code></td>
+                <td>58.22 µs</td>
+                <td>± 419.53 µs</td>
+                <td>58.04 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>hnsw_param_m</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>hnsw_param_m/16</code></td>
+                <td>65.21 µs</td>
+                <td>± 199.95 µs</td>
+                <td>65.12 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_m/32</code></td>
+                <td>77.35 µs</td>
+                <td>± 135.14 µs</td>
+                <td>77.34 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_m/64</code></td>
+                <td>76.59 µs</td>
+                <td>± 225.24 µs</td>
+                <td>76.47 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>hnsw_param_m/8</code></td>
+                <td>42.32 µs</td>
+                <td>± 84.95 µs</td>
+                <td>42.31 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>hot_path</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>hot_path/100</code></td>
+                <td>863.20 ns</td>
+                <td>± 0.85 ns</td>
+                <td>862.90 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>hot_path/1000</code></td>
+                <td>8.64 µs</td>
+                <td>± 8.36 µs</td>
+                <td>8.63 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>hot_path/10000</code></td>
+                <td>86.32 µs</td>
+                <td>± 146.89 µs</td>
+                <td>86.24 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>id_generation_concurrent</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>id_generation_concurrent/16</code></td>
+                <td>271.70 µs</td>
+                <td>± 7.14 µs</td>
+                <td>274.17 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>id_generation_concurrent/2</code></td>
+                <td>21.29 µs</td>
+                <td>± 2.73 µs</td>
+                <td>20.68 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>id_generation_concurrent/4</code></td>
+                <td>57.54 µs</td>
+                <td>± 605.81 µs</td>
+                <td>57.56 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>id_generation_concurrent/8</code></td>
+                <td>126.92 µs</td>
+                <td>± 1.91 µs</td>
+                <td>127.39 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>id_generation_current</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>id_generation_current/read_current</code></td>
+                <td>0.27 ns</td>
+                <td>± 0.00 ns</td>
+                <td>0.27 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>id_generation_current/read_current_approximate</code></td>
+                <td>0.27 ns</td>
+                <td>± 0.00 ns</td>
+                <td>0.27 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>id_generation_lifecycle</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>id_generation_lifecycle/create_and_generate_1000</code></td>
+                <td>2.09 µs</td>
+                <td>± 22.81 µs</td>
+                <td>2.08 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>id_generation_single_thread</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>id_generation_single_thread/sequential_1000</code></td>
+                <td>2.07 µs</td>
+                <td>± 5.52 µs</td>
+                <td>2.07 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>id_generation_single_thread/sequential_10000</code></td>
+                <td>20.65 µs</td>
+                <td>± 35.98 µs</td>
+                <td>20.63 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>implicit_vs_explicit</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>implicit_vs_explicit/explicit_create_node</code></td>
+                <td>5.43 ms</td>
+                <td>± 4.71 ms</td>
+                <td>3.46 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>implicit_vs_explicit/implicit_create_node</code></td>
+                <td>2.75 ms</td>
+                <td>± 707.35 ms</td>
+                <td>2.33 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>in_degree</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>in_degree</code></td>
+                <td>39.29 ns</td>
+                <td>± 0.09 ns</td>
+                <td>39.24 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>index_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>index_creation/128</code></td>
+                <td>12.67 µs</td>
+                <td>± 276.17 µs</td>
+                <td>12.62 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>index_creation/1536</code></td>
+                <td>13.05 µs</td>
+                <td>± 35.42 µs</td>
+                <td>13.03 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>index_creation/384</code></td>
+                <td>12.99 µs</td>
+                <td>± 154.46 µs</td>
+                <td>12.95 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>index_creation/768</code></td>
+                <td>13.49 µs</td>
+                <td>± 1.03 µs</td>
+                <td>12.96 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>knn_search</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>knn_search/1</code></td>
+                <td>65.33 µs</td>
+                <td>± 222.11 µs</td>
+                <td>65.23 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search/10</code></td>
+                <td>65.88 µs</td>
+                <td>± 468.51 µs</td>
+                <td>65.69 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search/20</code></td>
+                <td>66.43 µs</td>
+                <td>± 130.79 µs</td>
+                <td>66.45 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search/5</code></td>
+                <td>65.65 µs</td>
+                <td>± 156.17 µs</td>
+                <td>65.60 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search/50</code></td>
+                <td>67.77 µs</td>
+                <td>± 248.29 µs</td>
+                <td>67.84 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>knn_search_index_size</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>knn_search_index_size/100</code></td>
+                <td>11.02 µs</td>
+                <td>± 16.45 µs</td>
+                <td>11.02 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search_index_size/1000</code></td>
+                <td>66.18 µs</td>
+                <td>± 226.45 µs</td>
+                <td>66.13 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search_index_size/10000</code></td>
+                <td>135.43 µs</td>
+                <td>± 230.67 µs</td>
+                <td>135.46 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search_index_size/500</code></td>
+                <td>41.37 µs</td>
+                <td>± 109.11 µs</td>
+                <td>41.33 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>knn_search_index_size/5000</code></td>
+                <td>123.49 µs</td>
+                <td>± 389.25 µs</td>
+                <td>123.39 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>labeled_traversal</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>labeled_traversal</code></td>
+                <td>84.50 ns</td>
+                <td>± 1.30 ns</td>
+                <td>83.89 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>mixed_read_write_same_entity</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>mixed_read_write_same_entity/0_writers</code></td>
+                <td>180.35 µs</td>
+                <td>± 4.12 µs</td>
+                <td>179.78 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>mixed_read_write_same_entity/1_writers</code></td>
+                <td>205.83 µs</td>
+                <td>± 3.90 µs</td>
+                <td>205.13 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>mixed_read_write_same_entity/2_writers</code></td>
+                <td>225.50 µs</td>
+                <td>± 13.44 µs</td>
+                <td>221.38 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>mixed_workload</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>mixed_workload/90_async_10_sync</code></td>
+                <td>418.03 µs</td>
+                <td>± 33.07 µs</td>
+                <td>408.19 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>mixed_workload/90_async_batched_10_group_commit</code></td>
+                <td>1.01 s</td>
+                <td>± 439.22 s</td>
+                <td>1.01 s</td>
+            </tr>
+
+            <tr>
+                <td><code>mixed_workload/90_async_batched_10_sync</code></td>
+                <td>1.01 s</td>
+                <td>± 301.74 s</td>
+                <td>1.01 s</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>multiple_accesses</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>multiple_accesses/resolve_100</code></td>
+                <td>1.01 µs</td>
+                <td>± 3.92 µs</td>
+                <td>1.01 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>multiple_accesses/resolve_with_100</code></td>
+                <td>429.93 ns</td>
+                <td>± 1.28 ns</td>
+                <td>429.40 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>node_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>node_creation</code></td>
+                <td>3.51 µs</td>
+                <td>± 735.67 µs</td>
+                <td>3.60 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>node_lookup</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>node_lookup</code></td>
+                <td>23.99 ns</td>
+                <td>± 0.15 ns</td>
+                <td>23.94 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>normalize</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>normalize/1024</code></td>
+                <td>180.73 ns</td>
+                <td>± 1.00 ns</td>
+                <td>180.32 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>normalize/1536</code></td>
+                <td>252.99 ns</td>
+                <td>± 6.11 ns</td>
+                <td>251.32 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>normalize/3072</code></td>
+                <td>453.19 ns</td>
+                <td>± 0.59 ns</td>
+                <td>453.14 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>normalize/384</code></td>
+                <td>88.01 ns</td>
+                <td>± 0.82 ns</td>
+                <td>87.96 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>normalize/768</code></td>
+                <td>140.80 ns</td>
+                <td>± 0.39 ns</td>
+                <td>140.80 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>out_degree</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>out_degree</code></td>
+                <td>39.51 ns</td>
+                <td>± 0.41 ns</td>
+                <td>39.30 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>per_transaction_override</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>per_transaction_override/async_batched_db_sync_override</code></td>
+                <td>10.09 ms</td>
+                <td>± 17.73 ms</td>
+                <td>10.10 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>per_transaction_override/async_db_sync_override</code></td>
+                <td>4.24 µs</td>
+                <td>± 234.75 µs</td>
+                <td>4.19 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>per_transaction_override/sync_db_async_batched_override</code></td>
+                <td>299.49 µs</td>
+                <td>± 126.07 µs</td>
+                <td>248.61 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>per_transaction_override/sync_db_async_override</code></td>
+                <td>455.03 µs</td>
+                <td>± 410.96 µs</td>
+                <td>269.51 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>point_in_time_queries</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>point_in_time_queries/10000vectors</code></td>
+                <td>14.39 ns</td>
+                <td>± 0.11 ns</td>
+                <td>14.36 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>point_in_time_queries/1000vectors</code></td>
+                <td>10.87 ns</td>
+                <td>± 0.15 ns</td>
+                <td>10.88 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>point_in_time_queries/100vectors</code></td>
+                <td>9.99 ns</td>
+                <td>± 0.97 ns</td>
+                <td>9.65 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>property_lookup_vs_scan</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>property_lookup_vs_scan/find_nodes_by_property</code></td>
+                <td>26.41 µs</td>
+                <td>± 114.47 µs</td>
+                <td>26.37 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>property_lookup_vs_scan/manual_label_scan_filter</code></td>
+                <td>62.81 µs</td>
+                <td>± 231.85 µs</td>
+                <td>62.80 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>provenance_read_spotchecks</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>provenance_read_spotchecks/current_read_provenance_node</code></td>
+                <td>39.43 ns</td>
+                <td>± 0.11 ns</td>
+                <td>39.41 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>provenance_read_spotchecks/temporal_reconstruct_provenance_version</code></td>
+                <td>102.78 ns</td>
+                <td>± 0.97 ns</td>
+                <td>102.75 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>provenance_recovery</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>provenance_recovery/reopen_2000_nodes_4000_edges</code></td>
+                <td>51.13 ms</td>
+                <td>± 33.03 ms</td>
+                <td>38.55 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>provenance_write_throughput</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>provenance_write_throughput/baseline</code></td>
+                <td>10.77 ms</td>
+                <td>± 973.70 ms</td>
+                <td>10.40 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>provenance_write_throughput/chain_active</code></td>
+                <td>10.78 ms</td>
+                <td>± 912.78 ms</td>
+                <td>10.36 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>provenance_write_throughput/composed</code></td>
+                <td>12.17 ms</td>
+                <td>± 3.54 ms</td>
+                <td>10.46 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>provenance_write_throughput/constraint_active</code></td>
+                <td>10.55 ms</td>
+                <td>± 354.37 ms</td>
+                <td>10.40 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>provenance_write_throughput/lineage_active</code></td>
+                <td>10.83 ms</td>
+                <td>± 1.42 ms</td>
+                <td>10.38 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>provenance_write_throughput/provenance_only</code></td>
+                <td>12.29 ms</td>
+                <td>± 4.29 ms</td>
+                <td>10.41 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>read_overhead</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>read_overhead/direct_get_node</code></td>
+                <td>36.69 ns</td>
+                <td>± 0.11 ns</td>
+                <td>36.66 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>read_overhead/read_transaction_get_node</code></td>
+                <td>115.63 ns</td>
+                <td>± 0.16 ns</td>
+                <td>115.60 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>read_transaction_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>read_transaction_creation</code></td>
+                <td>61.67 ns</td>
+                <td>± 0.15 ns</td>
+                <td>61.68 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>read_traversal_existing_graph</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>read_traversal_existing_graph</code></td>
+                <td>2.86 µs</td>
+                <td>± 41.34 µs</td>
+                <td>2.84 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>read_under_write_contention</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>read_under_write_contention/0</code></td>
+                <td>6.22 µs</td>
+                <td>± 2.56 µs</td>
+                <td>6.19 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>read_under_write_contention/2</code></td>
+                <td>1.12 ms</td>
+                <td>± 853.70 ms</td>
+                <td>782.26 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>read_under_write_contention/4</code></td>
+                <td>3.28 ms</td>
+                <td>± 1.72 ms</td>
+                <td>2.79 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>recovery</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>recovery/10</code></td>
+                <td>175.92 µs</td>
+                <td>± 1.54 µs</td>
+                <td>175.98 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>recovery/100</code></td>
+                <td>186.05 µs</td>
+                <td>± 1.77 µs</td>
+                <td>186.55 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>recovery/1000</code></td>
+                <td>288.38 µs</td>
+                <td>± 2.87 µs</td>
+                <td>288.44 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>search_with_filter</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>search_with_filter/filter_10_percent</code></td>
+                <td>590.65 µs</td>
+                <td>± 3.41 µs</td>
+                <td>589.74 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>search_with_filter/filter_50_percent</code></td>
+                <td>407.66 µs</td>
+                <td>± 1.35 µs</td>
+                <td>407.38 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>search_with_filter/filter_accept_all</code></td>
+                <td>135.72 µs</td>
+                <td>± 440.89 µs</td>
+                <td>135.60 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>search_with_filter/filter_complex</code></td>
+                <td>409.32 µs</td>
+                <td>± 3.06 µs</td>
+                <td>408.28 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>search_with_filter/no_filter_baseline</code></td>
+                <td>135.66 µs</td>
+                <td>± 425.30 µs</td>
+                <td>135.57 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>semantic_evolution</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>semantic_evolution/100snapshots</code></td>
+                <td>30.59 ns</td>
+                <td>± 0.20 ns</td>
+                <td>30.51 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>semantic_evolution/10snapshots</code></td>
+                <td>20.62 ns</td>
+                <td>± 0.07 ns</td>
+                <td>20.58 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>semantic_evolution/50snapshots</code></td>
+                <td>27.34 ns</td>
+                <td>± 0.22 ns</td>
+                <td>27.32 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>semantic_evolution_memory_overhead</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>semantic_evolution_memory_overhead/1000vectors_10snapshots</code></td>
+                <td>1.64 ms</td>
+                <td>± 81.47 ms</td>
+                <td>1.60 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>semantic_evolution_memory_overhead/100vectors_10snapshots</code></td>
+                <td>237.09 µs</td>
+                <td>± 173.04 µs</td>
+                <td>182.78 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>semantic_evolution_memory_overhead/500vectors_10snapshots</code></td>
+                <td>824.69 µs</td>
+                <td>± 16.58 µs</td>
+                <td>832.01 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>sequential_get_node_500</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>sequential_get_node_500</code></td>
+                <td>15.44 µs</td>
+                <td>± 90.45 µs</td>
+                <td>15.46 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>serialization_simulation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>serialization_simulation/resolve</code></td>
+                <td>43.55 µs</td>
+                <td>± 24.24 µs</td>
+                <td>43.54 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>serialization_simulation/resolve_with</code></td>
+                <td>21.85 µs</td>
+                <td>± 31.72 µs</td>
+                <td>21.84 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>single_hop_traversal</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>single_hop_traversal/10000_nodes</code></td>
+                <td>57.21 ns</td>
+                <td>± 0.40 ns</td>
+                <td>57.31 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>single_hop_traversal/1000_nodes</code></td>
+                <td>55.69 ns</td>
+                <td>± 0.33 ns</td>
+                <td>55.55 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>single_hop_traversal/100_nodes</code></td>
+                <td>57.17 ns</td>
+                <td>± 1.43 ns</td>
+                <td>57.13 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>single_transaction_latency</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>single_transaction_latency/async</code></td>
+                <td>3.80 µs</td>
+                <td>± 199.30 µs</td>
+                <td>3.75 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>single_transaction_latency/async_batched_aggressive</code></td>
+                <td>5.09 ms</td>
+                <td>± 11.17 ms</td>
+                <td>5.09 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>single_transaction_latency/async_batched_default</code></td>
+                <td>10.09 ms</td>
+                <td>± 10.77 ms</td>
+                <td>10.09 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>single_transaction_latency/group_commit_default</code></td>
+                <td>2.55 ms</td>
+                <td>± 345.11 ms</td>
+                <td>2.41 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>single_transaction_latency/group_commit_fast</code></td>
+                <td>1.64 ms</td>
+                <td>± 584.94 ms</td>
+                <td>1.52 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>single_transaction_latency/synchronous</code></td>
+                <td>572.47 µs</td>
+                <td>± 499.46 µs</td>
+                <td>305.62 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>snapshot_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>snapshot_creation/time_interval_1s</code></td>
+                <td>35.12 ns</td>
+                <td>± 0.05 ns</td>
+                <td>35.11 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>snapshot_creation/transaction_interval_10</code></td>
+                <td>331.47 ns</td>
+                <td>± 7.66 ns</td>
+                <td>335.96 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>snapshot_creation/transaction_interval_100</code></td>
+                <td>65.94 ns</td>
+                <td>± 0.68 ns</td>
+                <td>66.12 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>snapshot_creation_by_size</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>snapshot_creation_by_size/1000vectors</code></td>
+                <td>133.74 µs</td>
+                <td>± 18.79 µs</td>
+                <td>128.65 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>snapshot_creation_by_size/100vectors</code></td>
+                <td>26.35 µs</td>
+                <td>± 1.41 µs</td>
+                <td>26.08 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>snapshot_creation_by_size/5000vectors</code></td>
+                <td>570.62 µs</td>
+                <td>± 29.50 µs</td>
+                <td>579.13 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>snapshot_creation_by_size/500vectors</code></td>
+                <td>72.78 µs</td>
+                <td>± 6.87 µs</td>
+                <td>72.24 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>snapshot_pruning</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>snapshot_pruning/100snapshots</code></td>
+                <td>156.61 µs</td>
+                <td>± 5.47 µs</td>
+                <td>155.25 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>snapshot_pruning/10snapshots</code></td>
+                <td>18.06 µs</td>
+                <td>± 2.05 µs</td>
+                <td>18.56 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>snapshot_pruning/50snapshots</code></td>
+                <td>26.31 µs</td>
+                <td>± 4.15 µs</td>
+                <td>26.77 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>sparse_vector_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>sparse_vector_creation/100</code></td>
+                <td>120.12 ns</td>
+                <td>± 2.54 ns</td>
+                <td>118.66 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>sparse_vector_creation/1000</code></td>
+                <td>1.00 µs</td>
+                <td>± 15.31 µs</td>
+                <td>995.68 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>sparse_vector_creation/10000</code></td>
+                <td>9.76 µs</td>
+                <td>± 42.58 µs</td>
+                <td>9.75 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>squared_vs_euclidean</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>squared_vs_euclidean/1536</code></td>
+                <td>107.62 ns</td>
+                <td>± 0.49 ns</td>
+                <td>107.73 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>squared_vs_euclidean/384</code></td>
+                <td>23.62 ns</td>
+                <td>± 0.06 ns</td>
+                <td>23.62 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>string_access_single</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>string_access_single/resolve</code></td>
+                <td>8.70 ns</td>
+                <td>± 0.02 ns</td>
+                <td>8.71 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>string_access_single/resolve_with</code></td>
+                <td>4.93 ns</td>
+                <td>± 0.01 ns</td>
+                <td>4.92 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>string_comparison</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>string_comparison/resolve</code></td>
+                <td>8.67 ns</td>
+                <td>± 0.12 ns</td>
+                <td>8.63 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>string_comparison/resolve_with</code></td>
+                <td>5.19 ns</td>
+                <td>± 0.00 ns</td>
+                <td>5.19 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>string_length</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>string_length/resolve</code></td>
+                <td>8.68 ns</td>
+                <td>± 0.01 ns</td>
+                <td>8.68 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>string_length/resolve_with</code></td>
+                <td>4.94 ns</td>
+                <td>± 0.02 ns</td>
+                <td>4.93 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
 
 <div class="benchmark-suite">
     <h2>target_3_hop</h2>
@@ -155,9 +3998,9 @@
 
             <tr>
                 <td><code>target_3_hop/traverse_three_hops</code></td>
-                <td>151.93 ns</td>
-                <td>± 1.87 ns</td>
-                <td>151.85 ns</td>
+                <td>132.15 ns</td>
+                <td>± 5.36 ns</td>
+                <td>131.00 ns</td>
             </tr>
 
         </tbody>
@@ -179,9 +4022,9 @@
 
             <tr>
                 <td><code>target_batch_insertion/insert_1000_edges</code></td>
-                <td>463.87 µs</td>
-                <td>± 5.66 µs</td>
-                <td>462.19 µs</td>
+                <td>276.18 µs</td>
+                <td>± 2.87 µs</td>
+                <td>275.40 µs</td>
             </tr>
 
         </tbody>
@@ -203,9 +4046,9 @@
 
             <tr>
                 <td><code>target_single_hop/traverse_one_hop</code></td>
-                <td>29.50 ns</td>
-                <td>± 0.39 ns</td>
-                <td>29.40 ns</td>
+                <td>13.14 ns</td>
+                <td>± 0.43 ns</td>
+                <td>12.98 ns</td>
             </tr>
 
         </tbody>
@@ -227,23 +4070,565 @@
 
             <tr>
                 <td><code>target_time_travel/at_anchor</code></td>
-                <td>162.04 ns</td>
-                <td>± 1.47 ns</td>
-                <td>162.10 ns</td>
+                <td>124.11 ns</td>
+                <td>± 5.76 ns</td>
+                <td>122.88 ns</td>
             </tr>
 
             <tr>
                 <td><code>target_time_travel/with_5_deltas</code></td>
-                <td>145.58 ns</td>
-                <td>± 2.39 ns</td>
-                <td>145.55 ns</td>
+                <td>109.80 ns</td>
+                <td>± 1.15 ns</td>
+                <td>109.47 ns</td>
             </tr>
 
             <tr>
                 <td><code>target_time_travel/worst_case_9_deltas</code></td>
-                <td>161.41 ns</td>
-                <td>± 8.65 ns</td>
-                <td>159.08 ns</td>
+                <td>124.36 ns</td>
+                <td>± 1.81 ns</td>
+                <td>124.14 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>temporal_insert</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>temporal_insert/100</code></td>
+                <td>8.36 µs</td>
+                <td>± 407.83 µs</td>
+                <td>8.51 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>temporal_insert/1000</code></td>
+                <td>85.20 µs</td>
+                <td>± 1.15 µs</td>
+                <td>85.03 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>temporal_insert/10000</code></td>
+                <td>816.68 µs</td>
+                <td>± 18.09 µs</td>
+                <td>806.61 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>temporal_vs_current_overhead</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>temporal_vs_current_overhead/current_only_add</code></td>
+                <td>20.50 µs</td>
+                <td>± 6.31 µs</td>
+                <td>21.09 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>temporal_vs_current_overhead/current_only_search</code></td>
+                <td>8.30 µs</td>
+                <td>± 98.64 µs</td>
+                <td>8.31 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>temporal_vs_current_overhead/temporal_add</code></td>
+                <td>20.75 µs</td>
+                <td>± 6.34 µs</td>
+                <td>21.39 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>temporal_vs_current_overhead/temporal_search_current</code></td>
+                <td>8.23 µs</td>
+                <td>± 25.11 µs</td>
+                <td>8.22 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>time_range_queries</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>time_range_queries/10snapshots</code></td>
+                <td>22.01 ns</td>
+                <td>± 0.07 ns</td>
+                <td>21.99 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>time_range_queries/20snapshots</code></td>
+                <td>23.28 ns</td>
+                <td>± 0.06 ns</td>
+                <td>23.27 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>time_range_queries/40snapshots</code></td>
+                <td>27.83 ns</td>
+                <td>± 0.32 ns</td>
+                <td>27.72 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>time_range_queries/5snapshots</code></td>
+                <td>12.40 ns</td>
+                <td>± 0.14 ns</td>
+                <td>12.39 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>time_travel</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>time_travel/at_anchor_v20</code></td>
+                <td>72.95 ns</td>
+                <td>± 0.32 ns</td>
+                <td>72.98 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>time_travel/deep_history_v5</code></td>
+                <td>72.83 ns</td>
+                <td>± 0.34 ns</td>
+                <td>72.95 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>time_travel/with_deltas_v15</code></td>
+                <td>72.88 ns</td>
+                <td>± 0.34 ns</td>
+                <td>73.00 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>time_travel/worst_case_v19</code></td>
+                <td>72.88 ns</td>
+                <td>± 0.48 ns</td>
+                <td>72.83 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>time_travel_cache_hit</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>time_travel_cache_hit</code></td>
+                <td>63.79 ns</td>
+                <td>± 0.28 ns</td>
+                <td>63.82 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>time_travel_cache_miss</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>time_travel_cache_miss</code></td>
+                <td>108.76 ns</td>
+                <td>± 6.80 ns</td>
+                <td>106.32 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>track_semantic_drift</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>track_semantic_drift/100snapshots</code></td>
+                <td>35.60 ns</td>
+                <td>± 0.10 ns</td>
+                <td>35.55 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>track_semantic_drift/10snapshots</code></td>
+                <td>25.48 ns</td>
+                <td>± 0.07 ns</td>
+                <td>25.47 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>track_semantic_drift/50snapshots</code></td>
+                <td>33.49 ns</td>
+                <td>± 1.00 ns</td>
+                <td>32.80 ns</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>valid_at_query</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>valid_at_query/10000_versions</code></td>
+                <td>6.02 µs</td>
+                <td>± 2.20 µs</td>
+                <td>6.00 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>valid_at_query/1000_versions</code></td>
+                <td>4.63 µs</td>
+                <td>± 8.50 µs</td>
+                <td>2.26 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>valid_at_query/100_versions</code></td>
+                <td>1.30 µs</td>
+                <td>± 1.26 µs</td>
+                <td>995.59 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>vector_addition_batch</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>vector_addition_batch/10</code></td>
+                <td>69.96 µs</td>
+                <td>± 534.72 µs</td>
+                <td>69.94 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_addition_batch/100</code></td>
+                <td>1.80 ms</td>
+                <td>± 4.24 ms</td>
+                <td>1.80 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_addition_batch/50</code></td>
+                <td>378.34 µs</td>
+                <td>± 3.61 µs</td>
+                <td>376.42 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_addition_batch/500</code></td>
+                <td>33.97 ms</td>
+                <td>± 49.78 ms</td>
+                <td>33.96 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>vector_addition_single</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>vector_addition_single/128</code></td>
+                <td>318.46 µs</td>
+                <td>± 18.18 µs</td>
+                <td>318.00 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_addition_single/384</code></td>
+                <td>536.15 µs</td>
+                <td>± 39.40 µs</td>
+                <td>527.67 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_addition_single/768</code></td>
+                <td>936.70 µs</td>
+                <td>± 49.69 µs</td>
+                <td>937.93 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>vector_updates</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>vector_updates/10</code></td>
+                <td>15.17 µs</td>
+                <td>± 43.09 µs</td>
+                <td>15.16 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_updates/100</code></td>
+                <td>3.19 ms</td>
+                <td>± 5.02 ms</td>
+                <td>3.19 ms</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_updates/50</code></td>
+                <td>710.14 µs</td>
+                <td>± 1.98 µs</td>
+                <td>709.70 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>vector_updates/500</code></td>
+                <td>45.42 ms</td>
+                <td>± 64.85 ms</td>
+                <td>45.40 ms</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>wal_append</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>wal_append/create_edge</code></td>
+                <td>308.21 µs</td>
+                <td>± 135.17 µs</td>
+                <td>263.02 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>wal_append/create_node</code></td>
+                <td>202.85 µs</td>
+                <td>± 31.42 µs</td>
+                <td>187.18 µs</td>
+            </tr>
+
+            <tr>
+                <td><code>wal_append/update_node</code></td>
+                <td>594.74 µs</td>
+                <td>± 520.76 µs</td>
+                <td>342.52 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>wal_sync_modes</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>wal_sync_modes/sync_off</code></td>
+                <td>424.30 ns</td>
+                <td>± 8.29 ns</td>
+                <td>425.94 ns</td>
+            </tr>
+
+            <tr>
+                <td><code>wal_sync_modes/sync_on</code></td>
+                <td>215.64 µs</td>
+                <td>± 38.33 µs</td>
+                <td>198.70 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>wal_throughput</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>wal_throughput/batch_1000_operations</code></td>
+                <td>307.96 µs</td>
+                <td>± 14.88 µs</td>
+                <td>313.32 µs</td>
+            </tr>
+
+        </tbody>
+    </table>
+</div>
+
+<div class="benchmark-suite">
+    <h2>write_transaction_creation</h2>
+    <table class="benchmark-table">
+        <thead>
+            <tr>
+                <th>Benchmark</th>
+                <th>Mean</th>
+                <th>Std Dev</th>
+                <th>Median</th>
+            </tr>
+        </thead>
+        <tbody>
+
+            <tr>
+                <td><code>write_transaction_creation</code></td>
+                <td>367.52 ns</td>
+                <td>± 3.20 ns</td>
+                <td>366.71 ns</td>
             </tr>
 
         </tbody>
