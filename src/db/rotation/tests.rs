@@ -10,6 +10,8 @@ use crate::storage::wal::concurrent_system::{ConcurrentWalSystem, ConcurrentWalS
 use std::path::Path;
 use tempfile::TempDir;
 
+mod key_record;
+
 /// Build an encrypted, persistent DB rooted at `root`, keyed by `key_file`.
 /// Encryption is uniform: WAL, index (and any cold/checkpoint) are all
 /// encrypted under the one MEK.
@@ -722,7 +724,7 @@ fn an_open_finishes_a_rotation_that_stopped_in_the_cold_tier() {
         let node = node_with_cold_history(&db);
         db.persist_indexes().unwrap();
         plant_pending_cold_rotation(&db, &new_key);
-        let enc_cfg = db.encryption_config.clone().unwrap();
+        let enc_cfg = db.encryption_settings().unwrap();
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         let cold = tiered.cold_storage();
         let manager = db.persistence_manager.as_ref().unwrap();
@@ -750,7 +752,7 @@ fn a_rotation_without_cold_work_leaves_the_cold_keys_alone() {
 
     let db = build_db_with_cold(root, &old_key);
     let manager = db.persistence_manager.as_ref().unwrap();
-    let enc_cfg = db.encryption_config.clone().unwrap();
+    let enc_cfg = db.encryption_settings().unwrap();
     let tiered = db.historical.read().tiered_storage_arc().unwrap();
     let cold = tiered.cold_storage();
     for (cold_in_scope, version) in [(false, Some(1)), (true, Some(2))] {
@@ -2968,7 +2970,7 @@ fn post_checkpoint_write_snapshotted_before_wal_retirement() {
     // Drive the WAL-layer rotation (roll -> [fix: persist] -> retire). The
     // retire deletes the sealed old-generation segments holding the pre-roll
     // writes.
-    let algorithm = db.encryption_config.as_ref().unwrap().algorithm;
+    let algorithm = db.encryption_settings().unwrap().algorithm;
     let new_wal_dek = super::derive_wal_dek(
         super::load_mek(&KeyProviderConfig::File { path: new_key }).unwrap(),
         crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
@@ -4597,9 +4599,8 @@ mod subject_keyring_rewrap {
     /// T-ac9-behavioral: after a LIVE rotation (no reopen), sealing a NEW
     /// property value for an existing subject must seal under the NEW MEK —
     /// proving `rewrap_keyring` refreshed the memoized subject-wrap cipher to
-    /// the new cipher (FIX 1), not left the stale old one (which
-    /// `subject_wrap_cipher()` would rebuild, since rotation does not swap
-    /// `encryption_config`). Reopening under the NEW key alone must read it.
+    /// the new cipher (FIX 1), not left the stale old one. Reopening under the
+    /// NEW key alone must read it.
     #[test]
     fn live_rotation_seals_new_value_under_new_mek() {
         let tmp = TempDir::new().unwrap();

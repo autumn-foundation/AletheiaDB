@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runner disk while it compiled, and the Miri job stopped at its first test but
   reported success. Miri now checks the WAL ring buffer and the vector
   serialization, and fails when it finds a problem.
+- **A database opens after `enable_encryption` and a later key rotation.** The
+  rotation did not record the new key in `encryption.state`, so the next open
+  used the old key and could not decrypt the data. The same was true for a
+  database restored from an encrypted backup. To open a database that already has
+  this problem, see
+  [`keys rotate`](docs/ENCRYPTION.md#keys-rotate--master-key-rotation).
+- After a key rotation, the running database uses the new key for a second
+  rotation, for `disable_encryption`, and for a new crypto-shred subject. It used
+  the old key until a reopen, so the data of such a subject was unreadable after
+  the reopen.
+- A key rotation that stopped after it re-encrypted the WAL or cold storage, and
+  before its end, is finished by the next open. That open could not decrypt cold
+  storage, or could give new writes LSNs that were already in use.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in

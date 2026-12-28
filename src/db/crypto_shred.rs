@@ -752,6 +752,15 @@ impl CryptoShredState {
         Ok(cipher)
     }
 
+    /// Drops the memoized wrap cipher, so that the next use builds it from the
+    /// current master key.
+    pub(crate) fn forget_wrap_cipher(&self) {
+        *self
+            .wrap_cipher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     /// Whether any **active** subject holds a wrapped DEK stamped at a key
     /// version older than `new_version` (subject-keyring re-wrap scoping,
     /// Slice 5).
