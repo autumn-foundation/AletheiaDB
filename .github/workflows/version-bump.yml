@@ -63,6 +63,11 @@ jobs:
           git-cliff --config cliff.toml --output CHANGELOG.md
           echo "Generated CHANGELOG.md for v${{ steps.bump.outputs.new_version }}"
 
+      # The version that the bump replaces is published, so later builds must
+      # open its data directories (tests/integration/release_compat.rs).
+      - name: Add the compat fixture of the previous release
+        run: cargo xtask release compat-fixture "${{ steps.current_version.outputs.version }}"
+
       - name: Create Pull Request
         uses: peter-evans/create-pull-request@v5
         with:
