@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the walk first reached at the depth limit was not followed again from a
   shorter path. On a dense graph most reads lost nodes. This affected current,
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+- **A power loss no longer undoes a finished write by dropping its directory
+  entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
+  checkpoint and a saved sparse vector index fsynced the file but not the
+  directory after the rename. A new WAL segment, a new shard commit log and a
+  new chain log had the same gap, so on some file systems a power loss could
+  drop the whole file, with acknowledged commits in it.
 ### Changed
 
 - **A question about the past no longer builds an index to answer once.** On a

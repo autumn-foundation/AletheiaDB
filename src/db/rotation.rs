@@ -2019,7 +2019,7 @@ pub(crate) fn clear_rotation_state(manager: &IndexPersistenceManager) {
     {
         // Make the removal durable too, so a crash right after clearing does not
         // resurrect a completed rotation's breadcrumb.
-        crate::storage::index_persistence::fsync_dir(parent);
+        crate::core::durable_fs::fsync_dir(parent);
     }
 }
 
