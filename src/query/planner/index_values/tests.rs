@@ -143,3 +143,24 @@ fn a_list_of_every_node_reads_the_label() {
     assert!(plan(&storage, one_of("city", &all)).contains("NodeScan"));
     assert!(plan(&storage, one_of("city", &all[1..])).contains("PropertyValuesScan"));
 }
+
+#[test]
+fn storage_answers_a_list_only_if_the_index_holds_every_value() {
+    let storage = storage(&[("age", Equality)]);
+    let ids = |label: &str, key: &str, values: &[PropertyValue]| {
+        storage
+            .find_nodes_by_query_in(label, key, values)
+            .map(|ids| ids.len())
+    };
+    // Numbers compare by value, and a repeated value counts once.
+    let (one, one_f) = (PropertyValue::Int(1), PropertyValue::Float(1.0));
+    let list = [one_f.clone(), one.clone(), PropertyValue::Int(2)];
+    assert_eq!(ids("P", "age", &list), Some(2));
+    assert_eq!(ids("P", "age", &[one_f]), Some(1));
+    // NaN equals nothing.
+    let nan = PropertyValue::Float(f64::NAN);
+    assert_eq!(ids("P", "age", &[nan, one.clone()]), Some(1));
+    assert_eq!(ids("P", "age", &[PropertyValue::Null, one.clone()]), None);
+    assert_eq!(ids("P", "city", &["c1".into()]), None, "no index");
+    assert_eq!(ids("NoSuchLabel", "age", &[one]), Some(0));
+}

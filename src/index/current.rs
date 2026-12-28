@@ -559,8 +559,11 @@ impl CurrentIndexes {
                     continue;
                 }
                 let (old_key, new_key) = (old_v.and_then(value_key), new_v.and_then(value_key));
-                let _move =
-                    (old_key.is_some() && new_key.is_some()).then(|| self.prop_index_moves.begin());
+                // Only a node that leaves one bucket for another is a move.
+                let _move = old_key
+                    .as_ref()
+                    .zip(new_key.as_ref())
+                    .map(|_| self.prop_index_moves.begin());
                 if let Some(ov) = old_key {
                     self.prop_index_remove((new_label, *key, ov), id);
                 }
