@@ -130,7 +130,7 @@
 <a href=#130 id=130 data-nosnippet>130</a>    // by the next slice, and after a backfill the open head is re-asserted so
 <a href=#131 id=131 data-nosnippet>131</a>    // current storage keeps the entity's actual current state. See
 <a href=#132 id=132 data-nosnippet>132</a>    // `storage::historical::slices` for the model.
-<a href=#133 id=133 data-nosnippet>133</a>    </span><span class="kw">let </span>plan = historical.plan_node_update(node_id, valid_from);
+<a href=#133 id=133 data-nosnippet>133</a>    </span><span class="kw">let </span>plan = historical.plan_node_update(node_id, valid_from)<span class="question-mark">?</span>;
 <a href=#134 id=134 data-nosnippet>134</a>    <span class="kw">let </span>(carry_id, reassert_id) = allocate_structural_ids(tx, <span class="kw-2">&amp;</span>plan)<span class="question-mark">?</span>;
 <a href=#135 id=135 data-nosnippet>135</a>    <span class="kw">let </span>current_properties = properties.clone();
 <a href=#136 id=136 data-nosnippet>136</a>    <span class="kw">let </span>applied = historical.apply_node_update(
@@ -253,7 +253,7 @@
 <a href=#253 id=253 data-nosnippet>253</a>    }
 <a href=#254 id=254 data-nosnippet>254</a>
 <a href=#255 id=255 data-nosnippet>255</a>    <span class="comment">// Update: append-only valid-time supersession, see `apply_node_write`.
-<a href=#256 id=256 data-nosnippet>256</a>    </span><span class="kw">let </span>plan = historical.plan_edge_update(edge_id, valid_from);
+<a href=#256 id=256 data-nosnippet>256</a>    </span><span class="kw">let </span>plan = historical.plan_edge_update(edge_id, valid_from)<span class="question-mark">?</span>;
 <a href=#257 id=257 data-nosnippet>257</a>    <span class="kw">let </span>(carry_id, reassert_id) = allocate_structural_ids(tx, <span class="kw-2">&amp;</span>plan)<span class="question-mark">?</span>;
 <a href=#258 id=258 data-nosnippet>258</a>    <span class="kw">let </span>current_properties = properties.clone();
 <a href=#259 id=259 data-nosnippet>259</a>    <span class="kw">let </span>applied = historical.apply_edge_update(

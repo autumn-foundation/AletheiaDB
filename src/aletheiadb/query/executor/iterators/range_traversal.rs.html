@@ -196,7 +196,7 @@
 <a href=#196 id=196 data-nosnippet>196</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
 <a href=#197 id=197 data-nosnippet>197</a>        <span class="kw">if let </span>EntityResult::Node(node) = <span class="kw-2">&amp;</span>row.entity {
 <a href=#198 id=198 data-nosnippet>198</a>            <span class="kw">return </span>historical
-<a href=#199 id=199 data-nosnippet>199</a>                .get_node_version(node.current_version)
+<a href=#199 id=199 data-nosnippet>199</a>                .node_version_any_tier(node.current_version)
 <a href=#200 id=200 data-nosnippet>200</a>                .map(|version| ValidInstants::from(version.temporal.valid_time()).within(range))
 <a href=#201 id=201 data-nosnippet>201</a>                .unwrap_or_default();
 <a href=#202 id=202 data-nosnippet>202</a>        }
@@ -415,7 +415,7 @@
 <a href=#415 id=415 data-nosnippet>415</a>                }
 <a href=#416 id=416 data-nosnippet>416</a>                <span class="kw">if </span>!<span class="self">self
 <a href=#417 id=417 data-nosnippet>417</a>                    </span>.scope
-<a href=#418 id=418 data-nosnippet>418</a>                    .contains_by(|id| historical.edge_version_namespace_id(edge) == id)
+<a href=#418 id=418 data-nosnippet>418</a>                    .contains_by(|id| historical.edge_version_namespace_id(<span class="kw-2">&amp;</span>edge) == id)
 <a href=#419 id=419 data-nosnippet>419</a>                {
 <a href=#420 id=420 data-nosnippet>420</a>                    <span class="kw">continue</span>;
 <a href=#421 id=421 data-nosnippet>421</a>                }
@@ -433,7 +433,7 @@
 <a href=#433 id=433 data-nosnippet>433</a>                    <span class="kw">if </span>instants.is_empty()
 <a href=#434 id=434 data-nosnippet>434</a>                        || !<span class="self">self
 <a href=#435 id=435 data-nosnippet>435</a>                            </span>.scope
-<a href=#436 id=436 data-nosnippet>436</a>                            .contains_by(|id| historical.node_version_namespace_id(node) == id)
+<a href=#436 id=436 data-nosnippet>436</a>                            .contains_by(|id| historical.node_version_namespace_id(<span class="kw-2">&amp;</span>node) == id)
 <a href=#437 id=437 data-nosnippet>437</a>                    {
 <a href=#438 id=438 data-nosnippet>438</a>                        <span class="kw">continue</span>;
 <a href=#439 id=439 data-nosnippet>439</a>                    }
@@ -453,7 +453,7 @@
 <a href=#453 id=453 data-nosnippet>453</a>    </span><span class="kw">fn </span>row(<span class="kw-2">&amp;</span><span class="self">self</span>, target: Target) -&gt; <span class="prelude-ty">Result</span>&lt;QueryRow&gt; {
 <a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
 <a href=#455 id=455 data-nosnippet>455</a>        <span class="kw">let </span>version = historical
-<a href=#456 id=456 data-nosnippet>456</a>            .get_node_version(target.node_version)
+<a href=#456 id=456 data-nosnippet>456</a>            .node_version_any_tier(target.node_version)
 <a href=#457 id=457 data-nosnippet>457</a>            .ok_or(StorageError::VersionNotFound(target.node_version))<span class="question-mark">?</span>;
 <a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">let </span>node = Node::new(
 <a href=#459 id=459 data-nosnippet>459</a>            version.node_id,
@@ -474,7 +474,7 @@
 <a href=#474 id=474 data-nosnippet>474</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>((<span class="kw">_</span>, edge_version)) = target.edge
 <a href=#475 id=475 data-nosnippet>475</a>        {
 <a href=#476 id=476 data-nosnippet>476</a>            <span class="kw">let </span>version = historical
-<a href=#477 id=477 data-nosnippet>477</a>                .get_edge_version(edge_version)
+<a href=#477 id=477 data-nosnippet>477</a>                .edge_version_any_tier(edge_version)
 <a href=#478 id=478 data-nosnippet>478</a>                .ok_or(StorageError::VersionNotFound(edge_version))<span class="question-mark">?</span>;
 <a href=#479 id=479 data-nosnippet>479</a>            row = row.with_edge_binding(Edge::new(
 <a href=#480 id=480 data-nosnippet>480</a>                version.edge_id,

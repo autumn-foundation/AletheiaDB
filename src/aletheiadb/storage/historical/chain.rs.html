@@ -239,129 +239,167 @@
 <a href=#239 id=239 data-nosnippet>239</a>/// A current-format file (Issue #3387) persists exact links and
 <a href=#240 id=240 data-nosnippet>240</a>/// transaction-time closures. For such a file, this function only finds the
 <a href=#241 id=241 data-nosnippet>241</a>/// head: it follows `next_version` from the last sorted version, because a
-<a href=#242 id=242 data-nosnippet>242</a>/// structural version can sort after its same-transaction successor. A
-<a href=#243 id=243 data-nosnippet>243</a>/// legacy file has no links and open transaction times. For such a file,
-<a href=#244 id=244 data-nosnippet>244</a>/// this function sets the links, closes each transaction time at the next
-<a href=#245 id=245 data-nosnippet>245</a>/// version's start, and makes the last sorted version the head.
-<a href=#246 id=246 data-nosnippet>246</a>///
-<a href=#247 id=247 data-nosnippet>247</a>/// Also resets the since-anchor count of the entity (Issue #208).
-<a href=#248 id=248 data-nosnippet>248</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>rebuild_chain&lt;K: Copy + Eq + Hash, V: EntityVersion&gt;(
-<a href=#249 id=249 data-nosnippet>249</a>    versions: <span class="kw-2">&amp;mut </span>FastHashMap&lt;VersionId, V&gt;,
-<a href=#250 id=250 data-nosnippet>250</a>    heads: <span class="kw-2">&amp;mut </span>FastHashMap&lt;K, VersionId&gt;,
-<a href=#251 id=251 data-nosnippet>251</a>    since_anchor: <span class="kw-2">&amp;mut </span>FastHashMap&lt;K, usize&gt;,
-<a href=#252 id=252 data-nosnippet>252</a>    id: K,
-<a href=#253 id=253 data-nosnippet>253</a>    <span class="kw-2">mut </span>version_ids: Vec&lt;VersionId&gt;,
-<a href=#254 id=254 data-nosnippet>254</a>) {
-<a href=#255 id=255 data-nosnippet>255</a>    version_ids.sort_by_key(|vid| (tx_start(versions, <span class="kw-2">*</span>vid), <span class="kw-2">*</span>vid));
-<a href=#256 id=256 data-nosnippet>256</a>    <span class="kw">let </span>persisted = version_ids.iter().any(|vid| {
-<a href=#257 id=257 data-nosnippet>257</a>        versions
-<a href=#258 id=258 data-nosnippet>258</a>            .get(vid)
-<a href=#259 id=259 data-nosnippet>259</a>            .is_some_and(|v| v.prev_version().is_some() || v.next_version().is_some())
-<a href=#260 id=260 data-nosnippet>260</a>    });
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">if </span>!persisted {
-<a href=#262 id=262 data-nosnippet>262</a>        link_legacy(versions, <span class="kw-2">&amp;</span>version_ids);
-<a href=#263 id=263 data-nosnippet>263</a>        close_legacy_tx(versions, <span class="kw-2">&amp;</span>version_ids);
-<a href=#264 id=264 data-nosnippet>264</a>    }
-<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>last) = version_ids.last() <span class="kw">else </span>{
-<a href=#266 id=266 data-nosnippet>266</a>        <span class="kw">return</span>;
-<a href=#267 id=267 data-nosnippet>267</a>    };
-<a href=#268 id=268 data-nosnippet>268</a>    <span class="kw">let </span>head = <span class="kw">if </span>persisted {
-<a href=#269 id=269 data-nosnippet>269</a>        follow_next(versions, last, version_ids.len())
-<a href=#270 id=270 data-nosnippet>270</a>    } <span class="kw">else </span>{
-<a href=#271 id=271 data-nosnippet>271</a>        last
-<a href=#272 id=272 data-nosnippet>272</a>    };
-<a href=#273 id=273 data-nosnippet>273</a>    heads.insert(id, head);
-<a href=#274 id=274 data-nosnippet>274</a>    since_anchor.insert(id, count_since_anchor(versions, head));
-<a href=#275 id=275 data-nosnippet>275</a>}
-<a href=#276 id=276 data-nosnippet>276</a>
-<a href=#277 id=277 data-nosnippet>277</a><span class="doccomment">/// The transaction-time start of a version, or `TIMESTAMP_MAX` if missing.
-<a href=#278 id=278 data-nosnippet>278</a></span><span class="kw">fn </span>tx_start&lt;V: EntityVersion&gt;(versions: <span class="kw-2">&amp;</span>FastHashMap&lt;VersionId, V&gt;, vid: VersionId) -&gt; Timestamp {
-<a href=#279 id=279 data-nosnippet>279</a>    versions
-<a href=#280 id=280 data-nosnippet>280</a>        .get(<span class="kw-2">&amp;</span>vid)
-<a href=#281 id=281 data-nosnippet>281</a>        .map_or(TIMESTAMP_MAX, |v| v.temporal().transaction_time().start())
-<a href=#282 id=282 data-nosnippet>282</a>}
-<a href=#283 id=283 data-nosnippet>283</a>
-<a href=#284 id=284 data-nosnippet>284</a><span class="doccomment">/// Set the prev/next links of a sorted legacy chain.
-<a href=#285 id=285 data-nosnippet>285</a>///
-<a href=#286 id=286 data-nosnippet>286</a>/// The caller calls this only when no version has a link. The `is_none`
-<a href=#287 id=287 data-nosnippet>287</a>/// checks are defensive: they never overwrite a restored link.
-<a href=#288 id=288 data-nosnippet>288</a></span><span class="kw">fn </span>link_legacy&lt;V: EntityVersion&gt;(versions: <span class="kw-2">&amp;mut </span>FastHashMap&lt;VersionId, V&gt;, sorted: <span class="kw-2">&amp;</span>[VersionId]) {
-<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">for </span>(i, vid) <span class="kw">in </span>sorted.iter().enumerate() {
-<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">let </span>prev = i.checked_sub(<span class="number">1</span>).map(|p| sorted[p]);
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span>next = sorted.get(i + <span class="number">1</span>).copied();
-<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(version) = versions.get_mut(vid) {
-<a href=#293 id=293 data-nosnippet>293</a>            <span class="kw">if </span>version.prev_version().is_none() {
-<a href=#294 id=294 data-nosnippet>294</a>                version.set_prev_version(prev);
-<a href=#295 id=295 data-nosnippet>295</a>            }
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">if </span>version.next_version().is_none() {
-<a href=#297 id=297 data-nosnippet>297</a>                version.set_next_version(next);
-<a href=#298 id=298 data-nosnippet>298</a>            }
-<a href=#299 id=299 data-nosnippet>299</a>        }
-<a href=#300 id=300 data-nosnippet>300</a>    }
-<a href=#301 id=301 data-nosnippet>301</a>}
-<a href=#302 id=302 data-nosnippet>302</a>
-<a href=#303 id=303 data-nosnippet>303</a><span class="doccomment">/// Close the transaction time of each non-last version of a sorted legacy
-<a href=#304 id=304 data-nosnippet>304</a>/// chain at the next version's start.
-<a href=#305 id=305 data-nosnippet>305</a>///
-<a href=#306 id=306 data-nosnippet>306</a>/// Legacy files store only the start, so every end is `TIMESTAMP_MAX`. A
-<a href=#307 id=307 data-nosnippet>307</a>/// version whose successor starts at the same time stays open: a
-<a href=#308 id=308 data-nosnippet>308</a>/// zero-width `[T, T)` interval is not valid.
-<a href=#309 id=309 data-nosnippet>309</a></span><span class="kw">fn </span>close_legacy_tx&lt;V: EntityVersion&gt;(
-<a href=#310 id=310 data-nosnippet>310</a>    versions: <span class="kw-2">&amp;mut </span>FastHashMap&lt;VersionId, V&gt;,
-<a href=#311 id=311 data-nosnippet>311</a>    sorted: <span class="kw-2">&amp;</span>[VersionId],
-<a href=#312 id=312 data-nosnippet>312</a>) {
-<a href=#313 id=313 data-nosnippet>313</a>    <span class="kw">for </span>pair <span class="kw">in </span>sorted.windows(<span class="number">2</span>) {
-<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">let </span>next_start = tx_start(versions, pair[<span class="number">1</span>]);
-<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(version) = versions.get_mut(<span class="kw-2">&amp;</span>pair[<span class="number">0</span>])
-<a href=#316 id=316 data-nosnippet>316</a>            &amp;&amp; version.temporal().transaction_time().is_current()
-<a href=#317 id=317 data-nosnippet>317</a>            &amp;&amp; next_start &gt; version.temporal().transaction_time().start()
-<a href=#318 id=318 data-nosnippet>318</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Ok</span>(closed) = version.temporal().close_transaction_time(next_start)
-<a href=#319 id=319 data-nosnippet>319</a>        {
-<a href=#320 id=320 data-nosnippet>320</a>            <span class="kw-2">*</span>version.temporal_mut() = closed;
-<a href=#321 id=321 data-nosnippet>321</a>        }
-<a href=#322 id=322 data-nosnippet>322</a>    }
-<a href=#323 id=323 data-nosnippet>323</a>}
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a><span class="doccomment">/// Follow `next_version` links from `start` to the end of the chain. Stops
-<a href=#326 id=326 data-nosnippet>326</a>/// after `limit` steps, so a link cycle cannot loop forever.
-<a href=#327 id=327 data-nosnippet>327</a></span><span class="kw">fn </span>follow_next&lt;V: EntityVersion&gt;(
-<a href=#328 id=328 data-nosnippet>328</a>    versions: <span class="kw-2">&amp;</span>FastHashMap&lt;VersionId, V&gt;,
-<a href=#329 id=329 data-nosnippet>329</a>    start: VersionId,
-<a href=#330 id=330 data-nosnippet>330</a>    limit: usize,
-<a href=#331 id=331 data-nosnippet>331</a>) -&gt; VersionId {
-<a href=#332 id=332 data-nosnippet>332</a>    <span class="kw">let </span><span class="kw-2">mut </span>head = start;
-<a href=#333 id=333 data-nosnippet>333</a>    <span class="kw">for _ in </span><span class="number">0</span>..limit {
-<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">match </span>versions.get(<span class="kw-2">&amp;</span>head).and_then(EntityVersion::next_version) {
-<a href=#335 id=335 data-nosnippet>335</a>            <span class="prelude-val">Some</span>(next) <span class="kw">if </span>versions.contains_key(<span class="kw-2">&amp;</span>next) =&gt; head = next,
-<a href=#336 id=336 data-nosnippet>336</a>            <span class="kw">_ </span>=&gt; <span class="kw">break</span>,
-<a href=#337 id=337 data-nosnippet>337</a>        }
-<a href=#338 id=338 data-nosnippet>338</a>    }
-<a href=#339 id=339 data-nosnippet>339</a>    head
-<a href=#340 id=340 data-nosnippet>340</a>}
-<a href=#341 id=341 data-nosnippet>341</a>
-<a href=#342 id=342 data-nosnippet>342</a><span class="doccomment">/// Count the versions from `head` back to the nearest anchor. Stops after
-<a href=#343 id=343 data-nosnippet>343</a>/// each version once, so a link cycle cannot loop forever.
-<a href=#344 id=344 data-nosnippet>344</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>count_since_anchor&lt;V: EntityVersion&gt;(
-<a href=#345 id=345 data-nosnippet>345</a>    versions: <span class="kw-2">&amp;</span>FastHashMap&lt;VersionId, V&gt;,
-<a href=#346 id=346 data-nosnippet>346</a>    head: VersionId,
-<a href=#347 id=347 data-nosnippet>347</a>) -&gt; usize {
-<a href=#348 id=348 data-nosnippet>348</a>    <span class="kw">let </span><span class="kw-2">mut </span>count = <span class="number">0</span>;
-<a href=#349 id=349 data-nosnippet>349</a>    <span class="kw">let </span><span class="kw-2">mut </span>current = head;
-<a href=#350 id=350 data-nosnippet>350</a>    <span class="kw">while </span>count &lt; versions.len()
-<a href=#351 id=351 data-nosnippet>351</a>        &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(version) = versions.get(<span class="kw-2">&amp;</span>current)
-<a href=#352 id=352 data-nosnippet>352</a>    {
-<a href=#353 id=353 data-nosnippet>353</a>        <span class="kw">if </span>version.is_anchor() {
-<a href=#354 id=354 data-nosnippet>354</a>            <span class="kw">break</span>;
-<a href=#355 id=355 data-nosnippet>355</a>        }
-<a href=#356 id=356 data-nosnippet>356</a>        count += <span class="number">1</span>;
-<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">match </span>version.prev_version() {
-<a href=#358 id=358 data-nosnippet>358</a>            <span class="prelude-val">Some</span>(prev) =&gt; current = prev,
-<a href=#359 id=359 data-nosnippet>359</a>            <span class="prelude-val">None </span>=&gt; <span class="kw">break</span>,
-<a href=#360 id=360 data-nosnippet>360</a>        }
-<a href=#361 id=361 data-nosnippet>361</a>    }
-<a href=#362 id=362 data-nosnippet>362</a>    count
-<a href=#363 id=363 data-nosnippet>363</a>}
-<a href=#364 id=364 data-nosnippet>364</a>
-<a href=#365 id=365 data-nosnippet>365</a><span class="attr">#[cfg(test)]
-<a href=#366 id=366 data-nosnippet>366</a></span><span class="kw">mod </span>tests;
+<a href=#242 id=242 data-nosnippet>242</a>/// structural version can sort after its same-transaction successor. If the
+<a href=#243 id=243 data-nosnippet>243</a>/// links lead to a version that is not in memory (it is in the cold tier), the
+<a href=#244 id=244 data-nosnippet>244</a>/// head is the last version with no next version. A legacy file has no links and open transaction times. For such a file,
+<a href=#245 id=245 data-nosnippet>245</a>/// this function sets the links, closes each transaction time at the next
+<a href=#246 id=246 data-nosnippet>246</a>/// version's start, and makes the last sorted version the head.
+<a href=#247 id=247 data-nosnippet>247</a>///
+<a href=#248 id=248 data-nosnippet>248</a>/// Also resets the since-anchor count of the entity (Issue #208).
+<a href=#249 id=249 data-nosnippet>249</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>rebuild_chain&lt;K: Copy + Eq + Hash, V: EntityVersion&gt;(
+<a href=#250 id=250 data-nosnippet>250</a>    versions: <span class="kw-2">&amp;mut </span>FastHashMap&lt;VersionId, V&gt;,
+<a href=#251 id=251 data-nosnippet>251</a>    heads: <span class="kw-2">&amp;mut </span>FastHashMap&lt;K, VersionId&gt;,
+<a href=#252 id=252 data-nosnippet>252</a>    since_anchor: <span class="kw-2">&amp;mut </span>FastHashMap&lt;K, usize&gt;,
+<a href=#253 id=253 data-nosnippet>253</a>    id: K,
+<a href=#254 id=254 data-nosnippet>254</a>    <span class="kw-2">mut </span>version_ids: Vec&lt;VersionId&gt;,
+<a href=#255 id=255 data-nosnippet>255</a>) {
+<a href=#256 id=256 data-nosnippet>256</a>    version_ids.sort_by_key(|vid| (tx_start(versions, <span class="kw-2">*</span>vid), <span class="kw-2">*</span>vid));
+<a href=#257 id=257 data-nosnippet>257</a>    <span class="kw">let </span>persisted = version_ids.iter().any(|vid| {
+<a href=#258 id=258 data-nosnippet>258</a>        versions
+<a href=#259 id=259 data-nosnippet>259</a>            .get(vid)
+<a href=#260 id=260 data-nosnippet>260</a>            .is_some_and(|v| v.prev_version().is_some() || v.next_version().is_some())
+<a href=#261 id=261 data-nosnippet>261</a>    });
+<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">if </span>!persisted {
+<a href=#263 id=263 data-nosnippet>263</a>        link_legacy(versions, <span class="kw-2">&amp;</span>version_ids);
+<a href=#264 id=264 data-nosnippet>264</a>        close_legacy_tx(versions, <span class="kw-2">&amp;</span>version_ids);
+<a href=#265 id=265 data-nosnippet>265</a>    }
+<a href=#266 id=266 data-nosnippet>266</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>last) = version_ids.last() <span class="kw">else </span>{
+<a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">return</span>;
+<a href=#268 id=268 data-nosnippet>268</a>    };
+<a href=#269 id=269 data-nosnippet>269</a>    <span class="kw">let </span>head = <span class="kw">if </span>persisted {
+<a href=#270 id=270 data-nosnippet>270</a>        find_head(versions, <span class="kw-2">&amp;</span>version_ids, last)
+<a href=#271 id=271 data-nosnippet>271</a>    } <span class="kw">else </span>{
+<a href=#272 id=272 data-nosnippet>272</a>        last
+<a href=#273 id=273 data-nosnippet>273</a>    };
+<a href=#274 id=274 data-nosnippet>274</a>    heads.insert(id, head);
+<a href=#275 id=275 data-nosnippet>275</a>    since_anchor.insert(id, count_since_anchor(versions, head));
+<a href=#276 id=276 data-nosnippet>276</a>}
+<a href=#277 id=277 data-nosnippet>277</a>
+<a href=#278 id=278 data-nosnippet>278</a><span class="doccomment">/// The transaction-time start of a version, or `TIMESTAMP_MAX` if missing.
+<a href=#279 id=279 data-nosnippet>279</a></span><span class="kw">fn </span>tx_start&lt;V: EntityVersion&gt;(versions: <span class="kw-2">&amp;</span>FastHashMap&lt;VersionId, V&gt;, vid: VersionId) -&gt; Timestamp {
+<a href=#280 id=280 data-nosnippet>280</a>    versions
+<a href=#281 id=281 data-nosnippet>281</a>        .get(<span class="kw-2">&amp;</span>vid)
+<a href=#282 id=282 data-nosnippet>282</a>        .map_or(TIMESTAMP_MAX, |v| v.temporal().transaction_time().start())
+<a href=#283 id=283 data-nosnippet>283</a>}
+<a href=#284 id=284 data-nosnippet>284</a>
+<a href=#285 id=285 data-nosnippet>285</a><span class="doccomment">/// Set the prev/next links of a sorted legacy chain.
+<a href=#286 id=286 data-nosnippet>286</a>///
+<a href=#287 id=287 data-nosnippet>287</a>/// The caller calls this only when no version has a link. The `is_none`
+<a href=#288 id=288 data-nosnippet>288</a>/// checks are defensive: they never overwrite a restored link.
+<a href=#289 id=289 data-nosnippet>289</a></span><span class="kw">fn </span>link_legacy&lt;V: EntityVersion&gt;(versions: <span class="kw-2">&amp;mut </span>FastHashMap&lt;VersionId, V&gt;, sorted: <span class="kw-2">&amp;</span>[VersionId]) {
+<a href=#290 id=290 data-nosnippet>290</a>    <span class="kw">for </span>(i, vid) <span class="kw">in </span>sorted.iter().enumerate() {
+<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span>prev = i.checked_sub(<span class="number">1</span>).map(|p| sorted[p]);
+<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span>next = sorted.get(i + <span class="number">1</span>).copied();
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(version) = versions.get_mut(vid) {
+<a href=#294 id=294 data-nosnippet>294</a>            <span class="kw">if </span>version.prev_version().is_none() {
+<a href=#295 id=295 data-nosnippet>295</a>                version.set_prev_version(prev);
+<a href=#296 id=296 data-nosnippet>296</a>            }
+<a href=#297 id=297 data-nosnippet>297</a>            <span class="kw">if </span>version.next_version().is_none() {
+<a href=#298 id=298 data-nosnippet>298</a>                version.set_next_version(next);
+<a href=#299 id=299 data-nosnippet>299</a>            }
+<a href=#300 id=300 data-nosnippet>300</a>        }
+<a href=#301 id=301 data-nosnippet>301</a>    }
+<a href=#302 id=302 data-nosnippet>302</a>}
+<a href=#303 id=303 data-nosnippet>303</a>
+<a href=#304 id=304 data-nosnippet>304</a><span class="doccomment">/// Close the transaction time of each non-last version of a sorted legacy
+<a href=#305 id=305 data-nosnippet>305</a>/// chain at the next version's start.
+<a href=#306 id=306 data-nosnippet>306</a>///
+<a href=#307 id=307 data-nosnippet>307</a>/// Legacy files store only the start, so every end is `TIMESTAMP_MAX`. A
+<a href=#308 id=308 data-nosnippet>308</a>/// version whose successor starts at the same time stays open: a
+<a href=#309 id=309 data-nosnippet>309</a>/// zero-width `[T, T)` interval is not valid.
+<a href=#310 id=310 data-nosnippet>310</a></span><span class="kw">fn </span>close_legacy_tx&lt;V: EntityVersion&gt;(
+<a href=#311 id=311 data-nosnippet>311</a>    versions: <span class="kw-2">&amp;mut </span>FastHashMap&lt;VersionId, V&gt;,
+<a href=#312 id=312 data-nosnippet>312</a>    sorted: <span class="kw-2">&amp;</span>[VersionId],
+<a href=#313 id=313 data-nosnippet>313</a>) {
+<a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">for </span>pair <span class="kw">in </span>sorted.windows(<span class="number">2</span>) {
+<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">let </span>next_start = tx_start(versions, pair[<span class="number">1</span>]);
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(version) = versions.get_mut(<span class="kw-2">&amp;</span>pair[<span class="number">0</span>])
+<a href=#317 id=317 data-nosnippet>317</a>            &amp;&amp; version.temporal().transaction_time().is_current()
+<a href=#318 id=318 data-nosnippet>318</a>            &amp;&amp; next_start &gt; version.temporal().transaction_time().start()
+<a href=#319 id=319 data-nosnippet>319</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Ok</span>(closed) = version.temporal().close_transaction_time(next_start)
+<a href=#320 id=320 data-nosnippet>320</a>        {
+<a href=#321 id=321 data-nosnippet>321</a>            <span class="kw-2">*</span>version.temporal_mut() = closed;
+<a href=#322 id=322 data-nosnippet>322</a>        }
+<a href=#323 id=323 data-nosnippet>323</a>    }
+<a href=#324 id=324 data-nosnippet>324</a>}
+<a href=#325 id=325 data-nosnippet>325</a>
+<a href=#326 id=326 data-nosnippet>326</a><span class="doccomment">/// Find the head of a chain with persisted links. `last` is the last version
+<a href=#327 id=327 data-nosnippet>327</a>/// of `sorted`.
+<a href=#328 id=328 data-nosnippet>328</a>///
+<a href=#329 id=329 data-nosnippet>329</a>/// One transaction can write more than one version, and a flush can move a
+<a href=#330 id=330 data-nosnippet>330</a>/// version from between them to the cold tier. The links then end at a version
+<a href=#331 id=331 data-nosnippet>331</a>/// that has a successor and is not the head. The head never leaves memory, and
+<a href=#332 id=332 data-nosnippet>332</a>/// it is the only version with no successor.
+<a href=#333 id=333 data-nosnippet>333</a></span><span class="kw">fn </span>find_head&lt;V: EntityVersion&gt;(
+<a href=#334 id=334 data-nosnippet>334</a>    versions: <span class="kw-2">&amp;</span>FastHashMap&lt;VersionId, V&gt;,
+<a href=#335 id=335 data-nosnippet>335</a>    sorted: <span class="kw-2">&amp;</span>[VersionId],
+<a href=#336 id=336 data-nosnippet>336</a>    last: VersionId,
+<a href=#337 id=337 data-nosnippet>337</a>) -&gt; VersionId {
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">let </span>has_no_next = |vid: <span class="kw-2">&amp;</span>VersionId| {
+<a href=#339 id=339 data-nosnippet>339</a>        versions
+<a href=#340 id=340 data-nosnippet>340</a>            .get(vid)
+<a href=#341 id=341 data-nosnippet>341</a>            .is_some_and(|v| v.next_version().is_none())
+<a href=#342 id=342 data-nosnippet>342</a>    };
+<a href=#343 id=343 data-nosnippet>343</a>    <span class="kw">let </span>end = follow_next(versions, last, sorted.len());
+<a href=#344 id=344 data-nosnippet>344</a>    <span class="kw">if </span>has_no_next(<span class="kw-2">&amp;</span>end) {
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw">return </span>end;
+<a href=#346 id=346 data-nosnippet>346</a>    }
+<a href=#347 id=347 data-nosnippet>347</a>    sorted
+<a href=#348 id=348 data-nosnippet>348</a>        .iter()
+<a href=#349 id=349 data-nosnippet>349</a>        .rev()
+<a href=#350 id=350 data-nosnippet>350</a>        .copied()
+<a href=#351 id=351 data-nosnippet>351</a>        .find(has_no_next)
+<a href=#352 id=352 data-nosnippet>352</a>        .unwrap_or(end)
+<a href=#353 id=353 data-nosnippet>353</a>}
+<a href=#354 id=354 data-nosnippet>354</a>
+<a href=#355 id=355 data-nosnippet>355</a><span class="doccomment">/// Follow `next_version` links from `start` to the end of the chain. Stops
+<a href=#356 id=356 data-nosnippet>356</a>/// after `limit` steps, so a link cycle cannot loop forever.
+<a href=#357 id=357 data-nosnippet>357</a></span><span class="kw">fn </span>follow_next&lt;V: EntityVersion&gt;(
+<a href=#358 id=358 data-nosnippet>358</a>    versions: <span class="kw-2">&amp;</span>FastHashMap&lt;VersionId, V&gt;,
+<a href=#359 id=359 data-nosnippet>359</a>    start: VersionId,
+<a href=#360 id=360 data-nosnippet>360</a>    limit: usize,
+<a href=#361 id=361 data-nosnippet>361</a>) -&gt; VersionId {
+<a href=#362 id=362 data-nosnippet>362</a>    <span class="kw">let </span><span class="kw-2">mut </span>head = start;
+<a href=#363 id=363 data-nosnippet>363</a>    <span class="kw">for _ in </span><span class="number">0</span>..limit {
+<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">match </span>versions.get(<span class="kw-2">&amp;</span>head).and_then(EntityVersion::next_version) {
+<a href=#365 id=365 data-nosnippet>365</a>            <span class="prelude-val">Some</span>(next) <span class="kw">if </span>versions.contains_key(<span class="kw-2">&amp;</span>next) =&gt; head = next,
+<a href=#366 id=366 data-nosnippet>366</a>            <span class="kw">_ </span>=&gt; <span class="kw">break</span>,
+<a href=#367 id=367 data-nosnippet>367</a>        }
+<a href=#368 id=368 data-nosnippet>368</a>    }
+<a href=#369 id=369 data-nosnippet>369</a>    head
+<a href=#370 id=370 data-nosnippet>370</a>}
+<a href=#371 id=371 data-nosnippet>371</a>
+<a href=#372 id=372 data-nosnippet>372</a><span class="doccomment">/// The count for a chain whose anchor is not in memory. The next version is
+<a href=#373 id=373 data-nosnippet>373</a>/// then an anchor, whatever the interval is.
+<a href=#374 id=374 data-nosnippet>374</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const </span>ANCHOR_NOT_HOT: usize = usize::MAX - <span class="number">1</span>;
+<a href=#375 id=375 data-nosnippet>375</a>
+<a href=#376 id=376 data-nosnippet>376</a><span class="doccomment">/// Count the versions from `head` back to the nearest anchor. Stops after
+<a href=#377 id=377 data-nosnippet>377</a>/// each version once, so a link cycle cannot loop forever.
+<a href=#378 id=378 data-nosnippet>378</a>///
+<a href=#379 id=379 data-nosnippet>379</a>/// Returns [`ANCHOR_NOT_HOT`] if the chain leaves `versions` before the
+<a href=#380 id=380 data-nosnippet>380</a>/// anchor: the rest is in the cold tier, and its length is unknown.
+<a href=#381 id=381 data-nosnippet>381</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>count_since_anchor&lt;V: EntityVersion&gt;(
+<a href=#382 id=382 data-nosnippet>382</a>    versions: <span class="kw-2">&amp;</span>FastHashMap&lt;VersionId, V&gt;,
+<a href=#383 id=383 data-nosnippet>383</a>    head: VersionId,
+<a href=#384 id=384 data-nosnippet>384</a>) -&gt; usize {
+<a href=#385 id=385 data-nosnippet>385</a>    <span class="kw">let </span><span class="kw-2">mut </span>count = <span class="number">0</span>;
+<a href=#386 id=386 data-nosnippet>386</a>    <span class="kw">let </span><span class="kw-2">mut </span>current = head;
+<a href=#387 id=387 data-nosnippet>387</a>    <span class="kw">while </span>count &lt; versions.len() {
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(version) = versions.get(<span class="kw-2">&amp;</span>current) <span class="kw">else </span>{
+<a href=#389 id=389 data-nosnippet>389</a>            <span class="kw">return if </span>current == head { <span class="number">0 </span>} <span class="kw">else </span>{ ANCHOR_NOT_HOT };
+<a href=#390 id=390 data-nosnippet>390</a>        };
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">if </span>version.is_anchor() {
+<a href=#392 id=392 data-nosnippet>392</a>            <span class="kw">return </span>count;
+<a href=#393 id=393 data-nosnippet>393</a>        }
+<a href=#394 id=394 data-nosnippet>394</a>        count += <span class="number">1</span>;
+<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">match </span>version.prev_version() {
+<a href=#396 id=396 data-nosnippet>396</a>            <span class="prelude-val">Some</span>(prev) =&gt; current = prev,
+<a href=#397 id=397 data-nosnippet>397</a>            <span class="prelude-val">None </span>=&gt; <span class="kw">break</span>,
+<a href=#398 id=398 data-nosnippet>398</a>        }
+<a href=#399 id=399 data-nosnippet>399</a>    }
+<a href=#400 id=400 data-nosnippet>400</a>    count
+<a href=#401 id=401 data-nosnippet>401</a>}
+<a href=#402 id=402 data-nosnippet>402</a>
+<a href=#403 id=403 data-nosnippet>403</a><span class="attr">#[cfg(test)]
+<a href=#404 id=404 data-nosnippet>404</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

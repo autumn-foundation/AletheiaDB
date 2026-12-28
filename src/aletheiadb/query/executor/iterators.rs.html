@@ -880,7 +880,7 @@
 <a href=#880 id=880 data-nosnippet>880</a>
 <a href=#881 id=881 data-nosnippet>881</a>    <span class="comment">// Step 2: Get the version metadata (also validates the invariant that
 <a href=#882 id=882 data-nosnippet>882</a>    // find_node_version_at_time only returns existing version IDs)
-<a href=#883 id=883 data-nosnippet>883</a>    </span><span class="kw">let </span>version = historical.get_node_version(version_id).ok_or(
+<a href=#883 id=883 data-nosnippet>883</a>    </span><span class="kw">let </span>version = historical.node_version_any_tier(version_id).ok_or(
 <a href=#884 id=884 data-nosnippet>884</a>        <span class="kw">crate</span>::core::error::TemporalError::VersionNotFound(version_id),
 <a href=#885 id=885 data-nosnippet>885</a>    )<span class="question-mark">?</span>;
 <a href=#886 id=886 data-nosnippet>886</a>
@@ -1928,7 +1928,7 @@
 <a href=#1928 id=1928 data-nosnippet>1928</a>        <span class="comment">// `outgoing` tells which endpoint of the edge is `node_id`.
 <a href=#1929 id=1929 data-nosnippet>1929</a>        </span><span class="kw">let </span>hop = |edge_id: EdgeId, outgoing: bool| -&gt; <span class="prelude-ty">Option</span>&lt;(NodeId, EdgeId)&gt; {
 <a href=#1930 id=1930 data-nosnippet>1930</a>            <span class="kw">let </span>version_id = historical.find_edge_version_at_time(edge_id, valid_time, tx_time)<span class="question-mark">?</span>;
-<a href=#1931 id=1931 data-nosnippet>1931</a>            <span class="kw">let </span>version = historical.get_edge_version(version_id)<span class="question-mark">?</span>;
+<a href=#1931 id=1931 data-nosnippet>1931</a>            <span class="kw">let </span>version = historical.edge_version_any_tier(version_id)<span class="question-mark">?</span>;
 <a href=#1932 id=1932 data-nosnippet>1932</a>            <span class="kw">let </span>far = <span class="kw">if </span>outgoing {
 <a href=#1933 id=1933 data-nosnippet>1933</a>                version.target
 <a href=#1934 id=1934 data-nosnippet>1934</a>            } <span class="kw">else </span>{

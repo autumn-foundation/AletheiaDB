@@ -666,11 +666,11 @@
 <a href=#666 id=666 data-nosnippet>666</a>            .iter()
 <a href=#667 id=667 data-nosnippet>667</a>            .filter_map(|<span class="kw-2">&amp;</span>version| {
 <a href=#668 id=668 data-nosnippet>668</a>                <span class="kw">let </span>entity = historical
-<a href=#669 id=669 data-nosnippet>669</a>                    .get_node_version(version)
+<a href=#669 id=669 data-nosnippet>669</a>                    .node_version_any_tier(version)
 <a href=#670 id=670 data-nosnippet>670</a>                    .map(|v| EntityId::Node(v.node_id))
 <a href=#671 id=671 data-nosnippet>671</a>                    .or_else(|| {
 <a href=#672 id=672 data-nosnippet>672</a>                        historical
-<a href=#673 id=673 data-nosnippet>673</a>                            .get_edge_version(version)
+<a href=#673 id=673 data-nosnippet>673</a>                            .edge_version_any_tier(version)
 <a href=#674 id=674 data-nosnippet>674</a>                            .map(|v| EntityId::Edge(v.edge_id))
 <a href=#675 id=675 data-nosnippet>675</a>                    })<span class="question-mark">?</span>;
 <a href=#676 id=676 data-nosnippet>676</a>                <span class="prelude-val">Some</span>(LineageRef::new(entity, version))

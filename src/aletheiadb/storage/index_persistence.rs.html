@@ -96,249 +96,253 @@
 <a href=#96 id=96 data-nosnippet>96</a><span class="kw">pub mod </span>strings;
 <a href=#97 id=97 data-nosnippet>97</a><span class="kw">pub mod </span>temporal;
 <a href=#98 id=98 data-nosnippet>98</a><span class="kw">pub mod </span>temporal_adjacency;
-<a href=#99 id=99 data-nosnippet>99</a><span class="doccomment">/// Persistence mutation tracking.
-<a href=#100 id=100 data-nosnippet>100</a></span><span class="kw">pub mod </span>tracker;
-<a href=#101 id=101 data-nosnippet>101</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#102 id=102 data-nosnippet>102</a></span><span class="kw">pub mod </span>vector;
-<a href=#103 id=103 data-nosnippet>103</a><span class="doccomment">/// Background persistence worker thread.
-<a href=#104 id=104 data-nosnippet>104</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#105 id=105 data-nosnippet>105</a></span><span class="kw">pub mod </span>worker;
-<a href=#106 id=106 data-nosnippet>106</a>
-<a href=#107 id=107 data-nosnippet>107</a><span class="attr">#[cfg(test)]
-<a href=#108 id=108 data-nosnippet>108</a></span><span class="kw">mod </span>manifest_consistency_tests;
-<a href=#109 id=109 data-nosnippet>109</a>
-<a href=#110 id=110 data-nosnippet>110</a><span class="kw">pub use </span>api::{
-<a href=#111 id=111 data-nosnippet>111</a>    IndexStatus, PersistenceConfig, PersistenceStats, PersistenceStatus, VectorIndexStatus,
-<a href=#112 id=112 data-nosnippet>112</a>};
-<a href=#113 id=113 data-nosnippet>113</a><span class="kw">pub use </span>error::{IndexPersistenceError, <span class="prelude-ty">Result</span>};
-<a href=#114 id=114 data-nosnippet>114</a><span class="kw">pub use </span>formats::<span class="kw-2">*</span>;
-<a href=#115 id=115 data-nosnippet>115</a><span class="kw">pub use </span>loader::IndexPersistenceManager;
-<a href=#116 id=116 data-nosnippet>116</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#117 id=117 data-nosnippet>117</a></span><span class="kw">use </span>rayon::prelude::<span class="kw-2">*</span>;
-<a href=#118 id=118 data-nosnippet>118</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#119 id=119 data-nosnippet>119</a></span><span class="kw">pub use </span>reencrypt::{IndexKeyRotation, RotationError, RotationProgress, RotationStatus};
-<a href=#120 id=120 data-nosnippet>120</a>
-<a href=#121 id=121 data-nosnippet>121</a><span class="doccomment">/// Current manifest format version.
-<a href=#122 id=122 data-nosnippet>122</a>///
-<a href=#123 id=123 data-nosnippet>123</a>/// Version history:
-<a href=#124 id=124 data-nosnippet>124</a>/// - **1 -&gt; 2** (Issue #3224): `NodeVersionEntry`/`EdgeVersionEntry` gained an
-<a href=#125 id=125 data-nosnippet>125</a>///   optional `provenance` field.
-<a href=#126 id=126 data-nosnippet>126</a>/// - **2 -&gt; 3** (Issue #3350): `PersistedProvenance` gained an optional
-<a href=#127 id=127 data-nosnippet>127</a>///   `principal` field (authenticated-principal provenance).
-<a href=#128 id=128 data-nosnippet>128</a>/// - **3 -&gt; 4** (Issue #3387): `NodeVersionEntry`/`EdgeVersionEntry` gained
-<a href=#129 id=129 data-nosnippet>129</a>///   `tx_end`/`tx_end_logical` (transaction-time interval closure) and
-<a href=#130 id=130 data-nosnippet>130</a>///   `prev_version`/`next_version` (version chain links), so checkpoint
-<a href=#131 id=131 data-nosnippet>131</a>///   restore round-trips full bi-temporal state without WAL replay.
-<a href=#132 id=132 data-nosnippet>132</a>///
-<a href=#133 id=133 data-nosnippet>133</a>/// Since `bitcode` is positional, files written at older versions can no
-<a href=#134 id=134 data-nosnippet>134</a>/// longer decode directly as the current structs; see
-<a href=#135 id=135 data-nosnippet>135</a>/// `temporal::load_temporal_index` for the legacy fallbacks
-<a href=#136 id=136 data-nosnippet>136</a>/// (`formats::legacy_v1`, `formats::legacy_v2`, `formats::legacy_v3`).
-<a href=#137 id=137 data-nosnippet>137</a></span><span class="kw">pub const </span>MANIFEST_VERSION: u16 = <span class="number">4</span>;
-<a href=#138 id=138 data-nosnippet>138</a>
-<a href=#139 id=139 data-nosnippet>139</a><span class="doccomment">/// Magic bytes for manifest files.
-<a href=#140 id=140 data-nosnippet>140</a></span><span class="kw">pub const </span>MANIFEST_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GIDX"</span>;
-<a href=#141 id=141 data-nosnippet>141</a>
-<a href=#142 id=142 data-nosnippet>142</a><span class="doccomment">/// Magic bytes for string interner files.
-<a href=#143 id=143 data-nosnippet>143</a></span><span class="kw">pub const </span>INTERNER_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GSTR"</span>;
-<a href=#144 id=144 data-nosnippet>144</a>
-<a href=#145 id=145 data-nosnippet>145</a><span class="doccomment">/// Magic bytes for graph index files.
-<a href=#146 id=146 data-nosnippet>146</a></span><span class="kw">pub const </span>GRAPH_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GGRP"</span>;
-<a href=#147 id=147 data-nosnippet>147</a>
-<a href=#148 id=148 data-nosnippet>148</a><span class="doccomment">/// Magic bytes for graph delta files.
-<a href=#149 id=149 data-nosnippet>149</a></span><span class="kw">pub const </span>DELTA_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GDLT"</span>;
-<a href=#150 id=150 data-nosnippet>150</a>
-<a href=#151 id=151 data-nosnippet>151</a><span class="doccomment">/// Magic bytes for temporal index files.
-<a href=#152 id=152 data-nosnippet>152</a></span><span class="kw">pub const </span>TEMPORAL_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GTMP"</span>;
-<a href=#153 id=153 data-nosnippet>153</a>
-<a href=#154 id=154 data-nosnippet>154</a><span class="doccomment">/// Magic bytes for temporal adjacency index files.
-<a href=#155 id=155 data-nosnippet>155</a></span><span class="kw">pub const </span>TEMPORAL_ADJACENCY_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GTAJ"</span>;
-<a href=#156 id=156 data-nosnippet>156</a>
-<a href=#157 id=157 data-nosnippet>157</a><span class="doccomment">/// Magic bytes for vector metadata files.
-<a href=#158 id=158 data-nosnippet>158</a></span><span class="kw">pub const </span>VECTOR_META_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GVEC"</span>;
-<a href=#159 id=159 data-nosnippet>159</a>
-<a href=#160 id=160 data-nosnippet>160</a><span class="comment">// There is no limit on the size of an index file or on what it holds. The
-<a href=#161 id=161 data-nosnippet>161</a>// database wrote these files itself, and a limit that only the load knows turns
-<a href=#162 id=162 data-nosnippet>162</a>// a store that closed without an error into one that does not open (ADR-0085).
+<a href=#99 id=99 data-nosnippet>99</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">mod </span>texts;
+<a href=#100 id=100 data-nosnippet>100</a><span class="doccomment">/// Persistence mutation tracking.
+<a href=#101 id=101 data-nosnippet>101</a></span><span class="kw">pub mod </span>tracker;
+<a href=#102 id=102 data-nosnippet>102</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#103 id=103 data-nosnippet>103</a></span><span class="kw">pub mod </span>vector;
+<a href=#104 id=104 data-nosnippet>104</a><span class="doccomment">/// Background persistence worker thread.
+<a href=#105 id=105 data-nosnippet>105</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#106 id=106 data-nosnippet>106</a></span><span class="kw">pub mod </span>worker;
+<a href=#107 id=107 data-nosnippet>107</a>
+<a href=#108 id=108 data-nosnippet>108</a><span class="attr">#[cfg(test)]
+<a href=#109 id=109 data-nosnippet>109</a></span><span class="kw">mod </span>manifest_consistency_tests;
+<a href=#110 id=110 data-nosnippet>110</a>
+<a href=#111 id=111 data-nosnippet>111</a><span class="kw">pub use </span>api::{
+<a href=#112 id=112 data-nosnippet>112</a>    IndexStatus, PersistenceConfig, PersistenceStats, PersistenceStatus, VectorIndexStatus,
+<a href=#113 id=113 data-nosnippet>113</a>};
+<a href=#114 id=114 data-nosnippet>114</a><span class="kw">pub use </span>error::{IndexPersistenceError, <span class="prelude-ty">Result</span>};
+<a href=#115 id=115 data-nosnippet>115</a><span class="kw">pub use </span>formats::<span class="kw-2">*</span>;
+<a href=#116 id=116 data-nosnippet>116</a><span class="kw">pub use </span>loader::IndexPersistenceManager;
+<a href=#117 id=117 data-nosnippet>117</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#118 id=118 data-nosnippet>118</a></span><span class="kw">use </span>rayon::prelude::<span class="kw-2">*</span>;
+<a href=#119 id=119 data-nosnippet>119</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#120 id=120 data-nosnippet>120</a></span><span class="kw">pub use </span>reencrypt::{IndexKeyRotation, RotationError, RotationProgress, RotationStatus};
+<a href=#121 id=121 data-nosnippet>121</a>
+<a href=#122 id=122 data-nosnippet>122</a><span class="doccomment">/// Current manifest format version.
+<a href=#123 id=123 data-nosnippet>123</a>///
+<a href=#124 id=124 data-nosnippet>124</a>/// Version history:
+<a href=#125 id=125 data-nosnippet>125</a>/// - **1 -&gt; 2** (Issue #3224): `NodeVersionEntry`/`EdgeVersionEntry` gained an
+<a href=#126 id=126 data-nosnippet>126</a>///   optional `provenance` field.
+<a href=#127 id=127 data-nosnippet>127</a>/// - **2 -&gt; 3** (Issue #3350): `PersistedProvenance` gained an optional
+<a href=#128 id=128 data-nosnippet>128</a>///   `principal` field (authenticated-principal provenance).
+<a href=#129 id=129 data-nosnippet>129</a>/// - **3 -&gt; 4** (Issue #3387): `NodeVersionEntry`/`EdgeVersionEntry` gained
+<a href=#130 id=130 data-nosnippet>130</a>///   `tx_end`/`tx_end_logical` (transaction-time interval closure) and
+<a href=#131 id=131 data-nosnippet>131</a>///   `prev_version`/`next_version` (version chain links), so checkpoint
+<a href=#132 id=132 data-nosnippet>132</a>///   restore round-trips full bi-temporal state without WAL replay.
+<a href=#133 id=133 data-nosnippet>133</a>/// - **4 -&gt; 5** (ADR-0089): graph and temporal index files gained `texts`, the
+<a href=#134 id=134 data-nosnippet>134</a>///   text of their string properties. Before, that text was in the string
+<a href=#135 id=135 data-nosnippet>135</a>///   table of the directory, which stays in memory.
+<a href=#136 id=136 data-nosnippet>136</a>///
+<a href=#137 id=137 data-nosnippet>137</a>/// Since `bitcode` is positional, files written at older versions can no
+<a href=#138 id=138 data-nosnippet>138</a>/// longer decode directly as the current structs; see
+<a href=#139 id=139 data-nosnippet>139</a>/// `temporal::load_temporal_index` for the legacy fallbacks
+<a href=#140 id=140 data-nosnippet>140</a>/// (`formats::legacy_v1` to `formats::legacy_v4`).
+<a href=#141 id=141 data-nosnippet>141</a></span><span class="kw">pub const </span>MANIFEST_VERSION: u16 = <span class="number">5</span>;
+<a href=#142 id=142 data-nosnippet>142</a>
+<a href=#143 id=143 data-nosnippet>143</a><span class="doccomment">/// Magic bytes for manifest files.
+<a href=#144 id=144 data-nosnippet>144</a></span><span class="kw">pub const </span>MANIFEST_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GIDX"</span>;
+<a href=#145 id=145 data-nosnippet>145</a>
+<a href=#146 id=146 data-nosnippet>146</a><span class="doccomment">/// Magic bytes for string interner files.
+<a href=#147 id=147 data-nosnippet>147</a></span><span class="kw">pub const </span>INTERNER_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GSTR"</span>;
+<a href=#148 id=148 data-nosnippet>148</a>
+<a href=#149 id=149 data-nosnippet>149</a><span class="doccomment">/// Magic bytes for graph index files.
+<a href=#150 id=150 data-nosnippet>150</a></span><span class="kw">pub const </span>GRAPH_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GGRP"</span>;
+<a href=#151 id=151 data-nosnippet>151</a>
+<a href=#152 id=152 data-nosnippet>152</a><span class="doccomment">/// Magic bytes for graph delta files.
+<a href=#153 id=153 data-nosnippet>153</a></span><span class="kw">pub const </span>DELTA_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GDLT"</span>;
+<a href=#154 id=154 data-nosnippet>154</a>
+<a href=#155 id=155 data-nosnippet>155</a><span class="doccomment">/// Magic bytes for temporal index files.
+<a href=#156 id=156 data-nosnippet>156</a></span><span class="kw">pub const </span>TEMPORAL_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GTMP"</span>;
+<a href=#157 id=157 data-nosnippet>157</a>
+<a href=#158 id=158 data-nosnippet>158</a><span class="doccomment">/// Magic bytes for temporal adjacency index files.
+<a href=#159 id=159 data-nosnippet>159</a></span><span class="kw">pub const </span>TEMPORAL_ADJACENCY_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GTAJ"</span>;
+<a href=#160 id=160 data-nosnippet>160</a>
+<a href=#161 id=161 data-nosnippet>161</a><span class="doccomment">/// Magic bytes for vector metadata files.
+<a href=#162 id=162 data-nosnippet>162</a></span><span class="kw">pub const </span>VECTOR_META_MAGIC: [u8; <span class="number">4</span>] = <span class="kw-2">*</span><span class="string">b"GVEC"</span>;
 <a href=#163 id=163 data-nosnippet>163</a>
-<a href=#164 id=164 data-nosnippet>164</a></span><span class="doccomment">/// Maximum vector dimension (DoS protection).
-<a href=#165 id=165 data-nosnippet>165</a>/// 100K dimensions aligns with the documented maximum.
-<a href=#166 id=166 data-nosnippet>166</a>/// At 4 bytes per f32, this is 400KB per vector.
-<a href=#167 id=167 data-nosnippet>167</a></span><span class="kw">pub const </span>MAX_VECTOR_DIMENSIONS: usize = <span class="number">100_000</span>;
-<a href=#168 id=168 data-nosnippet>168</a>
-<a href=#169 id=169 data-nosnippet>169</a><span class="doccomment">/// Atomically write data to a file using write-temp-then-rename pattern.
-<a href=#170 id=170 data-nosnippet>170</a>///
-<a href=#171 id=171 data-nosnippet>171</a>/// This prevents corruption if the process crashes mid-write:
-<a href=#172 id=172 data-nosnippet>172</a>/// 1. Write to `{path}.tmp.{random_suffix}`
-<a href=#173 id=173 data-nosnippet>173</a>/// 2. Sync to disk
-<a href=#174 id=174 data-nosnippet>174</a>/// 3. Rename temp → target (atomic on POSIX, nearly-atomic on Windows)
-<a href=#175 id=175 data-nosnippet>175</a>///
-<a href=#176 id=176 data-nosnippet>176</a>/// # Thread Safety
-<a href=#177 id=177 data-nosnippet>177</a>///
-<a href=#178 id=178 data-nosnippet>178</a>/// Uses a random suffix for the temporary file to allow multiple threads to attempt
-<a href=#179 id=179 data-nosnippet>179</a>/// atomic writes to the same target concurrently (though last writer wins).
-<a href=#180 id=180 data-nosnippet>180</a>/// This prevents race conditions where one thread truncates another thread's
-<a href=#181 id=181 data-nosnippet>181</a>/// temporary file.
-<a href=#182 id=182 data-nosnippet>182</a>///
-<a href=#183 id=183 data-nosnippet>183</a>/// # Errors
-<a href=#184 id=184 data-nosnippet>184</a>///
-<a href=#185 id=185 data-nosnippet>185</a>/// Returns an error if:
-<a href=#186 id=186 data-nosnippet>186</a>/// - Failed to write temp file
-<a href=#187 id=187 data-nosnippet>187</a>/// - Failed to sync to disk
-<a href=#188 id=188 data-nosnippet>188</a>/// - Failed to rename temp to target
-<a href=#189 id=189 data-nosnippet>189</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>atomic_write(path: <span class="kw-2">&amp;</span>std::path::Path, data: <span class="kw-2">&amp;</span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#190 id=190 data-nosnippet>190</a>    <span class="kw">use </span>rand::Rng;
-<a href=#191 id=191 data-nosnippet>191</a>    <span class="kw">use </span>std::fs;
-<a href=#192 id=192 data-nosnippet>192</a>    <span class="kw">use </span>std::io::Write;
-<a href=#193 id=193 data-nosnippet>193</a>
-<a href=#194 id=194 data-nosnippet>194</a>    <span class="comment">// Generate a random suffix to prevent collisions between concurrent writers
-<a href=#195 id=195 data-nosnippet>195</a>    </span><span class="kw">let </span>suffix: u32 = rand::rng().random();
-<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">let </span>extension = <span class="kw">match </span>path.extension() {
-<a href=#197 id=197 data-nosnippet>197</a>        <span class="prelude-val">Some</span>(ext) =&gt; <span class="macro">format!</span>(<span class="string">"{}.{}.tmp"</span>, ext.to_string_lossy(), suffix),
-<a href=#198 id=198 data-nosnippet>198</a>        <span class="prelude-val">None </span>=&gt; <span class="macro">format!</span>(<span class="string">"{suffix}.tmp"</span>),
-<a href=#199 id=199 data-nosnippet>199</a>    };
-<a href=#200 id=200 data-nosnippet>200</a>
-<a href=#201 id=201 data-nosnippet>201</a>    <span class="comment">// Write to temporary file with unique name
-<a href=#202 id=202 data-nosnippet>202</a>    </span><span class="kw">let </span>temp_path = path.with_extension(extension);
-<a href=#203 id=203 data-nosnippet>203</a>    <span class="kw">let </span><span class="kw-2">mut </span>file = fs::File::create(<span class="kw-2">&amp;</span>temp_path)<span class="question-mark">?</span>;
-<a href=#204 id=204 data-nosnippet>204</a>    file.write_all(data)<span class="question-mark">?</span>;
-<a href=#205 id=205 data-nosnippet>205</a>    file.sync_all()<span class="question-mark">?</span>; <span class="comment">// Ensure data is on disk
-<a href=#206 id=206 data-nosnippet>206</a>
-<a href=#207 id=207 data-nosnippet>207</a>    // Atomically replace target with temp
-<a href=#208 id=208 data-nosnippet>208</a>    </span>fs::rename(<span class="kw-2">&amp;</span>temp_path, path)<span class="question-mark">?</span>;
-<a href=#209 id=209 data-nosnippet>209</a>
-<a href=#210 id=210 data-nosnippet>210</a>    <span class="comment">// Durably persist the rename itself: without an fsync of the containing
-<a href=#211 id=211 data-nosnippet>211</a>    // directory, a crash after the rename can lose the new directory entry even
-<a href=#212 id=212 data-nosnippet>212</a>    // though the file's data was fsync'd, resurrecting the old target or leaving
-<a href=#213 id=213 data-nosnippet>213</a>    // no target at all (Issue #488 P0.2). Best-effort: a directory that cannot
-<a href=#214 id=214 data-nosnippet>214</a>    // be fsync'd (e.g. some network filesystems) must not fail the write.
-<a href=#215 id=215 data-nosnippet>215</a>    </span><span class="kw">crate</span>::core::durable_fs::fsync_parent_dir(path);
-<a href=#216 id=216 data-nosnippet>216</a>
-<a href=#217 id=217 data-nosnippet>217</a>    <span class="prelude-val">Ok</span>(())
-<a href=#218 id=218 data-nosnippet>218</a>}
-<a href=#219 id=219 data-nosnippet>219</a>
-<a href=#220 id=220 data-nosnippet>220</a><span class="doccomment">/// Load graph, temporal, and vector indexes in parallel for faster startup.
-<a href=#221 id=221 data-nosnippet>221</a>///
-<a href=#222 id=222 data-nosnippet>222</a>/// This function spawns threads to load all three index types concurrently,
-<a href=#223 id=223 data-nosnippet>223</a>/// reducing startup time for databases with large indexes.
-<a href=#224 id=224 data-nosnippet>224</a>///
-<a href=#225 id=225 data-nosnippet>225</a>/// # Arguments
-<a href=#226 id=226 data-nosnippet>226</a>///
-<a href=#227 id=227 data-nosnippet>227</a>/// * `graph_path` - Path to the graph index file
-<a href=#228 id=228 data-nosnippet>228</a>/// * `temporal_path` - Optional path to the temporal index file
-<a href=#229 id=229 data-nosnippet>229</a>/// * `vector_paths` - Optional vector of vector index paths (meta, mappings, snapshots)
+<a href=#164 id=164 data-nosnippet>164</a><span class="comment">// There is no limit on the size of an index file or on what it holds. The
+<a href=#165 id=165 data-nosnippet>165</a>// database wrote these files itself, and a limit that only the load knows turns
+<a href=#166 id=166 data-nosnippet>166</a>// a store that closed without an error into one that does not open (ADR-0085).
+<a href=#167 id=167 data-nosnippet>167</a>
+<a href=#168 id=168 data-nosnippet>168</a></span><span class="doccomment">/// Maximum vector dimension (DoS protection).
+<a href=#169 id=169 data-nosnippet>169</a>/// 100K dimensions aligns with the documented maximum.
+<a href=#170 id=170 data-nosnippet>170</a>/// At 4 bytes per f32, this is 400KB per vector.
+<a href=#171 id=171 data-nosnippet>171</a></span><span class="kw">pub const </span>MAX_VECTOR_DIMENSIONS: usize = <span class="number">100_000</span>;
+<a href=#172 id=172 data-nosnippet>172</a>
+<a href=#173 id=173 data-nosnippet>173</a><span class="doccomment">/// Atomically write data to a file using write-temp-then-rename pattern.
+<a href=#174 id=174 data-nosnippet>174</a>///
+<a href=#175 id=175 data-nosnippet>175</a>/// This prevents corruption if the process crashes mid-write:
+<a href=#176 id=176 data-nosnippet>176</a>/// 1. Write to `{path}.tmp.{random_suffix}`
+<a href=#177 id=177 data-nosnippet>177</a>/// 2. Sync to disk
+<a href=#178 id=178 data-nosnippet>178</a>/// 3. Rename temp → target (atomic on POSIX, nearly-atomic on Windows)
+<a href=#179 id=179 data-nosnippet>179</a>///
+<a href=#180 id=180 data-nosnippet>180</a>/// # Thread Safety
+<a href=#181 id=181 data-nosnippet>181</a>///
+<a href=#182 id=182 data-nosnippet>182</a>/// Uses a random suffix for the temporary file to allow multiple threads to attempt
+<a href=#183 id=183 data-nosnippet>183</a>/// atomic writes to the same target concurrently (though last writer wins).
+<a href=#184 id=184 data-nosnippet>184</a>/// This prevents race conditions where one thread truncates another thread's
+<a href=#185 id=185 data-nosnippet>185</a>/// temporary file.
+<a href=#186 id=186 data-nosnippet>186</a>///
+<a href=#187 id=187 data-nosnippet>187</a>/// # Errors
+<a href=#188 id=188 data-nosnippet>188</a>///
+<a href=#189 id=189 data-nosnippet>189</a>/// Returns an error if:
+<a href=#190 id=190 data-nosnippet>190</a>/// - Failed to write temp file
+<a href=#191 id=191 data-nosnippet>191</a>/// - Failed to sync to disk
+<a href=#192 id=192 data-nosnippet>192</a>/// - Failed to rename temp to target
+<a href=#193 id=193 data-nosnippet>193</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>atomic_write(path: <span class="kw-2">&amp;</span>std::path::Path, data: <span class="kw-2">&amp;</span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">use </span>rand::Rng;
+<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">use </span>std::fs;
+<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">use </span>std::io::Write;
+<a href=#197 id=197 data-nosnippet>197</a>
+<a href=#198 id=198 data-nosnippet>198</a>    <span class="comment">// Generate a random suffix to prevent collisions between concurrent writers
+<a href=#199 id=199 data-nosnippet>199</a>    </span><span class="kw">let </span>suffix: u32 = rand::rng().random();
+<a href=#200 id=200 data-nosnippet>200</a>    <span class="kw">let </span>extension = <span class="kw">match </span>path.extension() {
+<a href=#201 id=201 data-nosnippet>201</a>        <span class="prelude-val">Some</span>(ext) =&gt; <span class="macro">format!</span>(<span class="string">"{}.{}.tmp"</span>, ext.to_string_lossy(), suffix),
+<a href=#202 id=202 data-nosnippet>202</a>        <span class="prelude-val">None </span>=&gt; <span class="macro">format!</span>(<span class="string">"{suffix}.tmp"</span>),
+<a href=#203 id=203 data-nosnippet>203</a>    };
+<a href=#204 id=204 data-nosnippet>204</a>
+<a href=#205 id=205 data-nosnippet>205</a>    <span class="comment">// Write to temporary file with unique name
+<a href=#206 id=206 data-nosnippet>206</a>    </span><span class="kw">let </span>temp_path = path.with_extension(extension);
+<a href=#207 id=207 data-nosnippet>207</a>    <span class="kw">let </span><span class="kw-2">mut </span>file = fs::File::create(<span class="kw-2">&amp;</span>temp_path)<span class="question-mark">?</span>;
+<a href=#208 id=208 data-nosnippet>208</a>    file.write_all(data)<span class="question-mark">?</span>;
+<a href=#209 id=209 data-nosnippet>209</a>    file.sync_all()<span class="question-mark">?</span>; <span class="comment">// Ensure data is on disk
+<a href=#210 id=210 data-nosnippet>210</a>
+<a href=#211 id=211 data-nosnippet>211</a>    // Atomically replace target with temp
+<a href=#212 id=212 data-nosnippet>212</a>    </span>fs::rename(<span class="kw-2">&amp;</span>temp_path, path)<span class="question-mark">?</span>;
+<a href=#213 id=213 data-nosnippet>213</a>
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="comment">// Durably persist the rename itself: without an fsync of the containing
+<a href=#215 id=215 data-nosnippet>215</a>    // directory, a crash after the rename can lose the new directory entry even
+<a href=#216 id=216 data-nosnippet>216</a>    // though the file's data was fsync'd, resurrecting the old target or leaving
+<a href=#217 id=217 data-nosnippet>217</a>    // no target at all (Issue #488 P0.2). Best-effort: a directory that cannot
+<a href=#218 id=218 data-nosnippet>218</a>    // be fsync'd (e.g. some network filesystems) must not fail the write.
+<a href=#219 id=219 data-nosnippet>219</a>    </span><span class="kw">crate</span>::core::durable_fs::fsync_parent_dir(path);
+<a href=#220 id=220 data-nosnippet>220</a>
+<a href=#221 id=221 data-nosnippet>221</a>    <span class="prelude-val">Ok</span>(())
+<a href=#222 id=222 data-nosnippet>222</a>}
+<a href=#223 id=223 data-nosnippet>223</a>
+<a href=#224 id=224 data-nosnippet>224</a><span class="doccomment">/// Load graph, temporal, and vector indexes in parallel for faster startup.
+<a href=#225 id=225 data-nosnippet>225</a>///
+<a href=#226 id=226 data-nosnippet>226</a>/// This function spawns threads to load all three index types concurrently,
+<a href=#227 id=227 data-nosnippet>227</a>/// reducing startup time for databases with large indexes.
+<a href=#228 id=228 data-nosnippet>228</a>///
+<a href=#229 id=229 data-nosnippet>229</a>/// # Arguments
 <a href=#230 id=230 data-nosnippet>230</a>///
-<a href=#231 id=231 data-nosnippet>231</a>/// # Returns
-<a href=#232 id=232 data-nosnippet>232</a>///
-<a href=#233 id=233 data-nosnippet>233</a>/// A tuple of (graph_data, temporal_data_option, vector_data_vec)
+<a href=#231 id=231 data-nosnippet>231</a>/// * `graph_path` - Path to the graph index file
+<a href=#232 id=232 data-nosnippet>232</a>/// * `temporal_path` - Optional path to the temporal index file
+<a href=#233 id=233 data-nosnippet>233</a>/// * `vector_paths` - Optional vector of vector index paths (meta, mappings, snapshots)
 <a href=#234 id=234 data-nosnippet>234</a>///
-<a href=#235 id=235 data-nosnippet>235</a>/// # ⚠️ Interner remap required (Issue #3490)
+<a href=#235 id=235 data-nosnippet>235</a>/// # Returns
 <a href=#236 id=236 data-nosnippet>236</a>///
-<a href=#237 id=237 data-nosnippet>237</a>/// This function returns **raw, un-remapped** `GraphIndexData` /
-<a href=#238 id=238 data-nosnippet>238</a>/// `TemporalIndexData`: every embedded `u32` interner id (labels, property
-<a href=#239 id=239 data-nosnippet>239</a>/// keys, string values, delta `removed_keys`) is still in the saved file's
-<a href=#240 id=240 data-nosnippet>240</a>/// id space. It does **not** restore the string interner. Any caller that goes
-<a href=#241 id=241 data-nosnippet>241</a>/// on to resolve those ids MUST first restore the interner (via
-<a href=#242 id=242 data-nosnippet>242</a>/// [`strings::restore_string_interner`], obtaining an
-<a href=#243 id=243 data-nosnippet>243</a>/// [`InternerRemap`](strings::InternerRemap)) and then translate the returned
-<a href=#244 id=244 data-nosnippet>244</a>/// data through [`InternerRemap::remap_graph_index_data`] /
-<a href=#245 id=245 data-nosnippet>245</a>/// [`InternerRemap::remap_temporal_index_data`] before resolving — otherwise
-<a href=#246 id=246 data-nosnippet>246</a>/// persisted ids silently resolve to the wrong strings when the live interner
-<a href=#247 id=247 data-nosnippet>247</a>/// order diverges from the saved file (the #3490 corruption). This is a latent
-<a href=#248 id=248 data-nosnippet>248</a>/// trap: there are currently no production callers, and the startup path
-<a href=#249 id=249 data-nosnippet>249</a>/// (`load_indexes_startup`) deliberately loads sequentially with the remap
-<a href=#250 id=250 data-nosnippet>250</a>/// applied instead of using this helper.
-<a href=#251 id=251 data-nosnippet>251</a>///
-<a href=#252 id=252 data-nosnippet>252</a>/// # Errors
-<a href=#253 id=253 data-nosnippet>253</a>///
-<a href=#254 id=254 data-nosnippet>254</a>/// Returns an error if any of the index files fail to load.
+<a href=#237 id=237 data-nosnippet>237</a>/// A tuple of (graph_data, temporal_data_option, vector_data_vec)
+<a href=#238 id=238 data-nosnippet>238</a>///
+<a href=#239 id=239 data-nosnippet>239</a>/// # ⚠️ Interner remap required (Issue #3490)
+<a href=#240 id=240 data-nosnippet>240</a>///
+<a href=#241 id=241 data-nosnippet>241</a>/// This function returns **raw, un-remapped** `GraphIndexData` /
+<a href=#242 id=242 data-nosnippet>242</a>/// `TemporalIndexData`: every embedded `u32` interner id (labels, property
+<a href=#243 id=243 data-nosnippet>243</a>/// keys, string values, delta `removed_keys`) is still in the saved file's
+<a href=#244 id=244 data-nosnippet>244</a>/// id space. It does **not** restore the string interner. Any caller that goes
+<a href=#245 id=245 data-nosnippet>245</a>/// on to resolve those ids MUST first restore the interner (via
+<a href=#246 id=246 data-nosnippet>246</a>/// [`strings::restore_string_interner`], obtaining an
+<a href=#247 id=247 data-nosnippet>247</a>/// [`InternerRemap`](strings::InternerRemap)) and then translate the returned
+<a href=#248 id=248 data-nosnippet>248</a>/// data through [`InternerRemap::remap_graph_index_data`] /
+<a href=#249 id=249 data-nosnippet>249</a>/// [`InternerRemap::remap_temporal_index_data`] before resolving — otherwise
+<a href=#250 id=250 data-nosnippet>250</a>/// persisted ids silently resolve to the wrong strings when the live interner
+<a href=#251 id=251 data-nosnippet>251</a>/// order diverges from the saved file (the #3490 corruption). This is a latent
+<a href=#252 id=252 data-nosnippet>252</a>/// trap: there are currently no production callers, and the startup path
+<a href=#253 id=253 data-nosnippet>253</a>/// (`load_indexes_startup`) deliberately loads sequentially with the remap
+<a href=#254 id=254 data-nosnippet>254</a>/// applied instead of using this helper.
 <a href=#255 id=255 data-nosnippet>255</a>///
-<a href=#256 id=256 data-nosnippet>256</a>/// # Examples
+<a href=#256 id=256 data-nosnippet>256</a>/// # Errors
 <a href=#257 id=257 data-nosnippet>257</a>///
-<a href=#258 id=258 data-nosnippet>258</a>/// ```ignore
-<a href=#259 id=259 data-nosnippet>259</a>/// use aletheiadb::storage::index_persistence::load_indexes_parallel;
-<a href=#260 id=260 data-nosnippet>260</a>///
-<a href=#261 id=261 data-nosnippet>261</a>/// let (graph, temporal, vector) = load_indexes_parallel(
-<a href=#262 id=262 data-nosnippet>262</a>///     &amp;graph_path,
-<a href=#263 id=263 data-nosnippet>263</a>///     Some(&amp;temporal_path),
-<a href=#264 id=264 data-nosnippet>264</a>///     vec![],
-<a href=#265 id=265 data-nosnippet>265</a>/// )?;
-<a href=#266 id=266 data-nosnippet>266</a>/// ```
-<a href=#267 id=267 data-nosnippet>267</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#268 id=268 data-nosnippet>268</a></span><span class="kw">pub fn </span>load_indexes_parallel(
-<a href=#269 id=269 data-nosnippet>269</a>    graph_path: <span class="kw-2">&amp;</span>std::path::Path,
-<a href=#270 id=270 data-nosnippet>270</a>    temporal_path: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
-<a href=#271 id=271 data-nosnippet>271</a>    vector_paths: Vec&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
-<a href=#272 id=272 data-nosnippet>272</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(
-<a href=#273 id=273 data-nosnippet>273</a>    formats::GraphIndexData,
-<a href=#274 id=274 data-nosnippet>274</a>    <span class="prelude-ty">Option</span>&lt;formats::TemporalIndexData&gt;,
-<a href=#275 id=275 data-nosnippet>275</a>    Vec&lt;formats::VectorIndexData&gt;,
-<a href=#276 id=276 data-nosnippet>276</a>)&gt; {
-<a href=#277 id=277 data-nosnippet>277</a>    load_indexes_parallel_with_cipher(graph_path, temporal_path, vector_paths, <span class="prelude-val">None</span>)
-<a href=#278 id=278 data-nosnippet>278</a>}
-<a href=#279 id=279 data-nosnippet>279</a>
-<a href=#280 id=280 data-nosnippet>280</a><span class="doccomment">/// Like [`load_indexes_parallel`], but transparently decrypts any index file
-<a href=#281 id=281 data-nosnippet>281</a>/// written encrypted at rest (Issue #481). Passing `cipher == None` is
-<a href=#282 id=282 data-nosnippet>282</a>/// byte-for-byte equivalent to [`load_indexes_parallel`] (header sniffing means
-<a href=#283 id=283 data-nosnippet>283</a>/// a plaintext file still loads with a cipher present, and a plaintext-only
-<a href=#284 id=284 data-nosnippet>284</a>/// directory is unaffected). Kept in lockstep with the cipher-aware loaders so
-<a href=#285 id=285 data-nosnippet>285</a>/// this alternate parallel entry point never fails closed on an encrypted
-<a href=#286 id=286 data-nosnippet>286</a>/// directory.
-<a href=#287 id=287 data-nosnippet>287</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#288 id=288 data-nosnippet>288</a></span><span class="kw">pub fn </span>load_indexes_parallel_with_cipher(
-<a href=#289 id=289 data-nosnippet>289</a>    graph_path: <span class="kw-2">&amp;</span>std::path::Path,
-<a href=#290 id=290 data-nosnippet>290</a>    temporal_path: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
-<a href=#291 id=291 data-nosnippet>291</a>    vector_paths: Vec&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
-<a href=#292 id=292 data-nosnippet>292</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::sync::Arc&lt;<span class="kw">dyn </span><span class="kw">crate</span>::encryption::cipher::Cipher&gt;&gt;,
-<a href=#293 id=293 data-nosnippet>293</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(
-<a href=#294 id=294 data-nosnippet>294</a>    formats::GraphIndexData,
-<a href=#295 id=295 data-nosnippet>295</a>    <span class="prelude-ty">Option</span>&lt;formats::TemporalIndexData&gt;,
-<a href=#296 id=296 data-nosnippet>296</a>    Vec&lt;formats::VectorIndexData&gt;,
-<a href=#297 id=297 data-nosnippet>297</a>)&gt; {
-<a href=#298 id=298 data-nosnippet>298</a>    <span class="kw">use </span>std::thread;
-<a href=#299 id=299 data-nosnippet>299</a>
-<a href=#300 id=300 data-nosnippet>300</a>    <span class="comment">// Convert paths to owned PathBufs for thread safety
-<a href=#301 id=301 data-nosnippet>301</a>    </span><span class="kw">let </span>graph_path = graph_path.to_path_buf();
-<a href=#302 id=302 data-nosnippet>302</a>    <span class="kw">let </span>temporal_path_opt = temporal_path.map(|p| p.to_path_buf());
-<a href=#303 id=303 data-nosnippet>303</a>    <span class="kw">let </span>vector_paths: Vec&lt;<span class="kw">_</span>&gt; = vector_paths.into_iter().map(|p| p.to_path_buf()).collect();
-<a href=#304 id=304 data-nosnippet>304</a>
-<a href=#305 id=305 data-nosnippet>305</a>    <span class="comment">// Clone the cipher Arc into owned Options so each thread/closure can decrypt
-<a href=#306 id=306 data-nosnippet>306</a>    // independently (a `&amp;Arc` cannot cross the thread boundary).
-<a href=#307 id=307 data-nosnippet>307</a>    </span><span class="kw">let </span>graph_cipher = cipher.cloned();
-<a href=#308 id=308 data-nosnippet>308</a>    <span class="kw">let </span>temporal_cipher = cipher.cloned();
-<a href=#309 id=309 data-nosnippet>309</a>    <span class="kw">let </span>vector_cipher = cipher.cloned();
-<a href=#310 id=310 data-nosnippet>310</a>
-<a href=#311 id=311 data-nosnippet>311</a>    <span class="comment">// Spawn thread for graph loading
-<a href=#312 id=312 data-nosnippet>312</a>    </span><span class="kw">let </span>graph_handle = thread::spawn(<span class="kw">move </span>|| {
-<a href=#313 id=313 data-nosnippet>313</a>        graph::load_graph_index_with_cipher(<span class="kw-2">&amp;</span>graph_path, graph_cipher.as_ref())
-<a href=#314 id=314 data-nosnippet>314</a>    });
-<a href=#315 id=315 data-nosnippet>315</a>
-<a href=#316 id=316 data-nosnippet>316</a>    <span class="comment">// Spawn thread for temporal loading if path provided
-<a href=#317 id=317 data-nosnippet>317</a>    </span><span class="kw">let </span>temporal_handle = temporal_path_opt.map(|path| {
-<a href=#318 id=318 data-nosnippet>318</a>        thread::spawn(<span class="kw">move </span>|| {
-<a href=#319 id=319 data-nosnippet>319</a>            temporal::load_temporal_index_with_cipher(<span class="kw-2">&amp;</span>path, temporal_cipher.as_ref())
-<a href=#320 id=320 data-nosnippet>320</a>        })
-<a href=#321 id=321 data-nosnippet>321</a>    });
-<a href=#322 id=322 data-nosnippet>322</a>
-<a href=#323 id=323 data-nosnippet>323</a>    <span class="comment">// Load vector indexes in parallel using Rayon (blocks current thread)
-<a href=#324 id=324 data-nosnippet>324</a>    // We do this while graph and temporal indexes are loading in background threads
-<a href=#325 id=325 data-nosnippet>325</a>    </span><span class="kw">let </span>vector_data: <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;&gt; = vector_paths
-<a href=#326 id=326 data-nosnippet>326</a>        .par_iter()
-<a href=#327 id=327 data-nosnippet>327</a>        .map(|path| vector::load_vector_index_with_cipher(path, vector_cipher.as_ref()))
-<a href=#328 id=328 data-nosnippet>328</a>        .collect();
-<a href=#329 id=329 data-nosnippet>329</a>    <span class="kw">let </span>vector_data = vector_data<span class="question-mark">?</span>;
-<a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a>    <span class="comment">// Join threads and collect results
-<a href=#332 id=332 data-nosnippet>332</a>    </span><span class="kw">let </span>graph_data = graph_handle
-<a href=#333 id=333 data-nosnippet>333</a>        .join()
-<a href=#334 id=334 data-nosnippet>334</a>        .expect(<span class="string">"Graph loading thread panicked"</span>)<span class="question-mark">?</span>;
-<a href=#335 id=335 data-nosnippet>335</a>
-<a href=#336 id=336 data-nosnippet>336</a>    <span class="kw">let </span>temporal_data = <span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = temporal_handle {
-<a href=#337 id=337 data-nosnippet>337</a>        <span class="prelude-val">Some</span>(handle.join().expect(<span class="string">"Temporal loading thread panicked"</span>)<span class="question-mark">?</span>)
-<a href=#338 id=338 data-nosnippet>338</a>    } <span class="kw">else </span>{
-<a href=#339 id=339 data-nosnippet>339</a>        <span class="prelude-val">None
-<a href=#340 id=340 data-nosnippet>340</a>    </span>};
-<a href=#341 id=341 data-nosnippet>341</a>
-<a href=#342 id=342 data-nosnippet>342</a>    <span class="prelude-val">Ok</span>((graph_data, temporal_data, vector_data))
-<a href=#343 id=343 data-nosnippet>343</a>}
+<a href=#258 id=258 data-nosnippet>258</a>/// Returns an error if any of the index files fail to load.
+<a href=#259 id=259 data-nosnippet>259</a>///
+<a href=#260 id=260 data-nosnippet>260</a>/// # Examples
+<a href=#261 id=261 data-nosnippet>261</a>///
+<a href=#262 id=262 data-nosnippet>262</a>/// ```ignore
+<a href=#263 id=263 data-nosnippet>263</a>/// use aletheiadb::storage::index_persistence::load_indexes_parallel;
+<a href=#264 id=264 data-nosnippet>264</a>///
+<a href=#265 id=265 data-nosnippet>265</a>/// let (graph, temporal, vector) = load_indexes_parallel(
+<a href=#266 id=266 data-nosnippet>266</a>///     &amp;graph_path,
+<a href=#267 id=267 data-nosnippet>267</a>///     Some(&amp;temporal_path),
+<a href=#268 id=268 data-nosnippet>268</a>///     vec![],
+<a href=#269 id=269 data-nosnippet>269</a>/// )?;
+<a href=#270 id=270 data-nosnippet>270</a>/// ```
+<a href=#271 id=271 data-nosnippet>271</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#272 id=272 data-nosnippet>272</a></span><span class="kw">pub fn </span>load_indexes_parallel(
+<a href=#273 id=273 data-nosnippet>273</a>    graph_path: <span class="kw-2">&amp;</span>std::path::Path,
+<a href=#274 id=274 data-nosnippet>274</a>    temporal_path: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
+<a href=#275 id=275 data-nosnippet>275</a>    vector_paths: Vec&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
+<a href=#276 id=276 data-nosnippet>276</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(
+<a href=#277 id=277 data-nosnippet>277</a>    formats::GraphIndexData,
+<a href=#278 id=278 data-nosnippet>278</a>    <span class="prelude-ty">Option</span>&lt;formats::TemporalIndexData&gt;,
+<a href=#279 id=279 data-nosnippet>279</a>    Vec&lt;formats::VectorIndexData&gt;,
+<a href=#280 id=280 data-nosnippet>280</a>)&gt; {
+<a href=#281 id=281 data-nosnippet>281</a>    load_indexes_parallel_with_cipher(graph_path, temporal_path, vector_paths, <span class="prelude-val">None</span>)
+<a href=#282 id=282 data-nosnippet>282</a>}
+<a href=#283 id=283 data-nosnippet>283</a>
+<a href=#284 id=284 data-nosnippet>284</a><span class="doccomment">/// Like [`load_indexes_parallel`], but transparently decrypts any index file
+<a href=#285 id=285 data-nosnippet>285</a>/// written encrypted at rest (Issue #481). Passing `cipher == None` is
+<a href=#286 id=286 data-nosnippet>286</a>/// byte-for-byte equivalent to [`load_indexes_parallel`] (header sniffing means
+<a href=#287 id=287 data-nosnippet>287</a>/// a plaintext file still loads with a cipher present, and a plaintext-only
+<a href=#288 id=288 data-nosnippet>288</a>/// directory is unaffected). Kept in lockstep with the cipher-aware loaders so
+<a href=#289 id=289 data-nosnippet>289</a>/// this alternate parallel entry point never fails closed on an encrypted
+<a href=#290 id=290 data-nosnippet>290</a>/// directory.
+<a href=#291 id=291 data-nosnippet>291</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#292 id=292 data-nosnippet>292</a></span><span class="kw">pub fn </span>load_indexes_parallel_with_cipher(
+<a href=#293 id=293 data-nosnippet>293</a>    graph_path: <span class="kw-2">&amp;</span>std::path::Path,
+<a href=#294 id=294 data-nosnippet>294</a>    temporal_path: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
+<a href=#295 id=295 data-nosnippet>295</a>    vector_paths: Vec&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
+<a href=#296 id=296 data-nosnippet>296</a>    cipher: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::sync::Arc&lt;<span class="kw">dyn </span><span class="kw">crate</span>::encryption::cipher::Cipher&gt;&gt;,
+<a href=#297 id=297 data-nosnippet>297</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(
+<a href=#298 id=298 data-nosnippet>298</a>    formats::GraphIndexData,
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="prelude-ty">Option</span>&lt;formats::TemporalIndexData&gt;,
+<a href=#300 id=300 data-nosnippet>300</a>    Vec&lt;formats::VectorIndexData&gt;,
+<a href=#301 id=301 data-nosnippet>301</a>)&gt; {
+<a href=#302 id=302 data-nosnippet>302</a>    <span class="kw">use </span>std::thread;
+<a href=#303 id=303 data-nosnippet>303</a>
+<a href=#304 id=304 data-nosnippet>304</a>    <span class="comment">// Convert paths to owned PathBufs for thread safety
+<a href=#305 id=305 data-nosnippet>305</a>    </span><span class="kw">let </span>graph_path = graph_path.to_path_buf();
+<a href=#306 id=306 data-nosnippet>306</a>    <span class="kw">let </span>temporal_path_opt = temporal_path.map(|p| p.to_path_buf());
+<a href=#307 id=307 data-nosnippet>307</a>    <span class="kw">let </span>vector_paths: Vec&lt;<span class="kw">_</span>&gt; = vector_paths.into_iter().map(|p| p.to_path_buf()).collect();
+<a href=#308 id=308 data-nosnippet>308</a>
+<a href=#309 id=309 data-nosnippet>309</a>    <span class="comment">// Clone the cipher Arc into owned Options so each thread/closure can decrypt
+<a href=#310 id=310 data-nosnippet>310</a>    // independently (a `&amp;Arc` cannot cross the thread boundary).
+<a href=#311 id=311 data-nosnippet>311</a>    </span><span class="kw">let </span>graph_cipher = cipher.cloned();
+<a href=#312 id=312 data-nosnippet>312</a>    <span class="kw">let </span>temporal_cipher = cipher.cloned();
+<a href=#313 id=313 data-nosnippet>313</a>    <span class="kw">let </span>vector_cipher = cipher.cloned();
+<a href=#314 id=314 data-nosnippet>314</a>
+<a href=#315 id=315 data-nosnippet>315</a>    <span class="comment">// Spawn thread for graph loading
+<a href=#316 id=316 data-nosnippet>316</a>    </span><span class="kw">let </span>graph_handle = thread::spawn(<span class="kw">move </span>|| {
+<a href=#317 id=317 data-nosnippet>317</a>        graph::load_graph_index_with_cipher(<span class="kw-2">&amp;</span>graph_path, graph_cipher.as_ref())
+<a href=#318 id=318 data-nosnippet>318</a>    });
+<a href=#319 id=319 data-nosnippet>319</a>
+<a href=#320 id=320 data-nosnippet>320</a>    <span class="comment">// Spawn thread for temporal loading if path provided
+<a href=#321 id=321 data-nosnippet>321</a>    </span><span class="kw">let </span>temporal_handle = temporal_path_opt.map(|path| {
+<a href=#322 id=322 data-nosnippet>322</a>        thread::spawn(<span class="kw">move </span>|| {
+<a href=#323 id=323 data-nosnippet>323</a>            temporal::load_temporal_index_with_cipher(<span class="kw-2">&amp;</span>path, temporal_cipher.as_ref())
+<a href=#324 id=324 data-nosnippet>324</a>        })
+<a href=#325 id=325 data-nosnippet>325</a>    });
+<a href=#326 id=326 data-nosnippet>326</a>
+<a href=#327 id=327 data-nosnippet>327</a>    <span class="comment">// Load vector indexes in parallel using Rayon (blocks current thread)
+<a href=#328 id=328 data-nosnippet>328</a>    // We do this while graph and temporal indexes are loading in background threads
+<a href=#329 id=329 data-nosnippet>329</a>    </span><span class="kw">let </span>vector_data: <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;&gt; = vector_paths
+<a href=#330 id=330 data-nosnippet>330</a>        .par_iter()
+<a href=#331 id=331 data-nosnippet>331</a>        .map(|path| vector::load_vector_index_with_cipher(path, vector_cipher.as_ref()))
+<a href=#332 id=332 data-nosnippet>332</a>        .collect();
+<a href=#333 id=333 data-nosnippet>333</a>    <span class="kw">let </span>vector_data = vector_data<span class="question-mark">?</span>;
+<a href=#334 id=334 data-nosnippet>334</a>
+<a href=#335 id=335 data-nosnippet>335</a>    <span class="comment">// Join threads and collect results
+<a href=#336 id=336 data-nosnippet>336</a>    </span><span class="kw">let </span>graph_data = graph_handle
+<a href=#337 id=337 data-nosnippet>337</a>        .join()
+<a href=#338 id=338 data-nosnippet>338</a>        .expect(<span class="string">"Graph loading thread panicked"</span>)<span class="question-mark">?</span>;
+<a href=#339 id=339 data-nosnippet>339</a>
+<a href=#340 id=340 data-nosnippet>340</a>    <span class="kw">let </span>temporal_data = <span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = temporal_handle {
+<a href=#341 id=341 data-nosnippet>341</a>        <span class="prelude-val">Some</span>(handle.join().expect(<span class="string">"Temporal loading thread panicked"</span>)<span class="question-mark">?</span>)
+<a href=#342 id=342 data-nosnippet>342</a>    } <span class="kw">else </span>{
+<a href=#343 id=343 data-nosnippet>343</a>        <span class="prelude-val">None
+<a href=#344 id=344 data-nosnippet>344</a>    </span>};
+<a href=#345 id=345 data-nosnippet>345</a>
+<a href=#346 id=346 data-nosnippet>346</a>    <span class="prelude-val">Ok</span>((graph_data, temporal_data, vector_data))
+<a href=#347 id=347 data-nosnippet>347</a>}
 </code></pre></div></section></main></body></html>

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["VERSION"],"struct":["GraphIndexDataV4","GraphIndexDeltaV4","TemporalIndexDataV4"]};

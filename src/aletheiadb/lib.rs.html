@@ -144,27 +144,29 @@
 <a href=#144 id=144 data-nosnippet>144</a></span><span class="kw">pub use </span>db::{
 <a href=#145 id=145 data-nosnippet>145</a>    FusedHit, FusionBreakdown, FusionError, FusionPolicy, FusionPolicyBuilder, FusionPolicyError,
 <a href=#146 id=146 data-nosnippet>146</a>};
-<a href=#147 id=147 data-nosnippet>147</a><span class="kw">pub use </span>index::{
-<a href=#148 id=148 data-nosnippet>148</a>    AdjacencyIndex, AdjacencyIndexStats, AdjacencyLayerStats, AdjacencyMaintenanceConfig,
-<a href=#149 id=149 data-nosnippet>149</a>    CurrentIndexes, PropertyIndexInfo, PropertyIndexKind, TemporalIndexes,
-<a href=#150 id=150 data-nosnippet>150</a>    vector::{DistanceMetric, HnswConfig, TemporalVectorConfig},
-<a href=#151 id=151 data-nosnippet>151</a>};
-<a href=#152 id=152 data-nosnippet>152</a><span class="kw">pub use </span>storage::CurrentStorage;
-<a href=#153 id=153 data-nosnippet>153</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#154 id=154 data-nosnippet>154</a></span><span class="kw">pub use </span>storage::backup::BackupError;
+<a href=#147 id=147 data-nosnippet>147</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#148 id=148 data-nosnippet>148</a></span><span class="kw">pub use </span>db::{HistoryFlushOptions, HistoryFlushReport, HistoryFlushStats};
+<a href=#149 id=149 data-nosnippet>149</a><span class="kw">pub use </span>index::{
+<a href=#150 id=150 data-nosnippet>150</a>    AdjacencyIndex, AdjacencyIndexStats, AdjacencyLayerStats, AdjacencyMaintenanceConfig,
+<a href=#151 id=151 data-nosnippet>151</a>    CurrentIndexes, PropertyIndexInfo, PropertyIndexKind, TemporalIndexes,
+<a href=#152 id=152 data-nosnippet>152</a>    vector::{DistanceMetric, HnswConfig, TemporalVectorConfig},
+<a href=#153 id=153 data-nosnippet>153</a>};
+<a href=#154 id=154 data-nosnippet>154</a><span class="kw">pub use </span>storage::CurrentStorage;
 <a href=#155 id=155 data-nosnippet>155</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#156 id=156 data-nosnippet>156</a></span><span class="kw">pub use </span>storage::index_persistence::PersistenceConfig;
+<a href=#156 id=156 data-nosnippet>156</a></span><span class="kw">pub use </span>storage::backup::BackupError;
 <a href=#157 id=157 data-nosnippet>157</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#158 id=158 data-nosnippet>158</a></span><span class="kw">pub use </span>storage::replication::{
-<a href=#159 id=159 data-nosnippet>159</a>    FetchOutcome, InProcessSource, LsnRange, ReplicationFeed, ReplicationServer,
-<a href=#160 id=160 data-nosnippet>160</a>    ReplicationServerHandle, ReplicationSource, TcpSource,
-<a href=#161 id=161 data-nosnippet>161</a>};
-<a href=#162 id=162 data-nosnippet>162</a><span class="kw">pub use </span>storage::wal::{DurabilityMode, WriteOptions};
-<a href=#163 id=163 data-nosnippet>163</a>
-<a href=#164 id=164 data-nosnippet>164</a><span class="kw">pub use </span>query::{
-<a href=#165 id=165 data-nosnippet>165</a>    Query, QueryBuilder, QueryExecutor, QueryPlanner, QueryResults, QueryRow,
-<a href=#166 id=166 data-nosnippet>166</a>    ir::{Direction, Predicate, QueryOp, TraversalDepth},
-<a href=#167 id=167 data-nosnippet>167</a>    plan::{LogicalOp, LogicalPlan},
-<a href=#168 id=168 data-nosnippet>168</a>    planner::{Cost, CostModel, PhysicalOp, PhysicalPlan, Statistics},
-<a href=#169 id=169 data-nosnippet>169</a>};
+<a href=#158 id=158 data-nosnippet>158</a></span><span class="kw">pub use </span>storage::index_persistence::PersistenceConfig;
+<a href=#159 id=159 data-nosnippet>159</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#160 id=160 data-nosnippet>160</a></span><span class="kw">pub use </span>storage::replication::{
+<a href=#161 id=161 data-nosnippet>161</a>    FetchOutcome, InProcessSource, LsnRange, ReplicationFeed, ReplicationServer,
+<a href=#162 id=162 data-nosnippet>162</a>    ReplicationServerHandle, ReplicationSource, TcpSource,
+<a href=#163 id=163 data-nosnippet>163</a>};
+<a href=#164 id=164 data-nosnippet>164</a><span class="kw">pub use </span>storage::wal::{DurabilityMode, WriteOptions};
+<a href=#165 id=165 data-nosnippet>165</a>
+<a href=#166 id=166 data-nosnippet>166</a><span class="kw">pub use </span>query::{
+<a href=#167 id=167 data-nosnippet>167</a>    Query, QueryBuilder, QueryExecutor, QueryPlanner, QueryResults, QueryRow,
+<a href=#168 id=168 data-nosnippet>168</a>    ir::{Direction, Predicate, QueryOp, TraversalDepth},
+<a href=#169 id=169 data-nosnippet>169</a>    plan::{LogicalOp, LogicalPlan},
+<a href=#170 id=170 data-nosnippet>170</a>    planner::{Cost, CostModel, PhysicalOp, PhysicalPlan, Statistics},
+<a href=#171 id=171 data-nosnippet>171</a>};
 </code></pre></div></section></main></body></html>

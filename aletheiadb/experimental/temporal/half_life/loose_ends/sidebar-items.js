@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_MIN_LIFT","DEFAULT_MIN_SHARE","DEFAULT_WINDOW"],"struct":["Companion","LooseEnd","LooseEnds","LooseEndsQuery"]};

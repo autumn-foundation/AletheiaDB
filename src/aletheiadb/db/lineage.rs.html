@@ -252,7 +252,7 @@
 <a href=#252 id=252 data-nosnippet>252</a>    /// An ordinary version maps to itself. A structural version (an ADR-0061
 <a href=#253 id=253 data-nosnippet>253</a>    /// carry-forward, or the head re-asserted after a backfill) maps to the
 <a href=#254 id=254 data-nosnippet>254</a>    /// write it restates, which is the id history lists. `None` when that
-<a href=#255 id=255 data-nosnippet>255</a>    /// write is no longer in the hot tier.
+<a href=#255 id=255 data-nosnippet>255</a>    /// write cannot be found.
 <a href=#256 id=256 data-nosnippet>256</a>    </span><span class="kw">pub fn </span>node_fact_version(<span class="kw-2">&amp;</span><span class="self">self</span>, version_id: VersionId) -&gt; <span class="prelude-ty">Option</span>&lt;VersionId&gt; {
 <a href=#257 id=257 data-nosnippet>257</a>        <span class="kw">if </span>!version_id.is_structural() {
 <a href=#258 id=258 data-nosnippet>258</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(version_id);
@@ -320,10 +320,10 @@
 <a href=#320 id=320 data-nosnippet>320</a>        <span class="kw">for </span>reference <span class="kw">in </span>sources {
 <a href=#321 id=321 data-nosnippet>321</a>            <span class="kw">let </span>resolved = <span class="kw">match </span>reference.entity {
 <a href=#322 id=322 data-nosnippet>322</a>                EntityId::Node(node_id) =&gt; historical
-<a href=#323 id=323 data-nosnippet>323</a>                    .get_node_version(reference.version)
+<a href=#323 id=323 data-nosnippet>323</a>                    .node_version_any_tier(reference.version)
 <a href=#324 id=324 data-nosnippet>324</a>                    .is_some_and(|v| v.node_id == node_id),
 <a href=#325 id=325 data-nosnippet>325</a>                EntityId::Edge(edge_id) =&gt; historical
-<a href=#326 id=326 data-nosnippet>326</a>                    .get_edge_version(reference.version)
+<a href=#326 id=326 data-nosnippet>326</a>                    .edge_version_any_tier(reference.version)
 <a href=#327 id=327 data-nosnippet>327</a>                    .is_some_and(|v| v.edge_id == edge_id),
 <a href=#328 id=328 data-nosnippet>328</a>            };
 <a href=#329 id=329 data-nosnippet>329</a>            <span class="kw">if </span>!resolved {
@@ -366,10 +366,10 @@
 <a href=#366 id=366 data-nosnippet>366</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
 <a href=#367 id=367 data-nosnippet>367</a>        <span class="kw">let </span>ts = <span class="kw">match </span>entity {
 <a href=#368 id=368 data-nosnippet>368</a>            EntityId::Node(<span class="kw">_</span>) =&gt; historical
-<a href=#369 id=369 data-nosnippet>369</a>                .get_node_version(version)
+<a href=#369 id=369 data-nosnippet>369</a>                .node_version_any_tier(version)
 <a href=#370 id=370 data-nosnippet>370</a>                .map(|v| v.commit_timestamp),
 <a href=#371 id=371 data-nosnippet>371</a>            EntityId::Edge(<span class="kw">_</span>) =&gt; historical
-<a href=#372 id=372 data-nosnippet>372</a>                .get_edge_version(version)
+<a href=#372 id=372 data-nosnippet>372</a>                .edge_version_any_tier(version)
 <a href=#373 id=373 data-nosnippet>373</a>                .map(|v| v.commit_timestamp),
 <a href=#374 id=374 data-nosnippet>374</a>        };
 <a href=#375 id=375 data-nosnippet>375</a>        ts.unwrap_or_else(<span class="kw">crate</span>::core::temporal::time::now)

@@ -500,10 +500,10 @@
 <a href=#500 id=500 data-nosnippet>500</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
 <a href=#501 id=501 data-nosnippet>501</a>        <span class="kw">let </span>provenance = <span class="kw">match </span>reference.entity {
 <a href=#502 id=502 data-nosnippet>502</a>            EntityId::Node(<span class="kw">_</span>) =&gt; historical
-<a href=#503 id=503 data-nosnippet>503</a>                .get_node_version(reference.version)
+<a href=#503 id=503 data-nosnippet>503</a>                .node_version_any_tier(reference.version)
 <a href=#504 id=504 data-nosnippet>504</a>                .and_then(|v| v.provenance.as_deref().cloned()),
 <a href=#505 id=505 data-nosnippet>505</a>            EntityId::Edge(<span class="kw">_</span>) =&gt; historical
-<a href=#506 id=506 data-nosnippet>506</a>                .get_edge_version(reference.version)
+<a href=#506 id=506 data-nosnippet>506</a>                .edge_version_any_tier(reference.version)
 <a href=#507 id=507 data-nosnippet>507</a>                .and_then(|v| v.provenance.as_deref().cloned()),
 <a href=#508 id=508 data-nosnippet>508</a>        };
 <a href=#509 id=509 data-nosnippet>509</a>        <span class="prelude-val">Ok</span>(provenance)
@@ -515,10 +515,10 @@
 <a href=#515 id=515 data-nosnippet>515</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
 <a href=#516 id=516 data-nosnippet>516</a>        <span class="kw">let </span>ok = <span class="kw">match </span>reference.entity {
 <a href=#517 id=517 data-nosnippet>517</a>            EntityId::Node(node_id) =&gt; historical
-<a href=#518 id=518 data-nosnippet>518</a>                .get_node_version(reference.version)
+<a href=#518 id=518 data-nosnippet>518</a>                .node_version_any_tier(reference.version)
 <a href=#519 id=519 data-nosnippet>519</a>                .is_some_and(|v| v.node_id == node_id),
 <a href=#520 id=520 data-nosnippet>520</a>            EntityId::Edge(edge_id) =&gt; historical
-<a href=#521 id=521 data-nosnippet>521</a>                .get_edge_version(reference.version)
+<a href=#521 id=521 data-nosnippet>521</a>                .edge_version_any_tier(reference.version)
 <a href=#522 id=522 data-nosnippet>522</a>                .is_some_and(|v| v.edge_id == edge_id),
 <a href=#523 id=523 data-nosnippet>523</a>        };
 <a href=#524 id=524 data-nosnippet>524</a>        <span class="kw">if </span>ok {
@@ -572,7 +572,7 @@
 <a href=#572 id=572 data-nosnippet>572</a>                <span class="kw">let </span><span class="kw-2">mut </span>current = historical.get_current_node_version(node_id);
 <a href=#573 id=573 data-nosnippet>573</a>                <span class="kw">let </span><span class="kw-2">mut </span>saw_any = <span class="bool-val">false</span>;
 <a href=#574 id=574 data-nosnippet>574</a>                <span class="kw">while let </span><span class="prelude-val">Some</span>(vid) = current {
-<a href=#575 id=575 data-nosnippet>575</a>                    <span class="kw">let </span><span class="prelude-val">Some</span>(version) = historical.get_node_version(vid) <span class="kw">else </span>{
+<a href=#575 id=575 data-nosnippet>575</a>                    <span class="kw">let </span><span class="prelude-val">Some</span>(version) = historical.node_version_any_tier(vid) <span class="kw">else </span>{
 <a href=#576 id=576 data-nosnippet>576</a>                        <span class="kw">break</span>;
 <a href=#577 id=577 data-nosnippet>577</a>                    };
 <a href=#578 id=578 data-nosnippet>578</a>                    saw_any = <span class="bool-val">true</span>;
@@ -608,7 +608,7 @@
 <a href=#608 id=608 data-nosnippet>608</a>                <span class="kw">let </span><span class="kw-2">mut </span>current = historical.get_current_edge_version(edge_id);
 <a href=#609 id=609 data-nosnippet>609</a>                <span class="kw">let </span><span class="kw-2">mut </span>saw_any = <span class="bool-val">false</span>;
 <a href=#610 id=610 data-nosnippet>610</a>                <span class="kw">while let </span><span class="prelude-val">Some</span>(vid) = current {
-<a href=#611 id=611 data-nosnippet>611</a>                    <span class="kw">let </span><span class="prelude-val">Some</span>(version) = historical.get_edge_version(vid) <span class="kw">else </span>{
+<a href=#611 id=611 data-nosnippet>611</a>                    <span class="kw">let </span><span class="prelude-val">Some</span>(version) = historical.edge_version_any_tier(vid) <span class="kw">else </span>{
 <a href=#612 id=612 data-nosnippet>612</a>                        <span class="kw">break</span>;
 <a href=#613 id=613 data-nosnippet>613</a>                    };
 <a href=#614 id=614 data-nosnippet>614</a>                    saw_any = <span class="bool-val">true</span>;
@@ -1003,10 +1003,10 @@
 <a href=#1003 id=1003 data-nosnippet>1003</a>                };
 <a href=#1004 id=1004 data-nosnippet>1004</a>                <span class="kw">let </span>source = <span class="kw">match </span>entity {
 <a href=#1005 id=1005 data-nosnippet>1005</a>                    EntityId::Node(<span class="kw">_</span>) =&gt; historical
-<a href=#1006 id=1006 data-nosnippet>1006</a>                        .get_node_version(resolved.version)
+<a href=#1006 id=1006 data-nosnippet>1006</a>                        .node_version_any_tier(resolved.version)
 <a href=#1007 id=1007 data-nosnippet>1007</a>                        .and_then(|v| source(v.provenance.as_deref())),
 <a href=#1008 id=1008 data-nosnippet>1008</a>                    EntityId::Edge(<span class="kw">_</span>) =&gt; historical
-<a href=#1009 id=1009 data-nosnippet>1009</a>                        .get_edge_version(resolved.version)
+<a href=#1009 id=1009 data-nosnippet>1009</a>                        .edge_version_any_tier(resolved.version)
 <a href=#1010 id=1010 data-nosnippet>1010</a>                        .and_then(|v| source(v.provenance.as_deref())),
 <a href=#1011 id=1011 data-nosnippet>1011</a>                };
 <a href=#1012 id=1012 data-nosnippet>1012</a>                <span class="prelude-val">Some</span>((
