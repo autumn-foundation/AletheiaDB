@@ -32,7 +32,7 @@ pub(crate) enum QueryData {
         missing_node_ids: Vec<u64>,
     },
     /// The rows of one statement.
-    Rows(Vec<QueryRow>),
+    Rows(CappedRows),
     /// The rows of each statement of a `bulk_execute_query`.
     Statements(Vec<StatementRows>),
 }
@@ -43,7 +43,16 @@ pub(crate) struct StatementRows {
     /// The text of the statement.
     pub(crate) query: String,
     /// What it returned.
+    pub(crate) result: CappedRows,
+}
+
+/// The rows of one statement, after the row cap.
+#[derive(Debug)]
+pub(crate) struct CappedRows {
+    /// The rows that the cap left.
     pub(crate) rows: Vec<QueryRow>,
+    /// Whether the cap dropped rows.
+    pub(crate) truncated: bool,
 }
 
 impl From<Value> for QueryData {
@@ -59,6 +68,21 @@ pub(crate) trait CapRows {
 
     /// Keep the first `len` rows of a list.
     fn truncate_rows(&mut self, len: usize);
+
+    /// Whether the cap dropped rows while the operation ran.
+    fn is_truncated(&self) -> bool {
+        false
+    }
+}
+
+impl CapRows for Vec<QueryRow> {
+    fn row_count(&self) -> Option<usize> {
+        Some(self.len())
+    }
+
+    fn truncate_rows(&mut self, len: usize) {
+        self.truncate(len);
+    }
 }
 
 impl CapRows for Value {
@@ -77,20 +101,28 @@ impl CapRows for QueryData {
     fn row_count(&self) -> Option<usize> {
         match self {
             Self::Json(value) => value.row_count(),
-            Self::Node(_) | Self::FoundNodes { .. } => None,
+            // The cap applies to the rows of each statement, not to the list of
+            // statements.
+            Self::Node(_) | Self::FoundNodes { .. } | Self::Statements(_) => None,
             Self::Nodes(nodes) => Some(nodes.len()),
-            Self::Rows(rows) => Some(rows.len()),
-            Self::Statements(statements) => Some(statements.len()),
+            Self::Rows(result) => Some(result.rows.len()),
         }
     }
 
     fn truncate_rows(&mut self, len: usize) {
         match self {
             Self::Json(value) => value.truncate_rows(len),
-            Self::Node(_) | Self::FoundNodes { .. } => {}
+            Self::Node(_) | Self::FoundNodes { .. } | Self::Statements(_) => {}
             Self::Nodes(nodes) => nodes.truncate(len),
-            Self::Rows(rows) => rows.truncate(len),
-            Self::Statements(statements) => statements.truncate(len),
+            Self::Rows(result) => result.rows.truncate(len),
+        }
+    }
+
+    fn is_truncated(&self) -> bool {
+        match self {
+            Self::Json(_) | Self::Node(_) | Self::Nodes(_) | Self::FoundNodes { .. } => false,
+            Self::Rows(result) => result.truncated,
+            Self::Statements(statements) => statements.iter().any(|s| s.result.truncated),
         }
     }
 }
@@ -109,11 +141,12 @@ impl Serialize for QueryData {
                 nodes: nodes.iter().map(NodeJson).collect(),
             }
             .serialize(serializer),
-            Self::Rows(rows) => serializer.collect_seq(rows.iter().map(RowJson)),
+            Self::Rows(result) => serializer.collect_seq(result.rows.iter().map(RowJson)),
             Self::Statements(statements) => {
                 serializer.collect_seq(statements.iter().map(|statement| StatementJson {
                     query: &statement.query,
-                    rows: statement.rows.iter().map(RowJson).collect(),
+                    rows: statement.result.rows.iter().map(RowJson).collect(),
+                    truncated: statement.result.truncated,
                 }))
             }
         }
@@ -133,6 +166,9 @@ struct FoundNodesJson<'a> {
 struct StatementJson<'a> {
     query: &'a str,
     rows: Vec<RowJson<'a>>,
+    /// Omitted unless the cap dropped rows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    truncated: bool,
 }
 
 /// A node as `{id, label, properties}`.
