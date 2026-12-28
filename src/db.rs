@@ -68,6 +68,8 @@ pub mod extent;
 pub mod fusion;
 /// GraphView implementation.
 pub mod graph_view;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod history_flush;
 /// Durable record of the database's key derivation (ADR-0073 Phase 3).
 pub(crate) mod key_derivation_state;
 /// Fact-to-fact derivation lineage API (Issue #3371).
@@ -157,6 +159,8 @@ pub use extent::{LabelExtent, TemporalExtent, TimeBounds};
 pub use fusion::{
     FusedHit, FusionBreakdown, FusionError, FusionPolicy, FusionPolicyBuilder, FusionPolicyError,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use history_flush::{HistoryFlushOptions, HistoryFlushReport, HistoryFlushStats};
 pub use lineage::{FactStatus, LineageView, LineageViewEntry};
 pub use namespace::NamespaceInfo;
 pub use namespace_query::NamespaceCount;
@@ -513,6 +517,10 @@ pub struct AletheiaDB {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) replication_server:
         Option<crate::storage::replication::tcp::ReplicationServerHandle>,
+    /// Moves old history to the cold tier (ADR-0089). `None` when cold storage
+    /// is off.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) history_flush: Option<history_flush::HistoryFlush>,
     /// A directory to remove after everything above has dropped: the data
     /// directory of a deleted tenant (see [`close_dir`]). Declared after every
     /// field that can write to the data directory.
@@ -551,6 +559,14 @@ impl Drop for AletheiaDB {
         // (Issue #3351). Idempotent with the chain's own Drop.
         if let Some(ref chain) = self.chain {
             chain.shutdown();
+        }
+
+        // Stop the history flush worker before the final persist, so that the
+        // snapshot does not hold versions that move to disk after it. The join
+        // also releases the cold tier file for the next open.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ref flush) = self.history_flush {
+            flush.stop_worker();
         }
 
         // Signal shutdown to background persistence thread

@@ -445,7 +445,9 @@ pub struct HistoricalConfig {
     pub max_delta_chain: u32,
 
     /// Enable cold storage (Redb-based tiered storage) for unlimited historical depth.
-    /// When enabled, old versions are migrated to disk automatically.
+    /// Old versions then move to disk in the background (see
+    /// [`auto_flush`](Self::auto_flush)) or with `AletheiaDB::flush_history`. The
+    /// newest version of each node and edge always stays in memory.
     /// Default: false
     pub enable_cold_storage: bool,
 
@@ -454,14 +456,43 @@ pub struct HistoricalConfig {
     /// Default: None
     pub cold_storage_path: Option<std::path::PathBuf>,
 
-    /// Age threshold for migrating versions to cold storage.
-    /// Versions older than this duration are eligible for migration.
+    /// Move old versions to cold storage in the background.
+    ///
+    /// A version moves when one of these is true: it is older than
+    /// [`migration_age_threshold`](Self::migration_age_threshold), its node or
+    /// edge has more than [`max_hot_versions`](Self::max_hot_versions) versions
+    /// in memory, or all versions in memory are over
+    /// [`max_hot_history_bytes`](Self::max_hot_history_bytes).
+    ///
+    /// With `false`, versions move only when you call `AletheiaDB::flush_history`.
+    /// It has no effect without [`enable_cold_storage`](Self::enable_cold_storage).
+    /// Default: true
+    pub auto_flush: bool,
+
+    /// Time between two background flushes. The first one runs this long after
+    /// the open.
+    /// Default: 60 seconds
+    pub flush_interval: std::time::Duration,
+
+    /// Number of versions in one disk transaction of a flush. Writers wait while
+    /// one batch leaves memory, not while it goes to disk.
+    /// Default: 1000
+    pub flush_batch_size: usize,
+
+    /// The background flush moves versions older than this. The age is counted
+    /// from the transaction time, which is when the database recorded the version.
     /// Default: 1 hour
     pub migration_age_threshold: std::time::Duration,
 
-    /// Maximum number of hot versions to keep per entity before triggering migration.
+    /// The background flush keeps at most this many versions of one node or edge
+    /// in memory, and moves the oldest. At least 1.
     /// Default: 1000
     pub max_hot_versions: usize,
+
+    /// The background flush moves the oldest versions while all versions in
+    /// memory take more than this many bytes (estimated).
+    /// Default: `None` (no limit)
+    pub max_hot_history_bytes: Option<usize>,
 
     /// Safety cap (per entity kind: nodes, edges) on the number of
     /// ever-versioned entities `AletheiaDB::schema_as_of` will reconstruct
@@ -484,11 +515,57 @@ impl Default for HistoricalConfig {
             max_delta_chain: anchor_defaults.max_delta_chain,
             enable_cold_storage: false,
             cold_storage_path: None,
+            auto_flush: true,
+            flush_interval: std::time::Duration::from_mins(1),
+            flush_batch_size: 1000,
             migration_age_threshold: std::time::Duration::from_secs(3600), // 1 hour
             max_hot_versions: 1000,
+            max_hot_history_bytes: None,
             max_schema_as_of_entities:
                 crate::storage::historical::DEFAULT_MAX_SCHEMA_AS_OF_ENTITIES,
         }
+    }
+}
+
+impl HistoricalConfig {
+    /// Turn cold storage on, with its file in `data_dir`.
+    ///
+    /// Use it with [`durable_config_for_data_dir`]:
+    ///
+    /// ```
+    /// use aletheiadb::config::durable_config_for_data_dir;
+    ///
+    /// let mut config = durable_config_for_data_dir("data");
+    /// config.historical.enable_cold_storage_in("data");
+    /// assert!(config.historical.enable_cold_storage);
+    /// ```
+    pub fn enable_cold_storage_in(&mut self, data_dir: impl AsRef<std::path::Path>) {
+        self.enable_cold_storage = true;
+        self.cold_storage_path = Some(data_dir.as_ref().join("cold.redb"));
+    }
+
+    /// Check the cold storage settings. Opening a database does this too.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ConfigError::InvalidValue` if cold storage is on and the path is
+    /// missing, or a flush setting is zero that must not be.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enable_cold_storage {
+            return Ok(());
+        }
+        let problem = if self.cold_storage_path.is_none() {
+            "cold_storage_path must be set when enable_cold_storage is true"
+        } else if self.flush_batch_size == 0 {
+            "flush_batch_size must be greater than 0"
+        } else if self.auto_flush && self.flush_interval.is_zero() {
+            "flush_interval must be greater than 0 when auto_flush is true"
+        } else if self.auto_flush && self.max_hot_versions == 0 {
+            "max_hot_versions must be greater than 0: the newest version stays in memory"
+        } else {
+            return Ok(());
+        };
+        Err(ConfigError::InvalidValue(problem.into()))
     }
 }
 
@@ -591,13 +668,13 @@ impl HistoricalConfigBuilder {
 
     /// Enable cold storage (Redb-based tiered storage).
     ///
-    /// When enabled, old versions are automatically migrated to disk, allowing
-    /// unlimited historical depth without consuming RAM.
+    /// Old versions then move to disk in the background, see
+    /// [`HistoricalConfig::auto_flush`].
     ///
     /// # Note
     ///
     /// You must also call [`cold_storage_path`](Self::cold_storage_path) to specify
-    /// where the Redb file should be stored, or the database will fail to initialize.
+    /// where the Redb file should be stored, or the build fails.
     ///
     /// # Example
     ///
@@ -633,9 +710,36 @@ impl HistoricalConfigBuilder {
         self
     }
 
-    /// Set the age threshold for migrating versions to cold storage.
+    /// Turn the background flush on or off. See [`HistoricalConfig::auto_flush`].
+    pub fn auto_flush(mut self, enabled: bool) -> Self {
+        self.config.auto_flush = enabled;
+        self
+    }
+
+    /// Set the time between two background flushes. See
+    /// [`HistoricalConfig::flush_interval`].
+    pub fn flush_interval(mut self, interval: std::time::Duration) -> Self {
+        self.config.flush_interval = interval;
+        self
+    }
+
+    /// Set the number of versions in one disk transaction. See
+    /// [`HistoricalConfig::flush_batch_size`].
+    pub fn flush_batch_size(mut self, versions: usize) -> Self {
+        self.config.flush_batch_size = versions;
+        self
+    }
+
+    /// Set the limit for the memory of all versions together. See
+    /// [`HistoricalConfig::max_hot_history_bytes`].
+    pub fn max_hot_history_bytes(mut self, bytes: usize) -> Self {
+        self.config.max_hot_history_bytes = Some(bytes);
+        self
+    }
+
+    /// Set the age at which the background flush moves a version to disk.
     ///
-    /// Versions older than this duration become eligible for migration to disk.
+    /// The age is counted from the time the database recorded the version.
     ///
     /// # Default
     ///
@@ -660,8 +764,7 @@ impl HistoricalConfigBuilder {
 
     /// Set the maximum number of hot versions to keep per entity.
     ///
-    /// When the number of versions exceeds this threshold, older versions
-    /// are migrated to cold storage.
+    /// The background flush moves the oldest versions of an entity that has more.
     ///
     /// # Default
     ///
@@ -716,11 +819,11 @@ impl HistoricalConfigBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if `enable_cold_storage` is true but `cold_storage_path` is not set.
+    /// Panics if [`HistoricalConfig::validate`] fails.
     /// Use [`build_checked`](Self::build_checked) for a non-panicking version.
     pub fn build(self) -> HistoricalConfig {
-        if self.config.enable_cold_storage && self.config.cold_storage_path.is_none() {
-            panic!("cold_storage_path must be set when enable_cold_storage is true");
+        if let Err(ConfigError::InvalidValue(problem)) = self.config.validate() {
+            panic!("{problem}");
         }
         self.config
     }
@@ -729,14 +832,9 @@ impl HistoricalConfigBuilder {
     ///
     /// # Errors
     ///
-    /// Returns `ConfigError::InvalidValue` if `enable_cold_storage` is true
-    /// but `cold_storage_path` is not set.
+    /// Returns `ConfigError::InvalidValue` if [`HistoricalConfig::validate`] fails.
     pub fn build_checked(self) -> Result<HistoricalConfig, ConfigError> {
-        if self.config.enable_cold_storage && self.config.cold_storage_path.is_none() {
-            return Err(ConfigError::InvalidValue(
-                "cold_storage_path must be set when enable_cold_storage is true".into(),
-            ));
-        }
+        self.config.validate()?;
         Ok(self.config)
     }
 }

@@ -96,6 +96,7 @@ pub(crate) mod replicated_constraints;
 pub mod strings;
 pub mod temporal;
 pub mod temporal_adjacency;
+pub(crate) mod texts;
 /// Persistence mutation tracking.
 pub mod tracker;
 #[cfg(not(target_arch = "wasm32"))]
@@ -129,12 +130,15 @@ pub use reencrypt::{IndexKeyRotation, RotationError, RotationProgress, RotationS
 ///   `tx_end`/`tx_end_logical` (transaction-time interval closure) and
 ///   `prev_version`/`next_version` (version chain links), so checkpoint
 ///   restore round-trips full bi-temporal state without WAL replay.
+/// - **4 -> 5** (ADR-0089): graph and temporal index files gained `texts`, the
+///   text of their string properties. Before, that text was in the string
+///   table of the directory, which stays in memory.
 ///
 /// Since `bitcode` is positional, files written at older versions can no
 /// longer decode directly as the current structs; see
 /// `temporal::load_temporal_index` for the legacy fallbacks
-/// (`formats::legacy_v1`, `formats::legacy_v2`, `formats::legacy_v3`).
-pub const MANIFEST_VERSION: u16 = 4;
+/// (`formats::legacy_v1` to `formats::legacy_v4`).
+pub const MANIFEST_VERSION: u16 = 5;
 
 /// Magic bytes for manifest files.
 pub const MANIFEST_MAGIC: [u8; 4] = *b"GIDX";

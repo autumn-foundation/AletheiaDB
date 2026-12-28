@@ -214,13 +214,6 @@ those commits on restart via the same `list_changes` catch-up above, before goin
 Persist your resume token alongside whatever state you derive from the feed (e.g. a cache) and
 the derived state can never silently drift from the database.
 
-> **Tiered-storage note (hot → cold migration window).** The live broadcast builds a commit's
-> records from a short read of just that transaction's hot-tier versions. In the rare case a
-> just-committed version is migrated from the hot tier to the cold (disk) tier *before* that
-> read runs, it is skipped live — but it remains fully present in the durable `list_changes`
-> ground truth (whose scan spans both tiers), so a resume pull still recovers it. At-least-once
-> therefore holds across the migration window exactly as it does across a crash.
-
 > **Authentication / authorization dependency (Issue #3350).** This Rust-API slice performs no
 > access-control filtering: an embedded caller with a `subscribe_changes` handle sees every
 > committed change matching its `ChangeFilter`. The role-gated MCP / HTTP surface that wraps

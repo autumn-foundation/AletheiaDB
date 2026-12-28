@@ -138,3 +138,18 @@ fn disabled_directory_always_degrades() {
             .is_none()
     );
 }
+
+#[test]
+fn a_structural_version_takes_no_place_on_a_page() {
+    let directory = ColdChangeDirectory::new(100);
+    let structural = VersionId::structural(1).unwrap().as_u64();
+    let change = ChangeCursor::for_version(Timestamp::from(10), EntityKind::Node, 1, 2);
+    directory.insert_many([
+        ChangeCursor::for_version(Timestamp::from(10), EntityKind::Node, 1, structural),
+        ChangeCursor::for_version(Timestamp::from(5), EntityKind::Node, 1, structural),
+        change,
+    ]);
+    directory.mark_seeded();
+    let page = directory.eligible_candidates(&tr(0, 100), None, 1, false);
+    assert_eq!(page, Some(vec![change]));
+}

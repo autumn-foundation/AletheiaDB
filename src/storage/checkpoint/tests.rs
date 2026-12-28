@@ -2125,6 +2125,11 @@ fn test_recover_legacy_v2_checkpoint_with_wal_replay_tail() -> Result<()> {
             edge_versions: vec![],
             edge_anchors: vec![],
         };
+        // Files of that version have the text of properties in the string table.
+        manager
+            .persistence_manager
+            .save_string_interner()
+            .map_err(persistence_err)?;
         let temporal_path = manager
             .persistence_manager
             .temporal_path()

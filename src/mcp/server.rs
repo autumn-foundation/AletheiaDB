@@ -11659,13 +11659,11 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
              contribute only their start, so latest is the newest finite recorded event \
              coordinate, never +infinity. An empty database returns explicit nulls for every \
              bound, never 0/epoch-1970. Bounds only ever widen while the server runs, so \
-             callers can cache the result for a session. Coverage caveat: bounds span all \
-             history recorded during the current process lifetime plus hot-tier history \
-             restored at startup; on databases with cold-storage migration, versions migrated \
-             to cold storage before the last restart are not reflected. Pass by_label: true \
+             callers can cache the result for a session. Bounds span all \
+             recorded history, in memory and in cold storage. Pass by_label: true \
              to also receive the same bounds per node label (node_labels) and per edge type \
-             (edge_types); per-label bounds are computed from hot-tier history only and may \
-             be narrower than the overall bounds (or a label absent) after cold migration.",
+             (edge_types); this reads the versions in cold storage too, so it is slower with much \
+             history there.",
             make_input_schema::<TemporalExtentRequest>(),
         ),
         Tool::new(

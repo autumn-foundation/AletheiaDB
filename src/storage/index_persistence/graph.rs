@@ -13,9 +13,14 @@ use crate::core::property::{PropertyMap, PropertyMapBuilder, PropertyValue};
 #[cfg(not(target_arch = "wasm32"))]
 use super::DELTA_MAGIC;
 use super::error::{IndexPersistenceError, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use super::formats::legacy_v4::{self, GraphIndexDataV4, GraphIndexDeltaV4};
 use super::formats::{GraphIndexData, PersistedPropertyMap, PersistedPropertyValue};
 #[cfg(not(target_arch = "wasm32"))]
 use super::formats::{GraphIndexDelta, PersistedEdge, PersistedNode};
+use super::texts::{Interned, StringIds, text_of};
+#[cfg(not(target_arch = "wasm32"))]
+use super::texts::{TextTable, text_position};
 use super::{GRAPH_MAGIC, MANIFEST_VERSION};
 use crate::encryption::cipher::Cipher;
 
@@ -73,32 +78,20 @@ fn decompress_graph(compressed: &[u8]) -> Result<Vec<u8>> {
 /// - The property contains an Array (not yet supported)
 /// - String interning fails (interner out of capacity)
 pub fn persist_property_value(value: &PropertyValue) -> Result<PersistedPropertyValue> {
+    persist_property_value_in(value, &mut Interned)
+}
+
+/// [`persist_property_value`], with the id of a string from `strings`.
+fn persist_property_value_in(
+    value: &PropertyValue,
+    strings: &mut impl StringIds,
+) -> Result<PersistedPropertyValue> {
     Ok(match value {
         PropertyValue::Null => PersistedPropertyValue::Null,
         PropertyValue::Bool(b) => PersistedPropertyValue::Bool(*b),
         PropertyValue::Int(i) => PersistedPropertyValue::Int(*i),
         PropertyValue::Float(f) => PersistedPropertyValue::Float(*f),
-        PropertyValue::String(s) => {
-            let interned = GLOBAL_INTERNER.intern(s.as_ref()).map_err(|e| {
-                // Preserve a STRUCTURED interner-capacity signal (configurable
-                // interner cap) so the background-persist worker suspends the
-                // affected index deterministically instead of scraping Display
-                // text. A capacity exhaustion here is exactly the "egregore hang"
-                // trigger: high-cardinality property VALUES interned lazily at
-                // persist time. Any other intern error keeps the generic wrap.
-                match e {
-                    crate::core::error::Error::Storage(
-                        crate::core::error::StorageError::CapacityExceeded {
-                            current, limit, ..
-                        },
-                    ) => IndexPersistenceError::InternerCapacityExceeded { current, limit },
-                    other => IndexPersistenceError::Serialization(format!(
-                        "Failed to intern string: {other}"
-                    )),
-                }
-            })?;
-            PersistedPropertyValue::String(interned.as_u32())
-        }
+        PropertyValue::String(s) => PersistedPropertyValue::String(strings.id_of(s)?),
         PropertyValue::Bytes(b) => PersistedPropertyValue::Bytes(b.to_vec()),
         PropertyValue::Vector(v) => PersistedPropertyValue::Vector(v.to_vec()),
         // Array variant exists but is not yet supported in serialization
@@ -128,6 +121,14 @@ pub fn persist_property_value(value: &PropertyValue) -> Result<PersistedProperty
 /// - An interned string ID cannot be resolved (data corruption)
 /// - Vector dimensions exceed MAX_VECTOR_DIMENSIONS (DoS protection)
 pub fn restore_property_value(persisted: &PersistedPropertyValue) -> Result<PropertyValue> {
+    restore_property_value_from(persisted, &[])
+}
+
+/// [`restore_property_value`], for a value of a file with these `texts`.
+fn restore_property_value_from(
+    persisted: &PersistedPropertyValue,
+    texts: &[Arc<str>],
+) -> Result<PropertyValue> {
     Ok(match persisted {
         PersistedPropertyValue::Null => PropertyValue::Null,
         PersistedPropertyValue::Bool(b) => PropertyValue::Bool(*b),
@@ -138,11 +139,12 @@ pub fn restore_property_value(persisted: &PersistedPropertyValue) -> Result<Prop
             // requires an owned Arc<str>. Cloning the existing Arc is more efficient
             // than allocating a new one from a &str.
             #[allow(deprecated)]
-            let s = GLOBAL_INTERNER
-                .resolve(crate::core::InternedString::from_raw(*idx))
+            let s = text_of(texts, *idx)
+                .cloned()
+                .or_else(|| GLOBAL_INTERNER.resolve(crate::core::InternedString::from_raw(*idx)))
                 .ok_or_else(|| {
                     IndexPersistenceError::Serialization(format!(
-                        "Failed to resolve interned string with ID: {idx}. \
+                        "Failed to resolve the string with ID: {idx}. \
                          This likely indicates data corruption."
                     ))
                 })?;
@@ -171,10 +173,25 @@ pub fn restore_property_value(persisted: &PersistedPropertyValue) -> Result<Prop
 ///
 /// Returns an error if any property value fails to persist.
 pub fn persist_property_map(props: &PropertyMap) -> Result<PersistedPropertyMap> {
+    persist_property_map_in(props, &mut Interned)
+}
+
+/// [`persist_property_map`], with the ids of string values from `strings`.
+///
+/// Use this with a [`TextTable`] for a file. [`persist_property_map`] keeps the
+/// text of each value in memory until the process ends.
+///
+/// # Errors
+///
+/// Returns an error if any property value fails to persist.
+pub(crate) fn persist_property_map_in(
+    props: &PropertyMap,
+    strings: &mut impl StringIds,
+) -> Result<PersistedPropertyMap> {
     let mut entries = Vec::with_capacity(props.len());
     for (k, v) in props.iter() {
         // k is already an InternedString (PropertyKey)
-        entries.push((k.as_u32(), persist_property_value(v)?));
+        entries.push((k.as_u32(), persist_property_value_in(v, strings)?));
     }
     Ok(PersistedPropertyMap { entries })
 }
@@ -187,10 +204,25 @@ pub fn persist_property_map(props: &PropertyMap) -> Result<PersistedPropertyMap>
 /// - Any property key cannot be resolved (data corruption)
 /// - Any property value fails to restore
 pub fn restore_property_map(persisted: &PersistedPropertyMap) -> Result<PropertyMap> {
+    restore_property_map_from(persisted, &[])
+}
+
+/// [`restore_property_map`], for a map of a file with these `texts`: the
+/// [`GraphIndexData::texts`] or
+/// [`TemporalIndexData::texts`](super::formats::TemporalIndexData::texts) of
+/// that file.
+///
+/// # Errors
+///
+/// As [`restore_property_map`].
+pub fn restore_property_map_from(
+    persisted: &PersistedPropertyMap,
+    texts: &[Arc<str>],
+) -> Result<PropertyMap> {
     let mut builder = PropertyMapBuilder::with_capacity(persisted.entries.len());
     for (key_idx, value) in &persisted.entries {
         let key_id = crate::core::InternedString::from_raw(*key_idx);
-        let val = restore_property_value(value)?;
+        let val = restore_property_value_from(value, texts)?;
         // Resolve the key to an owned Arc<str> BEFORE inserting it into the
         // builder. `resolve_with` runs its closure while holding a DashMap shard
         // read-guard on the interner; calling `builder.insert` (which re-interns
@@ -222,10 +254,11 @@ pub fn restore_property_map(persisted: &PersistedPropertyMap) -> Result<Property
 pub(crate) fn restore_or_share_property_map(
     persisted: &PersistedPropertyMap,
     live: Option<&PropertyMap>,
+    texts: &[Arc<str>],
 ) -> Result<PropertyMap> {
     match live {
-        Some(live) if holds_exactly(live, persisted) => Ok(live.clone()),
-        _ => restore_property_map(persisted),
+        Some(live) if holds_exactly(live, persisted, texts) => Ok(live.clone()),
+        _ => restore_property_map_from(persisted, texts),
     }
 }
 
@@ -234,7 +267,7 @@ pub(crate) fn restore_or_share_property_map(
 /// `PropertyMap` equality is too loose here: it takes `0.0` for `-0.0`. A
 /// float compares by its bits, so a shared map never changes a value. An
 /// answer of `false` is always safe: the caller then builds its own map.
-fn holds_exactly(live: &PropertyMap, persisted: &PersistedPropertyMap) -> bool {
+fn holds_exactly(live: &PropertyMap, persisted: &PersistedPropertyMap, texts: &[Arc<str>]) -> bool {
     let bits = |live: &[f32], saved: &[f32]| {
         live.len() == saved.len()
             && live
@@ -259,11 +292,17 @@ fn holds_exactly(live: &PropertyMap, persisted: &PersistedPropertyMap) -> bool {
                 (Some(PropertyValue::Float(a)), PersistedPropertyValue::Float(b)) => {
                     a.to_bits() == b.to_bits()
                 }
-                (Some(PropertyValue::String(a)), PersistedPropertyValue::String(b)) => {
-                    GLOBAL_INTERNER
-                        .resolve_with(crate::core::InternedString::from_raw(*b), |b| **a == *b)
-                        .unwrap_or(false)
-                }
+                (Some(PropertyValue::String(a)), PersistedPropertyValue::String(b)) => text_of(
+                    texts, *b,
+                )
+                .map_or_else(
+                    || {
+                        GLOBAL_INTERNER
+                            .resolve_with(crate::core::InternedString::from_raw(*b), |b| **a == *b)
+                            .unwrap_or(false)
+                    },
+                    |b| a == b,
+                ),
                 (Some(PropertyValue::Bytes(a)), PersistedPropertyValue::Bytes(b)) => **a == **b,
                 (Some(PropertyValue::Vector(a)), PersistedPropertyValue::Vector(b)) => bits(a, b),
                 _ => false,
@@ -282,13 +321,14 @@ pub(crate) fn extract_graph_data_from_snapshot(
 ) -> Result<GraphIndexData> {
     let mut nodes = Vec::with_capacity(snapshot.node_count());
     let mut edges = Vec::with_capacity(snapshot.edge_count());
+    let mut texts = TextTable::default();
 
     for node in snapshot.iter_nodes() {
         nodes.push(PersistedNode {
             id: node.id.as_u64(),
             label_idx: node.label.as_u32(),
             version_id: node.current_version.as_u64(),
-            properties: persist_property_map(&node.properties)?,
+            properties: persist_property_map_in(&node.properties, &mut texts)?,
         });
     }
 
@@ -299,7 +339,7 @@ pub(crate) fn extract_graph_data_from_snapshot(
             target_id: edge.target.as_u64(),
             label_idx: edge.label.as_u32(),
             version_id: edge.current_version.as_u64(),
-            properties: persist_property_map(&edge.properties)?,
+            properties: persist_property_map_in(&edge.properties, &mut texts)?,
         });
     }
 
@@ -316,6 +356,7 @@ pub(crate) fn extract_graph_data_from_snapshot(
         incoming_node_ids: Vec::new(),
         incoming_offsets: Vec::new(),
         incoming_neighbors: Vec::new(),
+        texts: texts.into_file(),
     })
 }
 
@@ -329,7 +370,7 @@ pub fn save_graph_index(data: &GraphIndexData, path: &Path) -> Result<()> {
 }
 
 /// Build the uncompressed plaintext graph-file buffer: `[bitcode][crc32]`.
-fn build_graph_plaintext(data: &GraphIndexData) -> Vec<u8> {
+fn build_graph_plaintext(data: &impl bitcode::Encode) -> Vec<u8> {
     let encoded = bitcode::encode(data);
 
     let mut hasher = Hasher::new();
@@ -362,6 +403,18 @@ pub fn save_graph_index_with_cipher(
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_graph_index_with_keyring(
     data: &GraphIndexData,
+    path: &Path,
+    keyring: Option<&super::common::IndexKeyring>,
+) -> Result<()> {
+    let plaintext = build_graph_plaintext(data);
+    write_graph_buffer_with_keyring(path, &plaintext, keyring)
+}
+
+/// Save graph data of a backup, which has no text table. A load takes it as a
+/// file of version 4.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_backup_graph_with_keyring(
+    data: &GraphIndexDataV4,
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<()> {
@@ -427,25 +480,31 @@ fn decode_graph_bytes(buffer: &[u8], path: &Path) -> Result<GraphIndexData> {
         });
     }
 
-    // Decode and validate
-    let data: GraphIndexData = bitcode::decode(data_to_verify)?;
-
-    if data.magic != GRAPH_MAGIC {
-        return Err(IndexPersistenceError::InvalidMagic {
-            path: path.to_path_buf(),
-            expected: GRAPH_MAGIC,
-            got: data.magic,
-        });
+    match bitcode::decode::<GraphIndexData>(data_to_verify) {
+        Ok(data) if data.magic == GRAPH_MAGIC && data.version == MANIFEST_VERSION => Ok(data),
+        decoded => {
+            // A file without a text table (version 1 to 4).
+            if let Ok(v4) = bitcode::decode::<GraphIndexDataV4>(data_to_verify)
+                && v4.magic == GRAPH_MAGIC
+                && v4.version <= legacy_v4::VERSION
+            {
+                return Ok(v4.into());
+            }
+            let data = decoded?;
+            Err(if data.magic == GRAPH_MAGIC {
+                IndexPersistenceError::UnsupportedVersion {
+                    found: data.version,
+                    supported: MANIFEST_VERSION,
+                }
+            } else {
+                IndexPersistenceError::InvalidMagic {
+                    path: path.to_path_buf(),
+                    expected: GRAPH_MAGIC,
+                    got: data.magic,
+                }
+            })
+        }
     }
-
-    if data.version > MANIFEST_VERSION {
-        return Err(IndexPersistenceError::UnsupportedVersion {
-            found: data.version,
-            supported: MANIFEST_VERSION,
-        });
-    }
-
-    Ok(data)
 }
 
 /// Load graph index data, transparently decrypting it if written encrypted
@@ -493,6 +552,7 @@ pub fn new_graph_index_data() -> GraphIndexData {
         incoming_node_ids: Vec::new(),
         incoming_offsets: Vec::new(),
         incoming_neighbors: Vec::new(),
+        texts: Vec::new(),
     }
 }
 
@@ -667,67 +727,7 @@ fn load_graph_index_mmap_plaintext(path: &Path) -> Result<GraphIndexData> {
     // accept that risk.
     let mmap = unsafe { Mmap::map(&file)? };
 
-    // Check minimum size (must have at least 4 bytes for CRC)
-    if mmap.len() < 4 {
-        return Err(IndexPersistenceError::Corrupted {
-            path: path.to_path_buf(),
-            source: "File too small to contain CRC32 checksum".into(),
-        });
-    }
-
-    // Split data and checksum
-    let (data_slice, checksum_bytes) = mmap.split_at(mmap.len() - 4);
-    let stored_checksum = u32::from_le_bytes(checksum_bytes.try_into().map_err(|_| {
-        IndexPersistenceError::Corrupted {
-            path: path.to_path_buf(),
-            source: "Invalid CRC32 checksum format".into(),
-        }
-    })?);
-
-    // Check for zstd compression (magic bytes: 0x28B52FFD in big-endian)
-    const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
-    let decompressed_data;
-    let data_to_verify = if data_slice.len() >= 4 && data_slice[..4] == ZSTD_MAGIC {
-        decompressed_data = decompress_graph(data_slice)?;
-        &decompressed_data[..]
-    } else {
-        data_slice
-    };
-
-    // Verify checksum (against decompressed data if compressed)
-    let mut hasher = Hasher::new();
-    hasher.update(data_to_verify);
-    let computed_checksum = hasher.finalize();
-
-    if computed_checksum != stored_checksum {
-        return Err(IndexPersistenceError::Corrupted {
-            path: path.to_path_buf(),
-            source: format!(
-                "CRC32 checksum mismatch: expected {stored_checksum}, got {computed_checksum}"
-            )
-            .into(),
-        });
-    }
-
-    // Decode and validate
-    let data: GraphIndexData = bitcode::decode(data_to_verify)?;
-
-    if data.magic != GRAPH_MAGIC {
-        return Err(IndexPersistenceError::InvalidMagic {
-            path: path.to_path_buf(),
-            expected: GRAPH_MAGIC,
-            got: data.magic,
-        });
-    }
-
-    if data.version > MANIFEST_VERSION {
-        return Err(IndexPersistenceError::UnsupportedVersion {
-            found: data.version,
-            supported: MANIFEST_VERSION,
-        });
-    }
-
-    Ok(data)
+    decode_graph_bytes(&mmap, path)
 }
 
 /// Save graph index delta with zstd compression.
@@ -769,6 +769,23 @@ pub fn save_graph_index_delta(
     path: &Path,
     compression_level: i32,
 ) -> Result<()> {
+    // Give the texts of `modified` the ids that they have after those of `base`.
+    // Equal properties then have equal ids.
+    let mut table = TextTable::from_file(base.texts.clone());
+    let ids: Vec<u32> = modified
+        .texts
+        .iter()
+        .map(|text| table.id_of(text))
+        .collect::<Result<_>>()?;
+    let mut rebased = modified.clone();
+    super::strings::for_each_graph_id(&mut rebased, |_, id| {
+        if let Some(position) = text_position(*id) {
+            *id = ids.get(position).copied().unwrap_or(u32::MAX);
+        }
+    });
+    let modified = &rebased;
+    let texts = table.into_file().split_off(base.texts.len());
+
     // Build lookup maps for efficient comparison
     let base_nodes: std::collections::HashMap<u64, &super::formats::PersistedNode> =
         base.nodes.iter().map(|n| (n.id, n)).collect();
@@ -848,6 +865,7 @@ pub fn save_graph_index_delta(
         deleted_edge_ids,
         new_node_count: modified.node_count,
         new_edge_count: modified.edge_count,
+        texts,
     };
 
     // Encode delta
@@ -961,7 +979,14 @@ pub fn load_graph_index_with_delta(
     }
 
     // Decode delta
-    let delta: GraphIndexDelta = bitcode::decode(data_to_verify)?;
+    let delta = match bitcode::decode::<GraphIndexDelta>(data_to_verify) {
+        Ok(delta) if delta.version >= MANIFEST_VERSION => delta,
+        // A delta without a text table (version 1 to 4).
+        decoded => match bitcode::decode::<GraphIndexDeltaV4>(data_to_verify) {
+            Ok(v4) if v4.version <= legacy_v4::VERSION => v4.into(),
+            _ => decoded?,
+        },
+    };
 
     // Validate magic and version
     if delta.magic != DELTA_MAGIC {
@@ -979,7 +1004,8 @@ pub fn load_graph_index_with_delta(
         });
     }
 
-    // Apply delta changes
+    // Apply delta changes. The delta counts its texts after those of the base.
+    base.texts.extend(delta.texts);
 
     // 1. Handle deletions first (remove from base)
     // Use HashSets to turn O(M*N) Vec::contains() into O(N+M) HashSet::contains()

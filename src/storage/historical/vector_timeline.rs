@@ -22,14 +22,14 @@ use crate::core::temporal::{MAX_VALID_TIMESTAMP, Timestamp};
 use crate::core::version::FastHashMap;
 use crate::index::vector::temporal::VectorChange;
 
-/// The vector timeline of one property, read from hot history.
+/// The vector timeline of one property, read from history.
 #[derive(Debug, Default)]
 pub(crate) struct VectorTimeline {
     /// One entry for each commit that changed the vector of a node. Not sorted.
     pub(crate) changes: Vec<VectorChange>,
-    /// Number of change points that could not be read (the version is in the
-    /// cold tier, or its properties cannot be rebuilt). The previous value is
-    /// kept for these points.
+    /// Number of change points that could not be read: the cold tier gave an
+    /// error, or the properties cannot be rebuilt. The previous value is kept
+    /// for these points.
     pub(crate) unreadable: usize,
 }
 
@@ -40,7 +40,7 @@ enum Probe {
 }
 
 impl HistoricalStorage {
-    /// Get each change to the `property` vector of each node, from hot history.
+    /// Get each change to the `property` vector of each node, from both tiers.
     ///
     /// `vector: None` in a change means the node has no vector after that
     /// commit. A change point that cannot be read is counted in
@@ -55,6 +55,22 @@ impl HistoricalStorage {
         }
 
         let mut timeline = VectorTimeline::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tiered) = &self.tiered_storage {
+            let read = tiered.cold_storage().for_each_link(
+                |version| {
+                    if let Some(times) = commits.get_mut(&version.node_id) {
+                        times.push(version.commit_timestamp);
+                    }
+                },
+                |_| {},
+            );
+            if let Err(_error) = read {
+                timeline.unreadable += 1;
+                #[cfg(feature = "observability")]
+                tracing::error!(error = %_error, "could not read the cold tier for a vector timeline");
+            }
+        }
         for (node, mut times) in commits {
             times.sort_unstable();
             times.dedup();
@@ -85,18 +101,7 @@ impl HistoricalStorage {
     fn probe_vector(&self, node: NodeId, at: Timestamp, property: &str) -> Probe {
         let far_valid = HybridTimestamp::new_unchecked(MAX_VALID_TIMESTAMP, 0);
         let Some(version_id) = self.find_node_version_at_time(node, far_valid, at) else {
-            // A visible version that is not in hot storage is in the cold
-            // tier. Its content is unknown, not absent.
-            let in_cold = self.temporal_indexes.as_ref().is_some_and(|indexes| {
-                indexes
-                    .find_node_version_at_point_iter(node, far_valid, at)
-                    .any(|id| !self.node_versions.contains_key(&id))
-            });
-            return if in_cold {
-                Probe::Unknown
-            } else {
-                Probe::Known(None)
-            };
+            return Probe::Known(None);
         };
         match self.reconstruct_node_properties(version_id) {
             Ok(properties) => match properties.get(property) {

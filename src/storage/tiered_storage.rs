@@ -371,6 +371,11 @@ impl TieredStorage {
         &self.cold
     }
 
+    /// The shared handle of the cold storage backend.
+    pub(crate) fn cold_storage_arc(&self) -> Arc<RedbColdStorage> {
+        Arc::clone(&self.cold)
+    }
+
     /// Record a hot tier hit.
     ///
     /// Call this when a version is found in hot (in-memory) storage.
@@ -518,6 +523,20 @@ impl TieredStorage {
                 resume_after,
                 bound,
             ),
+        }
+    }
+
+    /// Drop the cached copies of versions that were stored again.
+    pub(crate) fn forget_cached(
+        &self,
+        nodes: impl IntoIterator<Item = VersionId>,
+        edges: impl IntoIterator<Item = VersionId>,
+    ) {
+        for id in nodes {
+            self.node_warm_cache.remove(&id);
+        }
+        for id in edges {
+            self.edge_warm_cache.remove(&id);
         }
     }
 

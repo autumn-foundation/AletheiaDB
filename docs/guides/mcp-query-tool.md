@@ -1303,7 +1303,7 @@ query touches:
 The overall bounds are read in O(1) from an aggregate the temporal indexes
 maintain at write time; bounds only ever widen while the server runs, so a
 caller can cache the result for the duration of a session. The per-label
-breakdown is folded from the hot-tier historical version store.
+breakdown is folded from the version history, in memory and on disk.
 
 **Coverage (cold storage + restarts).** Overall bounds cover all history
 recorded during the **current process lifetime**, plus the hot-tier history
@@ -1312,11 +1312,9 @@ across restarts (Issue #3389). The cold store persists its min/max extent
 bounds per dimension in metadata (maintained incrementally as versions
 migrate), and those bounds are merged back into the extent aggregate at
 startup, so a fact migrated to cold before a restart still bounds the extent.
-The **per-label breakdown** is still folded from the hot-tier historical
-version store only: after cold migration a label's per-label bounds may be
-narrower than the overall bounds, or a label may be absent entirely (the
-persisted cold bounds are aggregate-only, not per-label). Bounds never
-shrink. One narrow gap: bounds are **not** backfilled for a cold file created
+The **per-label breakdown** covers both tiers too: with `by_label: true`, the
+call also reads the versions on disk, so it takes longer the more history is
+there. Bounds never shrink. One narrow gap: bounds are **not** backfilled for a cold file created
 by a pre-#3389 binary that already held versions — such pre-existing cold
 history is captured only from the first new write onward, so the extent can
 under-report (never over-report) until those versions are re-touched.

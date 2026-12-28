@@ -1,7 +1,12 @@
 //! Migration service for tiered storage.
 //!
-//! This module implements the background migration service that automatically moves
+//! This module has the background worker and the batch writes that move
 //! historical versions from the hot tier (in-memory) to the cold tier (disk-based Redb).
+//!
+//! An open `AletheiaDB` with cold storage runs its own service. Set it up with
+//! [`HistoricalConfig`](crate::config::HistoricalConfig), or call
+//! `AletheiaDB::flush_history` to move history by hand. Use the types here only
+//! to drive a `HistoricalStorage` without a database.
 //!
 //! # Architecture
 //!
@@ -38,13 +43,9 @@
 //!     .min_hot_versions(1)                                  // Always keep current version hot
 //!     .build();
 //!
-//! // 3. Create and start the service
+//! // 3. Create the service and give it to `HistoricalStorage::migrate_to_cold`
 //! let service = MigrationService::new(cold_storage, policy);
-//! service.start();
-//!
-//! // The service now runs in the background.
-//! // To gracefully stop it:
-//! service.stop();
+//! # let _ = service;
 //! # Ok(())
 //! # }
 //! ```
@@ -63,6 +64,7 @@
 
 use crate::core::error::Result;
 use crate::core::id::{EdgeId, NodeId, VersionId};
+use crate::core::temporal::{Timestamp, time};
 use crate::core::version::{EdgeVersion, FastHashMap, NodeVersion};
 use crate::storage::redb_cold_storage::RedbColdStorage;
 use crate::storage::wal::LSN;
@@ -74,14 +76,21 @@ use std::panic;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-/// Interval for checking shutdown signal in the background worker.
-/// Short enough for responsive shutdown, long enough to avoid busy-waiting.
-const SHUTDOWN_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// One run of the background worker. The flag turns `false` when the worker
+/// must stop: a long pass reads it between batches.
+pub(crate) type MigrationPass = Arc<dyn Fn(&AtomicBool) + Send + Sync>;
+
+/// Time since a version was recorded. Timestamps are in microseconds. A version
+/// from the future has age zero.
+fn age_at(now: Timestamp, recorded: Timestamp) -> Duration {
+    let micros = now.wallclock().saturating_sub(recorded.wallclock());
+    Duration::from_micros(u64::try_from(micros).unwrap_or(0))
+}
 
 /// Maximum number of entries in the access_times tracking cache.
 /// Prevents unbounded memory growth from access tracking (DoS protection).
@@ -583,6 +592,12 @@ pub struct MigrationService {
     /// Optional flush coordinator for LSN-based WAL truncation.
     /// When set, migration can atomically flush to cold storage and truncate WAL.
     flush_coordinator: Option<Arc<FlushCoordinator>>,
+
+    /// What the worker does once per `run_interval`.
+    pass: Option<MigrationPass>,
+
+    /// Wakes the worker out of its wait when it must stop.
+    wake: Arc<(Mutex<()>, Condvar)>,
 }
 
 impl MigrationService {
@@ -604,6 +619,8 @@ impl MigrationService {
             shutdown_complete: Arc::new((Mutex::new((true, 0)), Condvar::new())),
             generation: Arc::new(AtomicU64::new(0)),
             flush_coordinator: None,
+            pass: None,
+            wake: Arc::new((Mutex::new(()), Condvar::new())),
         }
     }
 
@@ -632,7 +649,27 @@ impl MigrationService {
             shutdown_complete: Arc::new((Mutex::new((true, 0)), Condvar::new())),
             generation: Arc::new(AtomicU64::new(0)),
             flush_coordinator: None,
+            pass: None,
+            wake: Arc::new((Mutex::new(()), Condvar::new())),
         }
+    }
+
+    /// Give the background worker its work: `pass` runs once per
+    /// [`MigrationPolicy::run_interval`], first after one interval.
+    pub(crate) fn with_pass(mut self, pass: MigrationPass) -> Self {
+        self.pass = Some(pass);
+        self
+    }
+
+    /// Tell the worker to stop, and wake it. Returns `false` if it was already
+    /// stopped.
+    fn signal_stop(&self) -> bool {
+        let was_running = self.running.swap(false, Ordering::SeqCst);
+        // The worker tests `running` while it holds this lock, so it cannot
+        // miss the signal between the test and the wait.
+        drop(self.wake.0.lock());
+        self.wake.1.notify_all();
+        was_running
     }
 
     /// Set the flush coordinator for LSN-based WAL truncation.
@@ -657,8 +694,10 @@ impl MigrationService {
 
     /// Start the background migration worker.
     ///
-    /// The worker runs in a separate thread and periodically checks for
-    /// versions that need to be migrated based on the configured policy.
+    /// The worker runs in a separate thread and does one pass per
+    /// `run_interval`. Only the service of an open `AletheiaDB` has a pass. A
+    /// service that you make yourself has no hot tier to read, so its worker
+    /// moves nothing: call `HistoricalStorage::migrate_to_cold`.
     ///
     /// # Thread Safety
     ///
@@ -697,7 +736,9 @@ impl MigrationService {
 
         // Clone what we need for the worker thread
         let running = self.running.clone();
-        let policy = self.policy.clone();
+        let interval = self.policy.run_interval;
+        let pass = self.pass.clone();
+        let wake = self.wake.clone();
         let shutdown_complete = self.shutdown_complete.clone();
 
         #[cfg(test)]
@@ -707,7 +748,9 @@ impl MigrationService {
         match Self::spawn_worker(move || {
             #[cfg(test)]
             test_hooks::install_worker_hook(hook);
-            Self::worker_loop(running, policy, shutdown_complete, current_gen);
+            Self::worker_loop(running, shutdown_complete, current_gen, |running| {
+                Self::worker_loop_inner(running, &wake, interval, pass.as_deref());
+            });
         }) {
             Ok(handle) => *handle_guard = Some(handle),
             Err(_error) => {
@@ -739,19 +782,13 @@ impl MigrationService {
     /// even if the worker panics, preventing stop() from hanging indefinitely.
     fn worker_loop(
         running: Arc<AtomicBool>,
-        policy: MigrationPolicy,
         shutdown_complete: Arc<(Mutex<(bool, u64)>, Condvar)>,
         generation: u64,
+        work: impl FnOnce(&AtomicBool),
     ) {
-        // Unwind safety: AssertUnwindSafe is used here because:
-        // 1. `running` is an Arc<AtomicBool> which has no interior mutability concerns
-        // 2. `policy` is Clone and owned, so unwinding won't leave it in invalid state
-        // 3. The closure only reads from these values and calls worker_loop_inner
-        // 4. Even if worker_loop_inner panics, we catch it and signal shutdown_complete
-        //    before re-throwing, so no resources are leaked
-        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            Self::worker_loop_inner(&running, &policy);
-        }));
+        // Unwind safety: `running` is atomic, and the panic is raised again
+        // below, after the shutdown signal. Nothing reads broken state.
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| work(&running)));
 
         // Always signal shutdown complete, even on panic
         let (lock, cvar) = &*shutdown_complete;
@@ -772,30 +809,37 @@ impl MigrationService {
         }
     }
 
-    /// Inner worker loop logic.
-    fn worker_loop_inner(running: &AtomicBool, policy: &MigrationPolicy) {
+    /// Run `pass` once per `interval` until `running` turns `false`.
+    fn worker_loop_inner(
+        running: &AtomicBool,
+        wake: &(Mutex<()>, Condvar),
+        interval: Duration,
+        pass: Option<&(dyn Fn(&AtomicBool) + Send + Sync)>,
+    ) {
         #[cfg(test)]
         test_hooks::run_worker_hook();
 
-        while running.load(Ordering::SeqCst) {
-            // Sleep for the configured interval, checking for shutdown periodically
-            let mut remaining = policy.run_interval;
-
-            while remaining > Duration::ZERO && running.load(Ordering::SeqCst) {
-                let sleep_time = remaining.min(SHUTDOWN_CHECK_INTERVAL);
-                thread::sleep(sleep_time);
-                remaining = remaining.saturating_sub(sleep_time);
+        loop {
+            let next = Instant::now().checked_add(interval);
+            let mut guard = wake.0.lock();
+            while running.load(Ordering::SeqCst) {
+                match next {
+                    Some(next) if Instant::now() >= next => break,
+                    Some(next) => {
+                        wake.1.wait_until(&mut guard, next);
+                    }
+                    // The interval is too long for the clock: wait for the stop.
+                    None => wake.1.wait(&mut guard),
+                }
             }
-
-            // Check again if we should exit
+            drop(guard);
             if !running.load(Ordering::SeqCst) {
-                break;
+                return;
             }
-
-            // Migration logic would go here when integrated with HistoricalStorage
-            // For now, this is a placeholder that the integration tests can verify
+            if let Some(pass) = pass {
+                pass(running);
+            }
         }
-        // Shutdown signaling is handled by worker_loop() wrapper
     }
 
     /// Stop the background migration worker.
@@ -815,7 +859,7 @@ impl MigrationService {
         let mut handle_guard = self.worker_handle.lock();
 
         // Signal the worker to stop
-        if !self.running.swap(false, Ordering::SeqCst) {
+        if !self.signal_stop() {
             // Was already stopped, no-op
             return;
         }
@@ -957,13 +1001,8 @@ impl MigrationService {
     /// Migrate a batch of node versions to cold storage.
     ///
     /// This method takes a list of node versions, filters them via the callback,
-    /// and moves them to the cold storage tier.
-    ///
-    /// # Usage
-    ///
-    /// This is typically called by:
-    /// 1. The background worker during scheduled migration
-    /// 2. The hot tier directly when urgent memory pressure is detected
+    /// and stores them in the cold storage tier. It does not remove them from
+    /// the hot tier: the caller owns them.
     ///
     /// # Progress Reporting
     ///
@@ -973,75 +1012,12 @@ impl MigrationService {
     ///
     /// Returns the number of versions successfully migrated.
     pub fn migrate_node_versions(&self, versions: &[NodeVersion]) -> Result<usize> {
-        if !self.policy.enabled {
-            return Ok(0);
-        }
-
-        let start_time = Instant::now();
-        let total_versions = versions.len();
-        let total_batches = total_versions.div_ceil(self.policy.batch_size);
-
-        let mut migrated = 0;
-        let mut batch = Vec::with_capacity(self.policy.batch_size.min(versions.len()));
-        let mut total_bytes = 0u64;
-        let mut current_batch = 0;
-
-        for version in versions {
-            if !self.callback.before_node_migration(version) {
-                continue;
-            }
-
-            total_bytes += version.estimated_size() as u64;
-            batch.push(version.clone());
-
-            if batch.len() >= self.policy.batch_size {
-                self.cold_storage.store_node_versions_batch(&batch)?;
-                migrated += batch.len();
-                current_batch += 1;
-                self.callback.after_batch(batch.len(), 0);
-
-                // Report progress
-                let progress = MigrationProgress {
-                    total_versions,
-                    migrated_versions: migrated,
-                    bytes_migrated: total_bytes,
-                    current_batch,
-                    total_batches,
-                    elapsed: start_time.elapsed(),
-                };
-                self.callback.on_progress(&progress);
-
-                batch.clear();
-            }
-        }
-
-        // Migrate remaining versions
-        if !batch.is_empty() {
-            self.cold_storage.store_node_versions_batch(&batch)?;
-            migrated += batch.len();
-            current_batch += 1;
-            self.callback.after_batch(batch.len(), 0);
-
-            // Report final progress
-            let progress = MigrationProgress {
-                total_versions,
-                migrated_versions: migrated,
-                bytes_migrated: total_bytes,
-                current_batch,
-                total_batches: current_batch, // Adjust for actual batch count
-                elapsed: start_time.elapsed(),
-            };
-            self.callback.on_progress(&progress);
-        }
-
-        self.stats
-            .node_versions_migrated
-            .fetch_add(migrated as u64, Ordering::Relaxed);
-        self.stats
-            .bytes_migrated
-            .fetch_add(total_bytes, Ordering::Relaxed);
-
-        Ok(migrated)
+        let accepted: Vec<NodeVersion> = versions
+            .iter()
+            .filter(|v| self.accepts_node(v))
+            .cloned()
+            .collect();
+        self.store_node_versions(&accepted)
     }
 
     /// Migrate a batch of edge versions to cold storage.
@@ -1056,74 +1032,84 @@ impl MigrationService {
     ///
     /// Returns the number of versions successfully migrated.
     pub fn migrate_edge_versions(&self, versions: &[EdgeVersion]) -> Result<usize> {
+        let accepted: Vec<EdgeVersion> = versions
+            .iter()
+            .filter(|v| self.accepts_edge(v))
+            .cloned()
+            .collect();
+        self.store_edge_versions(&accepted)
+    }
+
+    /// `true` if the service may migrate this node version: it is enabled, and
+    /// the callback does not skip the version.
+    pub(crate) fn accepts_node(&self, version: &NodeVersion) -> bool {
+        self.policy.enabled && self.callback.before_node_migration(version)
+    }
+
+    /// Edge form of [`accepts_node`](Self::accepts_node).
+    pub(crate) fn accepts_edge(&self, version: &EdgeVersion) -> bool {
+        self.policy.enabled && self.callback.before_edge_migration(version)
+    }
+
+    /// Store node versions that [`accepts_node`](Self::accepts_node) let
+    /// through. Returns their number.
+    pub(crate) fn store_node_versions(&self, versions: &[NodeVersion]) -> Result<usize> {
+        self.store_in_batches(
+            versions,
+            &self.stats.node_versions_migrated,
+            NodeVersion::estimated_size,
+            |batch| self.cold_storage.store_node_versions_batch(batch),
+            |stored| self.callback.after_batch(stored, 0),
+        )
+    }
+
+    /// Edge form of [`store_node_versions`](Self::store_node_versions).
+    pub(crate) fn store_edge_versions(&self, versions: &[EdgeVersion]) -> Result<usize> {
+        self.store_in_batches(
+            versions,
+            &self.stats.edge_versions_migrated,
+            EdgeVersion::estimated_size,
+            |batch| self.cold_storage.store_edge_versions_batch(batch),
+            |stored| self.callback.after_batch(0, stored),
+        )
+    }
+
+    /// Store `versions` in batches of the policy size, and report each batch.
+    fn store_in_batches<V>(
+        &self,
+        versions: &[V],
+        stored_total: &AtomicU64,
+        size: impl Fn(&V) -> usize,
+        store: impl Fn(&[V]) -> Result<()>,
+        after_batch: impl Fn(usize),
+    ) -> Result<usize> {
         if !self.policy.enabled {
             return Ok(0);
         }
-
         let start_time = Instant::now();
-        let total_versions = versions.len();
-        let total_batches = total_versions.div_ceil(self.policy.batch_size);
+        let batches = versions.chunks(self.policy.batch_size.max(1));
+        let total_batches = batches.len();
+        let mut progress = MigrationProgress {
+            total_versions: versions.len(),
+            total_batches,
+            ..MigrationProgress::default()
+        };
+        for batch in batches {
+            store(batch)?;
+            let bytes: u64 = batch.iter().map(|v| size(v) as u64).sum();
+            stored_total.fetch_add(batch.len() as u64, Ordering::Relaxed);
+            self.stats
+                .bytes_migrated
+                .fetch_add(bytes, Ordering::Relaxed);
+            after_batch(batch.len());
 
-        let mut migrated = 0;
-        let mut batch = Vec::with_capacity(self.policy.batch_size.min(versions.len()));
-        let mut total_bytes = 0u64;
-        let mut current_batch = 0;
-
-        for version in versions {
-            if !self.callback.before_edge_migration(version) {
-                continue;
-            }
-
-            total_bytes += version.estimated_size() as u64;
-            batch.push(version.clone());
-
-            if batch.len() >= self.policy.batch_size {
-                self.cold_storage.store_edge_versions_batch(&batch)?;
-                migrated += batch.len();
-                current_batch += 1;
-                self.callback.after_batch(0, batch.len());
-
-                // Report progress
-                let progress = MigrationProgress {
-                    total_versions,
-                    migrated_versions: migrated,
-                    bytes_migrated: total_bytes,
-                    current_batch,
-                    total_batches,
-                    elapsed: start_time.elapsed(),
-                };
-                self.callback.on_progress(&progress);
-
-                batch.clear();
-            }
-        }
-
-        if !batch.is_empty() {
-            self.cold_storage.store_edge_versions_batch(&batch)?;
-            migrated += batch.len();
-            current_batch += 1;
-            self.callback.after_batch(0, batch.len());
-
-            // Report final progress
-            let progress = MigrationProgress {
-                total_versions,
-                migrated_versions: migrated,
-                bytes_migrated: total_bytes,
-                current_batch,
-                total_batches: current_batch,
-                elapsed: start_time.elapsed(),
-            };
+            progress.migrated_versions += batch.len();
+            progress.bytes_migrated += bytes;
+            progress.current_batch += 1;
+            progress.elapsed = start_time.elapsed();
             self.callback.on_progress(&progress);
         }
-
-        self.stats
-            .edge_versions_migrated
-            .fetch_add(migrated as u64, Ordering::Relaxed);
-        self.stats
-            .bytes_migrated
-            .fetch_add(total_bytes, Ordering::Relaxed);
-
-        Ok(migrated)
+        Ok(versions.len())
     }
 
     /// Migrate a batch of versions to cold storage with LSN tracking and WAL truncation.
@@ -1304,11 +1290,7 @@ impl MigrationService {
         // ⚡ Bolt Optimization: Pre-allocate vectors using known capacity to avoid intermediate heap reallocations during migration.
         let mut all_candidates = Vec::with_capacity(versions.len());
 
-        // Get current wallclock time in milliseconds since UNIX epoch
-        let current_wallclock_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now = time::now();
 
         // First, collect all potential candidates with their ages
         for (version_id, version) in versions {
@@ -1328,10 +1310,7 @@ impl MigrationService {
                 continue;
             }
 
-            // Calculate age from transaction time (wallclock comparison)
-            let tx_start_ms = version.temporal.transaction_time().start().wallclock();
-            let age_ms = (current_wallclock_ms - tx_start_ms).max(0) as u64;
-            let age = Duration::from_millis(age_ms);
+            let age = age_at(now, version.temporal.transaction_time().start());
 
             // Check if version meets age threshold
             if age >= self.policy.age_threshold {
@@ -1397,11 +1376,7 @@ impl MigrationService {
         // ⚡ Bolt Optimization: Pre-allocate vectors using known capacity to avoid intermediate heap reallocations during migration.
         let mut all_candidates = Vec::with_capacity(versions.len());
 
-        // Get current wallclock time in milliseconds since UNIX epoch
-        let current_wallclock_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now = time::now();
 
         // First, collect all potential candidates with their ages
         for (version_id, version) in versions {
@@ -1421,10 +1396,7 @@ impl MigrationService {
                 continue;
             }
 
-            // Calculate age from transaction time (wallclock comparison)
-            let tx_start_ms = version.temporal.transaction_time().start().wallclock();
-            let age_ms = (current_wallclock_ms - tx_start_ms).max(0) as u64;
-            let age = Duration::from_millis(age_ms);
+            let age = age_at(now, version.temporal.transaction_time().start());
 
             if age >= self.policy.age_threshold {
                 all_candidates.push(MigrationCandidate {
@@ -1471,7 +1443,7 @@ impl Drop for MigrationService {
         let handle_to_join = self.worker_handle.get_mut().take();
 
         // Only attempt stop if running
-        if !self.running.swap(false, Ordering::SeqCst) {
+        if !self.signal_stop() {
             // Was already stopped, no-op
             return;
         }

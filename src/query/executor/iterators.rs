@@ -880,7 +880,7 @@ fn reconstruct_node_at(
 
     // Step 2: Get the version metadata (also validates the invariant that
     // find_node_version_at_time only returns existing version IDs)
-    let version = historical.get_node_version(version_id).ok_or(
+    let version = historical.node_version_any_tier(version_id).ok_or(
         crate::core::error::TemporalError::VersionNotFound(version_id),
     )?;
 
@@ -1928,7 +1928,7 @@ impl TraversalIterator {
         // `outgoing` tells which endpoint of the edge is `node_id`.
         let hop = |edge_id: EdgeId, outgoing: bool| -> Option<(NodeId, EdgeId)> {
             let version_id = historical.find_edge_version_at_time(edge_id, valid_time, tx_time)?;
-            let version = historical.get_edge_version(version_id)?;
+            let version = historical.edge_version_any_tier(version_id)?;
             let far = if outgoing {
                 version.target
             } else {

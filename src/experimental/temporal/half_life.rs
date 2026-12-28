@@ -76,9 +76,8 @@
 //! effective cap is `min(options.max_entities, max_schema_as_of_entities)`, read
 //! from historical-storage configuration at scan time (Issue #3377 Fix-B M3), so
 //! lowering the storage cap lowers the half-life scan cap in lockstep.
-//! Statistics reflect **available history** — the hot tier plus restored
-//! history; versions migrated to the cold tier follow the Issue #3238
-//! coverage-caveat model. The response discloses the window it saw.
+//! Statistics reflect the history in both tiers. The response discloses the
+//! window it saw ([`CoverageScope`]).
 //!
 //! # Performance & complexity (v1 caveats)
 //!
@@ -286,28 +285,31 @@ impl HalfLifeOptions {
 /// Which storage tiers a cohort scan actually covered (Issue #3377 AC8).
 ///
 /// Half-life statistics reflect **available history**. The v1 cohort scan
-/// enumerates hot-tier version heads
+/// enumerates the version heads
 /// ([`versioned_node_ids`](crate::storage::historical)/`versioned_edge_ids`)
-/// plus any history restored into the hot tier; versions migrated to the cold
-/// tier are **excluded** (the Issue #3238 coverage-caveat model). This struct
-/// makes that window explicit on every result so a caller never mistakes a
-/// partial scan for a complete one — it is **distinct from `sampled`**, which
-/// flags only candidate-cap truncation, not tier coverage. A lifespan whose
-/// terminating event lives only in the cold tier can therefore be under-observed
-/// (counted as still-open/censored); `cold_migrated_included == false` discloses
-/// that boundary.
+/// and reads the history of each entity from both tiers. This struct makes
+/// that window explicit on every result. It is **distinct from `sampled`**,
+/// which flags only candidate-cap truncation, not tier coverage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoverageScope {
     /// The hot tier (in-RAM version heads plus restored history) was scanned.
-    /// Always `true` in v1.
+    /// Always `true`.
     pub hot_tier: bool,
-    /// Whether cold-tier-migrated history was included in the scan. Always
-    /// `false` in v1 — the scan sees hot-tier heads only (Issue #3238 model).
+    /// Whether history that moved to the cold tier was included in the scan.
     pub cold_migrated_included: bool,
 }
 
 impl CoverageScope {
-    /// The v1 coverage scope: hot tier scanned, cold-migrated history excluded.
+    /// Both tiers were read.
+    #[must_use]
+    pub const fn all_tiers() -> Self {
+        Self {
+            hot_tier: true,
+            cold_migrated_included: true,
+        }
+    }
+
+    /// The hot tier was read, and history in the cold tier was left out.
     #[must_use]
     pub const fn hot_only() -> Self {
         Self {
@@ -632,9 +634,7 @@ pub fn summarize_with_curve(
         censored_count,
         sampled: false,
         insufficient_data,
-        // The pure summary describes a hot-tier scan; the cold tier is never
-        // enumerated in v1 (Issue #3377 AC8 / #3238 coverage model).
-        coverage: CoverageScope::hot_only(),
+        coverage: CoverageScope::all_tiers(),
     };
     (stats, curve)
 }
@@ -1105,7 +1105,7 @@ impl AletheiaDB {
             total_matching,
             sampled: scan.sampled,
             next_offset,
-            coverage: CoverageScope::hot_only(),
+            coverage: CoverageScope::all_tiers(),
         })
     }
 
@@ -1210,7 +1210,7 @@ impl AletheiaDB {
     /// Hand `visit` the complete history of each entity in the cohort, and a
     /// test for values that a crypto-shred erasure made impossible to compare.
     /// Returns whether the scan stopped at the entity cap, and how many entities
-    /// were left out because their first versions are no longer in the hot tier.
+    /// were left out because their first versions cannot be read.
     fn each_history(
         &self,
         cohort: &Cohort,

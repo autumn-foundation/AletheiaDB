@@ -38,6 +38,7 @@ use std::time::Duration;
 use tracing;
 
 mod chain;
+mod cold_tier;
 mod hooks;
 mod node_candidates;
 mod range;
@@ -48,7 +49,10 @@ mod vector_timeline;
 
 pub(crate) use node_candidates::{NO_END, NodeCandidates, split_ids};
 
+pub(crate) use cold_tier::{FlushCandidate, FlushRules, linked_cold_versions};
+
 use chain::{ChainSlot, ChainTables};
+use cold_tier::{ColdEdge, ColdSummary};
 use hooks::{AnchorHookContext, HookMetrics};
 pub use hooks::{HookMetricsSnapshot, PreAnchorHook};
 pub(crate) use slices::{UpdatePlan, is_open_slice, plan_update};
@@ -340,6 +344,11 @@ pub struct HistoricalStorage {
     /// this field is elided there — the wasm profile is hot-only.
     #[cfg(not(target_arch = "wasm32"))]
     tiered_storage: Option<Arc<super::tiered_storage::TieredStorage>>,
+    /// Facts about the cold versions that reads need without a disk read.
+    cold_summary: ColdSummary,
+    /// The linked cold edges, from [`Self::link_cold_history`] until
+    /// [`Self::rebuild_temporal_adjacency_from_versions`] takes them.
+    cold_edges: Vec<ColdEdge>,
     /// Temporal indexes for O(log n) version lookups (Issue #209).
     ///
     /// When available, `find_node_version_at_time` and `find_edge_version_at_time`
@@ -350,6 +359,10 @@ pub struct HistoricalStorage {
     /// The temporal indexes are maintained externally by the database and shared
     /// with HistoricalStorage for query optimization.
     temporal_indexes: Option<Arc<crate::index::temporal::TemporalIndexes>>,
+    /// The same index, but [`Self::take_temporal_indexes`] does not detach it.
+    /// It tells which cold versions belong to the history: every linked version
+    /// has an entry in it.
+    version_directory: Option<Arc<crate::index::temporal::TemporalIndexes>>,
     /// Temporal adjacency index for fast temporal graph traversal.
     ///
     /// When available, pathfinding queries can efficiently find edges that existed
@@ -482,7 +495,10 @@ impl HistoricalStorage {
             edge_snapshot_policies: SnapshotPolicyRegistry::default(),
             #[cfg(not(target_arch = "wasm32"))]
             tiered_storage: None,
+            cold_summary: ColdSummary::default(),
+            cold_edges: Vec::new(),
             temporal_indexes: None,
+            version_directory: None,
             temporal_adjacency_index: None,
         }
     }
@@ -1465,50 +1481,98 @@ impl HistoricalStorage {
         self.reconstruct_node_properties_with_depth(version_id)
     }
 
-    /// Get a node version from hot or cold storage.
-    ///
-    /// Reads a version from the hot tier, then from the tiered layer.
-    ///
-    /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
+    /// Get a node version from the hot tier, else from the cold tier.
     ///
     /// This borrows a hot version and does not clone it (Issue #3883).
+    ///
+    /// # Errors
+    ///
+    /// Returns `VersionNotFound` if no tier holds the version, or the error of
+    /// the cold read.
     #[inline]
-    fn get_node_version_any_tier(
+    pub(crate) fn get_node_version_any_tier(
         &self,
         version_id: VersionId,
     ) -> Result<VersionRef<'_, NodeVersion>> {
-        if let Some(v) = self.node_versions.get(&version_id) {
-            // Fast path: version in hot storage
-            Ok(VersionRef::Hot(v))
-        } else {
-            // Slow path: check cold storage via tiered layer
-            self.get_node_version_tiered(version_id)?
-                .map(VersionRef::Cold)
-                .ok_or(StorageError::VersionNotFound(version_id).into())
-        }
+        self.find_node_version_any_tier(version_id)?
+            .ok_or(StorageError::VersionNotFound(version_id).into())
     }
 
-    /// Get an edge version from hot or cold storage.
-    ///
-    /// Reads a version from the hot tier, then from the tiered layer.
-    ///
-    /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
+    /// [`get_node_version_any_tier`](Self::get_node_version_any_tier), with
+    /// `Ok(None)` for a version that no tier holds.
+    #[inline]
+    pub(crate) fn find_node_version_any_tier(
+        &self,
+        version_id: VersionId,
+    ) -> Result<Option<VersionRef<'_, NodeVersion>>> {
+        if let Some(v) = self.node_versions.get(&version_id) {
+            return Ok(Some(VersionRef::Hot(v)));
+        }
+        Ok(self
+            .get_node_version_tiered(version_id)?
+            .map(VersionRef::Cold))
+    }
+
+    /// [`find_node_version_any_tier`](Self::find_node_version_any_tier) for a
+    /// caller that cannot return an error. A failed cold read is logged and
+    /// gives `None`.
+    #[inline]
+    pub(crate) fn node_version_any_tier(
+        &self,
+        version_id: VersionId,
+    ) -> Option<VersionRef<'_, NodeVersion>> {
+        self.find_node_version_any_tier(version_id)
+            .unwrap_or_else(|error| {
+                log_cold_read_failure(version_id, &error);
+                None
+            })
+    }
+
+    /// Get an edge version from the hot tier, else from the cold tier.
     ///
     /// This borrows a hot version and does not clone it (Issue #3883).
+    ///
+    /// # Errors
+    ///
+    /// Returns `VersionNotFound` if no tier holds the version, or the error of
+    /// the cold read.
     #[inline]
-    fn get_edge_version_any_tier(
+    pub(crate) fn get_edge_version_any_tier(
         &self,
         version_id: VersionId,
     ) -> Result<VersionRef<'_, EdgeVersion>> {
+        self.find_edge_version_any_tier(version_id)?
+            .ok_or(StorageError::VersionNotFound(version_id).into())
+    }
+
+    /// [`get_edge_version_any_tier`](Self::get_edge_version_any_tier), with
+    /// `Ok(None)` for a version that no tier holds.
+    #[inline]
+    pub(crate) fn find_edge_version_any_tier(
+        &self,
+        version_id: VersionId,
+    ) -> Result<Option<VersionRef<'_, EdgeVersion>>> {
         if let Some(v) = self.edge_versions.get(&version_id) {
-            // Fast path: version in hot storage
-            Ok(VersionRef::Hot(v))
-        } else {
-            // Slow path: check cold storage via tiered layer
-            self.get_edge_version_tiered(version_id)?
-                .map(VersionRef::Cold)
-                .ok_or(StorageError::VersionNotFound(version_id).into())
+            return Ok(Some(VersionRef::Hot(v)));
         }
+        Ok(self
+            .get_edge_version_tiered(version_id)?
+            .map(VersionRef::Cold))
+    }
+
+    /// [`find_edge_version_any_tier`](Self::find_edge_version_any_tier) for a
+    /// caller that cannot return an error. A failed cold read is logged and
+    /// gives `None`.
+    #[inline]
+    pub(crate) fn edge_version_any_tier(
+        &self,
+        version_id: VersionId,
+    ) -> Option<VersionRef<'_, EdgeVersion>> {
+        self.find_edge_version_any_tier(version_id)
+            .unwrap_or_else(|error| {
+                log_cold_read_failure(version_id, &error);
+                None
+            })
     }
 
     /// Internal node property reconstruction with dual-cache lookup.
@@ -1731,9 +1795,13 @@ impl HistoricalStorage {
     /// checks — the latest version's `valid_from` can be later than the entity's true
     /// creation time when a prior write already backdated it.
     pub(crate) fn node_creation_time(&self, node_id: NodeId) -> Option<Timestamp> {
+        // The first version is in the cold tier: no walk and no disk read.
+        if let Some(created) = self.cold_summary.node_roots.get(&node_id) {
+            return Some(*created);
+        }
         let mut version_id = self.get_current_node_version(node_id)?;
         loop {
-            let version = self.get_node_version(version_id)?;
+            let version = self.node_version_any_tier(version_id)?;
             match version.prev_version {
                 Some(prev) => version_id = prev,
                 None => return Some(version.temporal.valid_time().start()),
@@ -1746,9 +1814,13 @@ impl HistoricalStorage {
     /// See [`Self::node_creation_time`] for why this must walk to the terminal version
     /// rather than reading the current (latest) one.
     pub(crate) fn edge_creation_time(&self, edge_id: EdgeId) -> Option<Timestamp> {
+        // The first version is in the cold tier: no walk and no disk read.
+        if let Some(created) = self.cold_summary.edge_roots.get(&edge_id) {
+            return Some(*created);
+        }
         let mut version_id = self.get_current_edge_version(edge_id)?;
         loop {
-            let version = self.get_edge_version(version_id)?;
+            let version = self.edge_version_any_tier(version_id)?;
             match version.prev_version {
                 Some(prev) => version_id = prev,
                 None => return Some(version.temporal.valid_time().start()),
@@ -2048,8 +2120,8 @@ impl HistoricalStorage {
     /// version's own transaction-time interval as the window, which always contains its own
     /// start), so the produced records are byte-identical to what `list_changes` would
     /// return for that version — including tombstone empty valid ranges and Created vs
-    /// Modified classification. Unknown ids (e.g. a version already migrated to the cold
-    /// tier) are silently skipped.
+    /// Modified classification. A history flush can move a version to disk before this read, so
+    /// it looks in both tiers. Unknown ids are skipped.
     ///
     /// The result is unordered; the caller sorts by [`ChangeCursor`](crate::core::changefeed)
     /// to obtain the #3216 deterministic total order.
@@ -2061,7 +2133,7 @@ impl HistoricalStorage {
         let mut out = Vec::with_capacity(node_version_ids.len() + edge_version_ids.len());
 
         for vid in node_version_ids {
-            if let Some(v) = self.node_versions.get(vid) {
+            if let Some(v) = self.node_version_any_tier(*vid) {
                 let tx_window = v.temporal.transaction_time();
                 if let Some(rec) = build_raw_change(
                     v.id.as_u64(),
@@ -2073,7 +2145,7 @@ impl HistoricalStorage {
                     &tx_window,
                     None,
                     None,
-                    || self.node_version_namespace_id(v),
+                    || self.node_version_namespace_id(&v),
                 ) {
                     out.push(rec);
                 }
@@ -2081,7 +2153,7 @@ impl HistoricalStorage {
         }
 
         for vid in edge_version_ids {
-            if let Some(v) = self.edge_versions.get(vid) {
+            if let Some(v) = self.edge_version_any_tier(*vid) {
                 let tx_window = v.temporal.transaction_time();
                 if let Some(rec) = build_raw_change(
                     v.id.as_u64(),
@@ -2093,7 +2165,7 @@ impl HistoricalStorage {
                     &tx_window,
                     None,
                     None,
-                    || self.edge_version_namespace_id(v),
+                    || self.edge_version_namespace_id(&v),
                 ) {
                     out.push(rec);
                 }
@@ -2142,6 +2214,13 @@ impl HistoricalStorage {
         self.tiered_storage = Some(tiered);
     }
 
+    /// Drop the cold tier, which closes its file. For a crash test that leaks
+    /// this storage.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn detach_tiered_storage(&mut self) {
+        self.tiered_storage = None;
+    }
+
     /// Get the tiered storage instance, if configured.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn tiered_storage(&self) -> Option<&super::tiered_storage::TieredStorage> {
@@ -2172,6 +2251,7 @@ impl HistoricalStorage {
     /// This is typically called during database initialization to share the
     /// temporal indexes between the database and historical storage.
     pub fn set_temporal_indexes(&mut self, indexes: Arc<crate::index::temporal::TemporalIndexes>) {
+        self.version_directory = Some(Arc::clone(&indexes));
         self.temporal_indexes = Some(indexes);
     }
 
@@ -2413,122 +2493,39 @@ impl HistoricalStorage {
             return Ok(0);
         }
 
-        let mut total_migrated = 0;
-
-        // Identify node version candidates
-        let node_candidates = migration_service.identify_node_candidates(
+        let candidates = migration_service.identify_node_candidates(
             &self.node_versions,
             &self.node_version_heads,
             &self.node_version_counts,
             Instant::now(),
         );
-
-        // Collect versions to migrate
-        let node_versions_to_migrate: Vec<NodeVersion> = node_candidates
+        // Ask the callback here, so that the versions removed below are the
+        // versions stored, also when the callback skips some.
+        let nodes: Vec<NodeVersion> = candidates
             .iter()
-            .filter_map(|c| self.node_versions.get(&c.version_id).cloned())
+            .filter_map(|c| self.node_versions.get(&c.version_id))
+            .filter(|v| migration_service.accepts_node(v))
+            .cloned()
             .collect();
+        migration_service.store_node_versions(&nodes)?;
+        let (moved_nodes, _, _) = self.finish_flush(&nodes, &[]);
 
-        // Migrate to cold storage
-        if !node_versions_to_migrate.is_empty() {
-            let migrated = migration_service.migrate_node_versions(&node_versions_to_migrate)?;
-            total_migrated += migrated;
-
-            // Issue #3677: record each migrated version's ChangeCursor in the cold-change
-            // directory AFTER it is durably in cold and BEFORE it is removed from the hot maps, so
-            // it is never absent from both hot and directory during the migration window.
-            if let Some(tiered) = self.tiered_storage.as_ref() {
-                tiered.record_cold_cursors(node_versions_to_migrate[..migrated].iter().map(|v| {
-                    ChangeCursor::for_version(
-                        v.temporal.transaction_time().start(),
-                        EntityKind::Node,
-                        v.node_id.as_u64(),
-                        v.id.as_u64(),
-                    )
-                }));
-            }
-
-            // Remove migrated versions from hot storage
-            for candidate in &node_candidates[..migrated] {
-                if let Some(version) = self.node_versions.remove(&candidate.version_id) {
-                    // Update version count
-                    if let Some(count) = self.node_version_counts.get_mut(&version.node_id) {
-                        *count = count.saturating_sub(1);
-                    }
-                    if version.id.is_structural()
-                        && let Some(count) = self.node_structural_counts.get_mut(&version.node_id)
-                    {
-                        *count = count.saturating_sub(1);
-                    }
-                    // Issue #212: Update cached stats counters when migrating to cold storage
-                    if version.is_anchor() {
-                        self.cached_node_anchor_count =
-                            self.cached_node_anchor_count.saturating_sub(1);
-                    } else {
-                        self.cached_node_delta_count =
-                            self.cached_node_delta_count.saturating_sub(1);
-                    }
-                }
-            }
-        }
-
-        // Identify edge version candidates
-        let edge_candidates = migration_service.identify_edge_candidates(
+        let candidates = migration_service.identify_edge_candidates(
             &self.edge_versions,
             &self.edge_version_heads,
             &self.edge_version_counts,
             Instant::now(),
         );
-
-        // Collect versions to migrate
-        let edge_versions_to_migrate: Vec<EdgeVersion> = edge_candidates
+        let edges: Vec<EdgeVersion> = candidates
             .iter()
-            .filter_map(|c| self.edge_versions.get(&c.version_id).cloned())
+            .filter_map(|c| self.edge_versions.get(&c.version_id))
+            .filter(|v| migration_service.accepts_edge(v))
+            .cloned()
             .collect();
+        migration_service.store_edge_versions(&edges)?;
+        let (_, moved_edges, _) = self.finish_flush(&[], &edges);
 
-        // Migrate to cold storage
-        if !edge_versions_to_migrate.is_empty() {
-            let migrated = migration_service.migrate_edge_versions(&edge_versions_to_migrate)?;
-            total_migrated += migrated;
-
-            // Issue #3677: record migrated edge cursors before removing them from the hot maps
-            // (see the node path above for the ordering invariant).
-            if let Some(tiered) = self.tiered_storage.as_ref() {
-                tiered.record_cold_cursors(edge_versions_to_migrate[..migrated].iter().map(|v| {
-                    ChangeCursor::for_version(
-                        v.temporal.transaction_time().start(),
-                        EntityKind::Edge,
-                        v.edge_id.as_u64(),
-                        v.id.as_u64(),
-                    )
-                }));
-            }
-
-            // Remove migrated versions from hot storage
-            for candidate in &edge_candidates[..migrated] {
-                if let Some(version) = self.edge_versions.remove(&candidate.version_id)
-                    && let Some(count) = self.edge_version_counts.get_mut(&version.edge_id)
-                {
-                    *count = count.saturating_sub(1);
-                    if version.id.is_structural()
-                        && let Some(structural) =
-                            self.edge_structural_counts.get_mut(&version.edge_id)
-                    {
-                        *structural = structural.saturating_sub(1);
-                    }
-                    // Issue #212: Update cached stats counters when migrating to cold storage
-                    if version.is_anchor() {
-                        self.cached_edge_anchor_count =
-                            self.cached_edge_anchor_count.saturating_sub(1);
-                    } else {
-                        self.cached_edge_delta_count =
-                            self.cached_edge_delta_count.saturating_sub(1);
-                    }
-                }
-            }
-        }
-
-        Ok(total_migrated)
+        Ok(moved_nodes + moved_edges)
     }
 
     /// Get the total number of versions in hot storage.
@@ -2559,6 +2556,7 @@ impl HistoricalStorage {
         version_id: VersionId,
         end_timestamp: Timestamp,
     ) -> Result<()> {
+        self.recall_node_version(version_id)?;
         let version = self
             .node_versions
             .get_mut(&version_id)
@@ -2590,6 +2588,7 @@ impl HistoricalStorage {
         version_id: VersionId,
         end_timestamp: Timestamp,
     ) -> Result<()> {
+        self.recall_edge_version(version_id)?;
         let version = self
             .edge_versions
             .get_mut(&version_id)
@@ -2664,10 +2663,14 @@ impl HistoricalStorage {
                 .find_node_version_at_point_iter(node_id, valid_time, transaction_time)
                 .find(|&version_id| {
                     // Robustness check: verify visibility against actual version data
-                    self.node_versions
-                        .get(&version_id)
-                        .map(|v| v.temporal.is_visible_at(valid_time, transaction_time))
-                        .unwrap_or(false)
+                    match self.find_node_version_any_tier(version_id) {
+                        Ok(version) => version.is_some_and(|v| {
+                            v.temporal.is_visible_at(valid_time, transaction_time)
+                        }),
+                        // The index says that it is visible. The caller reads
+                        // the version next and gets the error, not "absent".
+                        Err(_) => true,
+                    }
                 });
         }
 
@@ -2675,11 +2678,11 @@ impl HistoricalStorage {
         // This is only used when temporal indexes are not configured
         let mut current_id = self.node_version_heads.get(&node_id).copied()?;
         // Safety guard: prevent infinite loops from cyclic version chains (data corruption)
-        let max_iterations = self.node_versions.len() + 1;
+        let max_iterations = self.chain_walk_limit(self.node_versions.len());
         let mut iterations = 0;
 
         loop {
-            let version = self.node_versions.get(&current_id)?;
+            let version = self.node_version_any_tier(current_id)?;
 
             // Check if this version's temporal interval contains the query time
             if version.temporal.is_visible_at(valid_time, transaction_time) {
@@ -2734,10 +2737,14 @@ impl HistoricalStorage {
                 .find_edge_version_at_point_iter(edge_id, valid_time, transaction_time)
                 .find(|&version_id| {
                     // Robustness check: verify visibility against actual version data
-                    self.edge_versions
-                        .get(&version_id)
-                        .map(|v| v.temporal.is_visible_at(valid_time, transaction_time))
-                        .unwrap_or(false)
+                    match self.find_edge_version_any_tier(version_id) {
+                        Ok(version) => version.is_some_and(|v| {
+                            v.temporal.is_visible_at(valid_time, transaction_time)
+                        }),
+                        // The index says that it is visible. The caller reads
+                        // the version next and gets the error, not "absent".
+                        Err(_) => true,
+                    }
                 });
         }
 
@@ -2745,11 +2752,11 @@ impl HistoricalStorage {
         // This is only used when temporal indexes are not configured
         let mut current_id = self.edge_version_heads.get(&edge_id).copied()?;
         // Safety guard: prevent infinite loops from cyclic version chains (data corruption)
-        let max_iterations = self.edge_versions.len() + 1;
+        let max_iterations = self.chain_walk_limit(self.edge_versions.len());
         let mut iterations = 0;
 
         loop {
-            let version = self.edge_versions.get(&current_id)?;
+            let version = self.edge_version_any_tier(current_id)?;
 
             if version.temporal.is_visible_at(valid_time, transaction_time) {
                 return Some(current_id);
@@ -2789,9 +2796,7 @@ impl HistoricalStorage {
             .ok_or(StorageError::NodeNotFound(node_id))?;
 
         // Note: find_node_version_at_time already checked visibility
-        let version = self
-            .get_node_version(version_id)
-            .ok_or(StorageError::VersionNotFound(version_id))?;
+        let version = self.get_node_version_any_tier(version_id)?;
 
         let properties = self.reconstruct_node_properties(version_id)?;
 
@@ -2822,9 +2827,7 @@ impl HistoricalStorage {
             .ok_or(StorageError::EdgeNotFound(edge_id))?;
 
         // Note: find_edge_version_at_time already checked visibility
-        let version = self
-            .get_edge_version(version_id)
-            .ok_or(StorageError::VersionNotFound(version_id))?;
+        let version = self.get_edge_version_any_tier(version_id)?;
 
         let properties = self.reconstruct_edge_properties(version_id)?;
 
@@ -2861,10 +2864,7 @@ impl HistoricalStorage {
                 // We found a visible version. Reconstruct it.
                 match self.reconstruct_node_properties(version_id) {
                     Ok(properties) => {
-                        let version = self
-                            .node_versions
-                            .get(&version_id)
-                            .ok_or(StorageError::VersionNotFound(version_id))?;
+                        let version = self.get_node_version_any_tier(version_id)?;
                         Some(Node::new(
                             version.node_id,
                             version.label,
@@ -2931,10 +2931,7 @@ impl HistoricalStorage {
             else {
                 continue;
             };
-            let version = self
-                .node_versions
-                .get(&version_id)
-                .ok_or(StorageError::VersionNotFound(version_id))?;
+            let version = self.get_node_version_any_tier(version_id)?;
             if version.label != label {
                 continue;
             }
@@ -2974,10 +2971,7 @@ impl HistoricalStorage {
                 // We found a visible version. Reconstruct it.
                 match self.reconstruct_edge_properties(version_id) {
                     Ok(properties) => {
-                        let version = self
-                            .edge_versions
-                            .get(&version_id)
-                            .ok_or(StorageError::VersionNotFound(version_id))?;
+                        let version = self.get_edge_version_any_tier(version_id)?;
                         Some(Edge::new(
                             version.edge_id,
                             version.label,
@@ -3033,7 +3027,9 @@ impl HistoricalStorage {
 
         while let Some(vid) = current_id {
             version_ids.push(vid);
-            current_id = self.get_node_version(vid).and_then(|v| v.prev_version);
+            current_id = self
+                .find_node_version_any_tier(vid)?
+                .and_then(|v| v.prev_version);
         }
 
         // Reverse to get oldest-first order
@@ -3049,7 +3045,7 @@ impl HistoricalStorage {
         // Build VersionInfo for each version
         let mut versions = Vec::with_capacity(version_ids.len());
         for (version_number, version_id) in version_ids.iter().enumerate() {
-            if let Some(version) = self.get_node_version(*version_id) {
+            if let Some(version) = self.find_node_version_any_tier(*version_id)? {
                 let properties = self.reconstruct_node_properties(*version_id)?;
 
                 versions.push(VersionInfo {
@@ -3087,7 +3083,9 @@ impl HistoricalStorage {
 
         while let Some(vid) = current_id {
             version_ids.push(vid);
-            current_id = self.get_node_version(vid).and_then(|v| v.prev_version);
+            current_id = self
+                .find_node_version_any_tier(vid)?
+                .and_then(|v| v.prev_version);
         }
 
         // Reverse to get oldest-first order
@@ -3108,9 +3106,7 @@ impl HistoricalStorage {
             .ok_or(StorageError::NodeNotFound(node_id))?;
 
         // Reconstruct the node from that version
-        let version = self
-            .get_node_version(*version_id)
-            .ok_or(StorageError::VersionNotFound(*version_id))?;
+        let version = self.get_node_version_any_tier(*version_id)?;
 
         let properties = self.reconstruct_node_properties(*version_id)?;
 
@@ -3136,12 +3132,8 @@ impl HistoricalStorage {
             crate::observability::historical_storage_query_span("diff_node_versions").entered();
 
         // Validate that both versions belong to the requested node
-        let from_ver = self
-            .get_node_version(from_version)
-            .ok_or(StorageError::VersionNotFound(from_version))?;
-        let to_ver = self
-            .get_node_version(to_version)
-            .ok_or(StorageError::VersionNotFound(to_version))?;
+        let from_ver = self.get_node_version_any_tier(from_version)?;
+        let to_ver = self.get_node_version_any_tier(to_version)?;
 
         if from_ver.node_id != node_id {
             return Err(StorageError::InconsistentState {
@@ -3199,7 +3191,9 @@ impl HistoricalStorage {
 
         while let Some(vid) = current_id {
             version_ids.push(vid);
-            current_id = self.get_edge_version(vid).and_then(|v| v.prev_version);
+            current_id = self
+                .find_edge_version_any_tier(vid)?
+                .and_then(|v| v.prev_version);
         }
 
         // Reverse to get oldest-first order
@@ -3215,7 +3209,7 @@ impl HistoricalStorage {
         // Build VersionInfo for each version
         let mut versions = Vec::with_capacity(version_ids.len());
         for (version_number, version_id) in version_ids.iter().enumerate() {
-            if let Some(version) = self.get_edge_version(*version_id) {
+            if let Some(version) = self.find_edge_version_any_tier(*version_id)? {
                 let properties = self.reconstruct_edge_properties(*version_id)?;
 
                 versions.push(VersionInfo {
@@ -3248,12 +3242,8 @@ impl HistoricalStorage {
             crate::observability::historical_storage_query_span("diff_edge_versions").entered();
 
         // Validate that both versions belong to the requested edge
-        let from_ver = self
-            .get_edge_version(from_version)
-            .ok_or(StorageError::VersionNotFound(from_version))?;
-        let to_ver = self
-            .get_edge_version(to_version)
-            .ok_or(StorageError::VersionNotFound(to_version))?;
+        let from_ver = self.get_edge_version_any_tier(from_version)?;
+        let to_ver = self.get_edge_version_any_tier(to_version)?;
 
         if from_ver.edge_id != edge_id {
             return Err(StorageError::InconsistentState {
@@ -3330,10 +3320,7 @@ impl HistoricalStorage {
         &self,
         version_id: VersionId,
     ) -> Result<(VersionId, NodeId, InternedString, VersionData)> {
-        let version = self
-            .node_versions
-            .get(&version_id)
-            .ok_or(StorageError::VersionNotFound(version_id))?;
+        let version = self.get_node_version_any_tier(version_id)?;
 
         // Clone the version data - these are cheap copies (Arc-based)
         Ok((
@@ -3356,10 +3343,7 @@ impl HistoricalStorage {
         NodeId,
         VersionData,
     )> {
-        let version = self
-            .edge_versions
-            .get(&version_id)
-            .ok_or(StorageError::VersionNotFound(version_id))?;
+        let version = self.get_edge_version_any_tier(version_id)?;
 
         Ok((
             version.id,
@@ -3784,7 +3768,28 @@ impl HistoricalStorage {
             }
         };
 
-        if let Some(ref previous) = self.temporal_adjacency_index {
+        // After `link_cold_history`, the exact cold versions are known. An index
+        // loaded from disk can hold older ones, so its entries are not used.
+        let cold_edges = std::mem::take(&mut self.cold_edges);
+        let linked = !cold_edges.is_empty();
+        for cold in cold_edges {
+            let (valid, tx) = (cold.temporal.valid_time(), cold.temporal.transaction_time());
+            if !self.edge_versions.contains_key(&cold.version)
+                && valid.start() < valid.end()
+                && tx.start() < tx.end()
+            {
+                insert(
+                    cold.edge,
+                    cold.source,
+                    cold.target,
+                    cold.label,
+                    (valid.start(), valid.end()),
+                    (tx.start(), tx.end()),
+                );
+            }
+        }
+
+        if !linked && let Some(ref previous) = self.temporal_adjacency_index {
             let hot: std::collections::HashSet<(EdgeId, Timestamp, Timestamp)> = self
                 .edge_versions
                 .values()
@@ -3949,11 +3954,21 @@ impl Default for HistoricalStorage {
 ///
 /// Reconstruction reads each version one time. A borrowed hot version needs
 /// no deep clone and no `Arc` allocation per chain step (Issue #3883).
-enum VersionRef<'a, T> {
+#[derive(Debug)]
+pub(crate) enum VersionRef<'a, T> {
     /// Borrowed from `node_versions` / `edge_versions`.
     Hot(&'a T),
     /// Loaded from the warm cache or the cold tier.
     Cold(Arc<T>),
+}
+
+/// Report a cold read that failed on a path that cannot return the error.
+#[cold]
+fn log_cold_read_failure(version_id: VersionId, error: &crate::core::error::Error) {
+    #[cfg(feature = "observability")]
+    tracing::error!(version_id = %version_id, error = %error, "cold tier read failed");
+    #[cfg(not(feature = "observability"))]
+    let _ = (version_id, error);
 }
 
 impl<T> std::ops::Deref for VersionRef<'_, T> {

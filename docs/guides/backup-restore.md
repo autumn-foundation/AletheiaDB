@@ -471,10 +471,10 @@ your original (pre-incident) data directory. The recommended incident flow:
 ### Shared string interner
 
 The string interner is process-wide. Restore does not reset it: it interns the
-artifact's strings and translates the artifact's ids through them, so a restore
+artifact's labels and keys and translates the artifact's ids through them, so a restore
 may run while other databases are open in the same process. A backup keeps only
-the strings its own data references, at their ids; the other positions of its
-table are empty strings.
+the labels and keys its own data references, at their ids; the other positions of
+its table are empty strings. The text of string properties comes after them.
 
 > **Future work**: making the string interner instance-local will remove the
 > empty positions from the table.

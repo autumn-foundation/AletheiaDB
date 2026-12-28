@@ -41,6 +41,7 @@ use crate::storage::historical::HistoricalStorage;
 use crate::storage::index_persistence::IndexPersistenceManager;
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 
+use super::texts::{TextTable, share_texts};
 use super::tracker::PersistenceTracker;
 
 #[cfg(test)]
@@ -519,15 +520,16 @@ pub(crate) fn persist_graph_index(
     current_lsn: u64,
 ) -> Result<(u64, u64)> {
     use crate::storage::index_persistence::graph::{
-        new_graph_index_data, persist_property_map, save_graph_index_with_keyring,
+        new_graph_index_data, persist_property_map_in, save_graph_index_with_keyring,
     };
     use crate::storage::index_persistence::{PersistedEdge, PersistedNode};
 
     let mut graph_data = new_graph_index_data();
+    let mut texts = TextTable::default();
 
     // Stream all nodes without collecting into intermediate Vec (prevents OOM on large graphs)
     for node in current.all_nodes() {
-        let properties = persist_property_map(&node.properties)
+        let properties = persist_property_map_in(&node.properties, &mut texts)
             .map_err(|e| e.into_persist_storage_error("Failed to persist node properties"))?;
 
         graph_data.nodes.push(PersistedNode {
@@ -541,7 +543,7 @@ pub(crate) fn persist_graph_index(
 
     // Stream all edges without collecting into intermediate Vec (prevents OOM on large graphs)
     for edge in current.all_edges() {
-        let properties = persist_property_map(&edge.properties)
+        let properties = persist_property_map_in(&edge.properties, &mut texts)
             .map_err(|e| e.into_persist_storage_error("Failed to persist edge properties"))?;
 
         graph_data.edges.push(PersistedEdge {
@@ -554,6 +556,7 @@ pub(crate) fn persist_graph_index(
         });
     }
     graph_data.edge_count = graph_data.edges.len() as u64;
+    graph_data.texts = texts.into_file();
 
     // Export CSR adjacency structures for fast loading.
     //
@@ -574,10 +577,8 @@ pub(crate) fn persist_graph_index(
     graph_data.incoming_offsets = incoming_offsets;
     graph_data.incoming_neighbors = incoming_neighbors;
 
-    // Persist string interner AFTER graph conversion.
-    // Property serialization can intern previously unseen string values, so
-    // the interner snapshot must be updated before writing graph data that
-    // references those IDs.
+    // Persist string interner AFTER graph conversion, so that it has each
+    // label and property key that the graph data references.
     manager.save_string_interner().map_err(|e| {
         StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
@@ -630,10 +631,8 @@ pub(crate) fn persist_graph_index_from_snapshot(
         extract_graph_data_from_snapshot, save_graph_index_with_keyring,
     };
 
-    // Extract nodes/edges from the coherent snapshot. Property serialization can
-    // intern previously unseen string values, so this must precede the interner
-    // save below (mirrors `persist_graph_index`'s "interner AFTER graph
-    // conversion" ordering).
+    // Extract nodes/edges from the coherent snapshot. This precedes the interner
+    // save below, as in `persist_graph_index`.
     let mut graph_data = extract_graph_data_from_snapshot(snapshot)
         .map_err(|e| e.into_persist_storage_error("Failed to extract graph snapshot"))?;
 
@@ -682,7 +681,7 @@ pub(crate) fn persist_temporal_index(
     current_lsn: u64,
 ) -> Result<()> {
     use crate::storage::index_persistence::temporal::{
-        convert_edge_version, convert_node_version, materialize_version_data_for_persistence,
+        convert_edge_version_in, convert_node_version_in, materialize_version_data_for_persistence,
         needs_sparse_vector_materialization, new_temporal_index_data,
         save_temporal_index_with_keyring,
     };
@@ -694,6 +693,7 @@ pub(crate) fn persist_temporal_index(
     // against their reconstructed base state in the PERSISTED copy only
     // (Issue #3387 availability fix: a routine small embedding edit must not
     // make persistence fail persistently).
+    let mut texts = TextTable::default();
     let mut node_versions = Vec::with_capacity(historical_guard.get_node_versions().len());
     for version in historical_guard.get_node_versions().values() {
         let entry = if needs_sparse_vector_materialization(&version.data) {
@@ -723,14 +723,13 @@ pub(crate) fn persist_temporal_index(
                         e
                     ))
                 })?;
-            convert_node_version(&persisted)
+            convert_node_version_in(&persisted, &mut texts)
         } else {
-            convert_node_version(version)
+            convert_node_version_in(version, &mut texts)
         }
-        // Preserve a structured interner-capacity signal (configurable interner
-        // cap): a property VALUE interned here can exhaust the cap, and the
-        // background worker must classify that as deterministic (suspend), not
-        // transient. Every other conversion failure keeps the contextual wrap.
+        // Preserve a structured interner-capacity signal: the background worker
+        // must classify it as deterministic (suspend), not transient. Every
+        // other conversion failure keeps the contextual wrap.
         .map_err(|e| {
             e.into_persist_storage_error(&format!(
                 "Failed to convert node version {}",
@@ -770,9 +769,9 @@ pub(crate) fn persist_temporal_index(
                         e
                     ))
                 })?;
-            convert_edge_version(&persisted)
+            convert_edge_version_in(&persisted, &mut texts)
         } else {
-            convert_edge_version(version)
+            convert_edge_version_in(version, &mut texts)
         }
         // Preserve a structured interner-capacity signal (configurable interner
         // cap), same rationale as the node-version path above.
@@ -789,16 +788,15 @@ pub(crate) fn persist_temporal_index(
     let mut temporal_data = new_temporal_index_data();
     temporal_data.node_versions = node_versions;
     temporal_data.edge_versions = edge_versions;
+    temporal_data.texts = texts.into_file();
 
     // Note: Anchors are not stored separately - they're identified by version_type in the entries
 
     // Drop the lock before disk I/O
     drop(historical_guard);
 
-    // Persist string interner AFTER converting temporal data.
-    // Conversion can intern previously unseen string values from version payloads.
-    // Saving the interner before conversion can leave temporal entries pointing to
-    // IDs that are missing from the persisted interner snapshot.
+    // Persist string interner AFTER converting temporal data, so that it has each
+    // label and property key that the entries reference.
     manager.save_string_interner().map_err(|e| {
         StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
@@ -949,7 +947,7 @@ pub(crate) fn persist_temporal_index_from_snapshot(
     current_lsn: u64,
 ) -> Result<()> {
     use crate::storage::index_persistence::temporal::{
-        convert_edge_version, convert_node_version, materialize_version_data_for_persistence,
+        convert_edge_version_in, convert_node_version_in, materialize_version_data_for_persistence,
         needs_sparse_vector_materialization, new_temporal_index_data,
         save_temporal_index_with_keyring,
     };
@@ -976,6 +974,7 @@ pub(crate) fn persist_temporal_index_from_snapshot(
             std::collections::HashMap::new()
         };
 
+    let mut texts = TextTable::default();
     let mut node_versions = Vec::with_capacity(snapshot.node_version_count());
     for version_arc in snapshot.iter_node_versions() {
         let version = &*version_arc;
@@ -990,14 +989,13 @@ pub(crate) fn persist_temporal_index_from_snapshot(
                         e
                     ))
                 })?;
-            convert_node_version(&persisted)
+            convert_node_version_in(&persisted, &mut texts)
         } else {
-            convert_node_version(version)
+            convert_node_version_in(version, &mut texts)
         }
-        // Preserve a structured interner-capacity signal (configurable interner
-        // cap): a property VALUE interned here can exhaust the cap, and the
-        // background worker must classify that as deterministic (suspend), not
-        // transient. Every other conversion failure keeps the contextual wrap.
+        // Preserve a structured interner-capacity signal: the background worker
+        // must classify it as deterministic (suspend), not transient. Every
+        // other conversion failure keeps the contextual wrap.
         .map_err(|e| {
             e.into_persist_storage_error(&format!(
                 "Failed to convert node version {}",
@@ -1021,9 +1019,9 @@ pub(crate) fn persist_temporal_index_from_snapshot(
                         e
                     ))
                 })?;
-            convert_edge_version(&persisted)
+            convert_edge_version_in(&persisted, &mut texts)
         } else {
-            convert_edge_version(version)
+            convert_edge_version_in(version, &mut texts)
         }
         // Preserve a structured interner-capacity signal (configurable interner
         // cap), same rationale as the node-version path above.
@@ -1039,9 +1037,9 @@ pub(crate) fn persist_temporal_index_from_snapshot(
     let mut temporal_data = new_temporal_index_data();
     temporal_data.node_versions = node_versions;
     temporal_data.edge_versions = edge_versions;
+    temporal_data.texts = texts.into_file();
 
-    // Persist string interner AFTER converting temporal data (conversion can
-    // intern previously unseen string values from version payloads).
+    // Persist string interner AFTER converting temporal data, as above.
     manager.save_string_interner().map_err(|e| {
         StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
@@ -1312,11 +1310,16 @@ pub(crate) fn load_indexes_startup(
         }
     };
 
+    // Whether each index file on disk went through the remap.
+    let mut all_loaded = true;
+    // The history shares the text of the current state.
+    let mut graph_texts = Vec::new();
+
     // Try to restore graph data even if manifest loading failed
     let graph_path = manager.graph_path().join("adjacency.idx");
     if graph_path.exists() {
         use crate::storage::index_persistence::graph::{
-            load_graph_index_with_keyring, restore_property_map,
+            load_graph_index_with_keyring, restore_property_map_from,
         };
 
         match load_graph_index_with_keyring(&graph_path, manager.keyring().as_ref()) {
@@ -1326,6 +1329,7 @@ pub(crate) fn load_indexes_startup(
                 // to live interner ids before any of the resolution sites below
                 // touch them. A no-op for an identity remap.
                 interner_remap.remap_graph_index_data(&mut graph_data);
+                graph_texts = std::mem::take(&mut graph_data.texts);
                 let current_time = time::now();
                 let mut max_node_id = 0u64;
                 let mut max_edge_id = 0u64;
@@ -1394,7 +1398,10 @@ pub(crate) fn load_indexes_startup(
                     // Restore properties. Take them, so that the file data
                     // and the restored graph are not both in memory in full.
                     let persisted_properties = std::mem::take(&mut persisted_node.properties);
-                    let properties = match restore_property_map(&persisted_properties) {
+                    let properties = match restore_property_map_from(
+                        &persisted_properties,
+                        &graph_texts,
+                    ) {
                         Ok(p) => p,
                         Err(e) => {
                             nodes_failed_properties += 1;
@@ -1454,7 +1461,10 @@ pub(crate) fn load_indexes_startup(
 
                     // Restore properties. Take them, as for a node.
                     let persisted_properties = std::mem::take(&mut persisted_edge.properties);
-                    let properties = match restore_property_map(&persisted_properties) {
+                    let properties = match restore_property_map_from(
+                        &persisted_properties,
+                        &graph_texts,
+                    ) {
                         Ok(p) => p,
                         Err(e) => {
                             edges_failed_properties += 1;
@@ -1536,6 +1546,7 @@ pub(crate) fn load_indexes_startup(
                 // carries only the path and a cipher-opaque failure string
                 // (never key material).
                 eprintln!("Warning: index 'graph' load failed, recovering from WAL: {e}");
+                all_loaded = false;
             }
         }
     }
@@ -1554,6 +1565,7 @@ pub(crate) fn load_indexes_startup(
                 // values, and delta removed_keys) to live interner ids before
                 // restoring them. A no-op for an identity remap.
                 interner_remap.remap_temporal_index_data(&mut temporal_data);
+                share_texts(&mut temporal_data.texts, &graph_texts);
                 // Restore versions into historical storage
                 // Labels are now stored directly in the persisted entries
                 let mut historical_guard = historical.write();
@@ -1637,6 +1649,7 @@ pub(crate) fn load_indexes_startup(
                 // to WAL replay for this component. Error text carries no key
                 // material.
                 eprintln!("Warning: index 'temporal' load failed, recovering from WAL: {e}");
+                all_loaded = false;
             }
         }
     }
@@ -1694,6 +1707,7 @@ pub(crate) fn load_indexes_startup(
                 // wrong encryption key under Issue #481). Warn, then continue
                 // without the adjacency index (rebuilt lazily). No key material
                 // in the error text.
+                all_loaded = false;
                 eprintln!(
                     "Warning: index 'temporal_adjacency' load failed, recovering from WAL: {e}"
                 );
@@ -1701,5 +1715,6 @@ pub(crate) fn load_indexes_startup(
         }
     }
 
+    manager.settle_strings(&interner_remap, all_loaded);
     Ok(manifest_lsn)
 }

@@ -1011,6 +1011,12 @@ harness = false
 path = "benches/cold_storage.rs"
 required-features = []
 
+# Moving old history from memory to the cold tier (ADR-0089)
+[[bench]]
+name = "history_flush"
+harness = false
+path = "benches/history_flush.rs"
+
 # Transaction layer - ACID guarantees and transaction overhead
 [[bench]]
 name = "transactions"

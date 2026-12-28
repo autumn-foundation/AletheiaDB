@@ -200,23 +200,23 @@ fn real_value_path_capacity_suspends_persistence_via_subprocess() {
             "--ignored",
             "--exact",
             "storage::index_persistence::worker::tests::\
-                 real_value_path_capacity_suspends_persistence_helper",
+                 a_full_string_table_does_not_stop_the_save_of_values_helper",
         ])
         .spawn()
-        .expect("failed to spawn subprocess for real-value-path suspension test");
+        .expect("failed to spawn subprocess for full-string-table test");
 
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                assert!(status.success(), "real-value-path suspension helper failed");
+                assert!(status.success(), "full-string-table helper failed");
                 break;
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    panic!("real-value-path suspension helper did not complete");
+                    panic!("full-string-table helper did not complete");
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -227,7 +227,7 @@ fn real_value_path_capacity_suspends_persistence_via_subprocess() {
 
 #[test]
 #[ignore]
-fn real_value_path_capacity_suspends_persistence_helper() {
+fn a_full_string_table_does_not_stop_the_save_of_values_helper() {
     use crate::AletheiaDB;
     use crate::core::GLOBAL_INTERNER;
     use crate::core::property::PropertyMapBuilder;
@@ -236,60 +236,29 @@ fn real_value_path_capacity_suspends_persistence_helper() {
     let dir = tempdir().unwrap();
     let db = AletheiaDB::open(dir.path()).expect("durable open");
 
-    // Write nodes carrying DISTINCT string property VALUES. Values are
-    // interned LAZILY at persist time (not the write path), so these writes
-    // succeed regardless of the cap — exactly the "egregore hang" setup where
-    // the writer sees no error and the persist thread later chokes.
-    for i in 0..50 {
-        db.create_node(
-            "ValNode",
-            PropertyMapBuilder::new()
+    // One distinct text for each node.
+    let nodes: Vec<_> = (0..50)
+        .map(|i| {
+            let properties = PropertyMapBuilder::new()
                 .insert("v", format!("distinct_value_{i}"))
-                .build(),
-        )
-        .unwrap();
-    }
+                .build();
+            db.create_node("ValNode", properties).unwrap()
+        })
+        .collect();
 
-    // Pin the cap just above the current interner size so persisting the
-    // high-cardinality VALUES overflows partway through. This runs well within
-    // the background thread's initial 1s sleep, so our manual persist is the
-    // one that trips the cap (the background thread, if it later fires, only
-    // suspends ITS own independent latch).
-    let base = GLOBAL_INTERNER.len();
-    GLOBAL_INTERNER.set_max_capacity(base + 10);
+    // No more room in the string table of the process.
+    GLOBAL_INTERNER.set_max_capacity(GLOBAL_INTERNER.len());
 
     let suspension = PersistSuspension::default();
+    let saved = suspension.attempt("graph index", || db.persist_indexes());
+    assert_eq!(saved, Some(true));
+    assert!(!suspension.is_suspended());
+    drop(db);
 
-    // First REAL persist: value interning trips a typed CapacityExceeded,
-    // which the structured classifier treats as deterministic → suspend after
-    // exactly one attempt.
-    let r1 = suspension.attempt("graph index", || db.persist_indexes());
-    assert_eq!(
-        r1,
-        Some(false),
-        "the real persist must fail on the value-interning capacity breach"
-    );
-    assert!(
-        suspension.is_suspended(),
-        "a real value-path capacity breach must suspend background persistence"
-    );
-    assert_eq!(suspension.attempts(), 1);
-
-    // Many further cycles are all SKIPPED (no spin): attempts stay at 1.
-    for _ in 0..200 {
-        assert_eq!(
-            suspension.attempt("graph index", || db.persist_indexes()),
-            None
-        );
+    let db = AletheiaDB::open(dir.path()).expect("reopen");
+    for (i, node) in nodes.into_iter().enumerate() {
+        let node = db.get_node(node).unwrap();
+        let value = node.properties.get("v").and_then(|v| v.as_str());
+        assert_eq!(value, Some(format!("distinct_value_{i}").as_str()));
     }
-    assert_eq!(
-        suspension.attempts(),
-        1,
-        "a suspended index must make no further attempts (no CPU-pegging spin)"
-    );
-    assert_eq!(
-        suspension.log_emits(),
-        1,
-        "the actionable suspend line must fire exactly once"
-    );
 }

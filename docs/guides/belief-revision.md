@@ -94,7 +94,7 @@ written and what is on record now:
 | `mistaken` | agreed with the record then; the record was corrected later |
 | `overlooked` | the record already said otherwise when the decision was written |
 | `withdrawn` | the premise was deleted later, or retracted from its start |
-| `unresolved` | a needed version has left the hot tier, or a differing value was crypto-shred erased |
+| `unresolved` | a needed version cannot be read, or a differing value was crypto-shred erased |
 
 ```rust
 use aletheiadb::experimental::temporal::belief_revision::DecisionReviewQuery;
@@ -158,8 +158,8 @@ the source were rated at it.
   `outdated_by_others` as contradictions.
 - A backdated write that restates the current value cannot be told from a
   carried-over one, so it corrects nothing.
-- It reads across namespaces, and only the hot tier: an entity whose oldest
-  versions went cold is counted in `entities_skipped`.
+- It reads across namespaces, in memory and on disk. An entity whose oldest
+  versions cannot be read is counted in `entities_skipped`.
 - Each call rebuilds the history of every entity in scope. `with_label` and
   `with_max_entities` bound it, and `sampled` says when a cap was hit.
 

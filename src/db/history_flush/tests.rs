@@ -1,0 +1,218 @@
+use std::cell::Cell;
+
+use super::*;
+use crate::PropertyMapBuilder;
+use crate::api::transaction::WriteOps;
+use crate::config::durable_config_for_data_dir;
+use crate::core::id::NodeId;
+
+const SECOND: i64 = 1_000_000;
+
+fn at(micros: i64) -> Timestamp {
+    Timestamp::from(micros)
+}
+
+/// A database with a cold tier, no background worker, and small batches.
+fn database(dir: &tempfile::TempDir) -> AletheiaDB {
+    let mut config = durable_config_for_data_dir(dir.path());
+    config.historical.enable_cold_storage_in(dir.path());
+    config.historical.auto_flush = false;
+    config.historical.flush_batch_size = 10;
+    AletheiaDB::with_unified_config(config).unwrap()
+}
+
+/// A node with `count` versions, one of them current. Each update corrects the
+/// value from its start, so it leaves no slice of the old value.
+fn node_with_versions(db: &AletheiaDB, count: i64) -> NodeId {
+    let rev = |rev: i64| PropertyMapBuilder::new().insert("rev", rev).build();
+    let start = Some(at(SECOND));
+    let node = db
+        .write(|tx| tx.create_node_with_valid_time("File", rev(1), start))
+        .unwrap();
+    for number in 2..=count {
+        db.write(|tx| tx.update_node_with_valid_time(node, rev(number), start))
+            .unwrap();
+    }
+    node
+}
+
+fn flusher(db: &AletheiaDB) -> &HistoryFlusher {
+    &db.history_flush.as_ref().unwrap().flusher
+}
+
+fn versions_in_memory(db: &AletheiaDB) -> usize {
+    db.historical.read().hot_version_count()
+}
+
+#[test]
+fn an_age_is_taken_from_now_and_stops_at_zero() {
+    assert_eq!(before(at(5 * SECOND), Duration::ZERO), at(5 * SECOND));
+    assert_eq!(
+        before(at(5 * SECOND), Duration::from_secs(2)),
+        at(3 * SECOND)
+    );
+    assert_eq!(before(at(5 * SECOND), Duration::from_secs(9)), at(0));
+    assert_eq!(before(at(5 * SECOND), Duration::MAX), at(0));
+}
+
+#[test]
+fn no_options_select_everything() {
+    assert_eq!(HistoryFlushOptions::new().rules(at(0)), FlushRules::ALL);
+}
+
+#[test]
+fn a_version_must_pass_every_option_that_is_set() {
+    let options = HistoryFlushOptions::new()
+        .older_than(Duration::from_secs(2))
+        .keep_per_entity(4);
+    assert_eq!(
+        options.rules(at(5 * SECOND)),
+        FlushRules {
+            recorded_until: Some(at(3 * SECOND)),
+            max_per_entity: Some(4),
+            max_bytes: None,
+            require_both: true,
+        }
+    );
+    let only_age = HistoryFlushOptions::new().older_than(Duration::from_secs(2));
+    assert_eq!(only_age.rules(at(5 * SECOND)).max_per_entity, None);
+    // The current version always stays, so "keep none" means "keep one".
+    let keep_none = HistoryFlushOptions::new().keep_per_entity(0);
+    assert_eq!(keep_none.rules(at(0)).max_per_entity, Some(1));
+    assert_eq!(keep_none.rules(at(0)).recorded_until, None);
+}
+
+#[test]
+fn one_automatic_rule_is_enough_to_move_a_version() {
+    let config = HistoricalConfig {
+        migration_age_threshold: Duration::from_secs(2),
+        max_hot_versions: 7,
+        max_hot_history_bytes: Some(99),
+        ..HistoricalConfig::default()
+    };
+    assert_eq!(
+        automatic_rules(&config, at(5 * SECOND)),
+        FlushRules {
+            recorded_until: Some(at(3 * SECOND)),
+            max_per_entity: Some(7),
+            max_bytes: Some(99),
+            require_both: false,
+        }
+    );
+}
+
+#[test]
+fn a_report_adds_nodes_and_edges() {
+    let report = HistoryFlushReport {
+        node_versions_moved: 3,
+        edge_versions_moved: 4,
+        ..HistoryFlushReport::default()
+    };
+    assert_eq!(report.versions_moved(), 7);
+}
+
+#[test]
+fn the_totals_add_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = database(&dir);
+    node_with_versions(&db, 35);
+    let first = db.flush_history().unwrap();
+    node_with_versions(&db, 6);
+    let second = db.flush_history().unwrap();
+    assert_eq!((first.versions_moved(), second.versions_moved()), (34, 5));
+    assert_eq!(second.versions_in_memory, 2);
+    assert!(first.bytes_moved > second.bytes_moved && second.bytes_moved > 0);
+
+    let stats = db.history_flush_stats().unwrap();
+    assert_eq!(
+        stats,
+        HistoryFlushStats {
+            automatic: false,
+            flushes: 2,
+            versions_moved: 39,
+            bytes_moved: first.bytes_moved + second.bytes_moved,
+            failures: 0,
+            last_error: None,
+        }
+    );
+}
+
+#[test]
+fn a_stop_ends_the_flush_after_the_running_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = database(&dir);
+    let node = node_with_versions(&db, 41);
+    let asked = Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 2
+    };
+    let report = flusher(&db).run(&FlushRules::ALL, stop).unwrap();
+    assert_eq!(report.versions_moved(), 20);
+    assert_eq!(versions_in_memory(&db), 21);
+    assert_eq!(db.get_node_history(node).unwrap().versions.len(), 41);
+}
+
+#[test]
+fn a_commit_that_is_still_running_holds_the_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = database(&dir);
+    node_with_versions(&db, 5);
+    let flush = db.history_flush.as_mut().unwrap();
+    Arc::get_mut(&mut flush.flusher).unwrap().settle_timeout = Duration::from_millis(20);
+
+    let running = db.in_flight.register(1);
+    let error = db.flush_history().unwrap_err();
+    assert!(error.to_string().contains("did not end in time"), "{error}");
+    assert_eq!(versions_in_memory(&db), 5);
+    let stats = db.history_flush_stats().unwrap();
+    assert_eq!((stats.flushes, stats.failures), (0, 1));
+    assert_eq!(stats.last_error, Some(error.to_string()));
+
+    // A commit that starts after the flush does not hold it.
+    drop(running);
+    let _later = db.in_flight.register(db.wal.current_lsn().0 + 100);
+    assert_eq!(db.flush_history().unwrap().versions_moved(), 4);
+    let stats = db.history_flush_stats().unwrap();
+    assert_eq!((stats.flushes, stats.failures), (1, 1));
+    assert_eq!(stats.last_error, None);
+}
+
+#[test]
+fn a_flush_is_refused_after_a_commit_failed_half_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = database(&dir);
+    node_with_versions(&db, 5);
+    db.in_flight.mark_diverged(3);
+    let error = db.flush_history().unwrap_err();
+    assert!(matches!(error, Error::FailedPrecondition(_)), "{error}");
+    assert_eq!(versions_in_memory(&db), 5);
+    assert_eq!(db.history_flush_stats().unwrap().failures, 1);
+}
+
+#[test]
+fn a_key_change_holds_a_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = database(&dir);
+    node_with_versions(&db, 5);
+    let pause = db.pause_history_flush();
+    assert!(pause.is_some());
+    std::thread::scope(|scope| {
+        let flush = scope.spawn(|| db.flush_history().unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!flush.is_finished());
+        assert_eq!(versions_in_memory(&db), 5);
+        drop(pause);
+        assert_eq!(flush.join().unwrap().versions_moved(), 4);
+    });
+}
+
+#[test]
+fn a_database_without_a_cold_tier_has_no_flusher() {
+    let db = AletheiaDB::new().unwrap();
+    assert!(db.history_flush.is_none());
+    assert!(db.history_flush_stats().is_none());
+    assert!(db.pause_history_flush().is_none());
+    let error = db.flush_history().unwrap_err();
+    assert!(matches!(error, Error::FailedPrecondition(_)), "{error}");
+}

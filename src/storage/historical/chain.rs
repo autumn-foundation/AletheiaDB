@@ -339,19 +339,27 @@ fn follow_next<V: EntityVersion>(
     head
 }
 
+/// The count for a chain whose anchor is not in memory. The next version is
+/// then an anchor, whatever the interval is.
+pub(super) const ANCHOR_NOT_HOT: usize = usize::MAX - 1;
+
 /// Count the versions from `head` back to the nearest anchor. Stops after
 /// each version once, so a link cycle cannot loop forever.
+///
+/// Returns [`ANCHOR_NOT_HOT`] if the chain leaves `versions` before the
+/// anchor: the rest is in the cold tier, and its length is unknown.
 pub(super) fn count_since_anchor<V: EntityVersion>(
     versions: &FastHashMap<VersionId, V>,
     head: VersionId,
 ) -> usize {
     let mut count = 0;
     let mut current = head;
-    while count < versions.len()
-        && let Some(version) = versions.get(&current)
-    {
+    while count < versions.len() {
+        let Some(version) = versions.get(&current) else {
+            return if current == head { 0 } else { ANCHOR_NOT_HOT };
+        };
         if version.is_anchor() {
-            break;
+            return count;
         }
         count += 1;
         match version.prev_version() {

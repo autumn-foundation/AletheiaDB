@@ -34,6 +34,7 @@
 
 mod loops;
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -47,9 +48,12 @@ use crate::core::version::{EdgeVersion, NodeVersion, PropertyDelta, VersionData}
 use super::error::{IndexPersistenceError, Result};
 use super::formats::{
     EdgeVersionEntry, NodeVersionEntry, PersistedProvenance, PersistedVersionType,
-    TemporalIndexData, legacy_v1::TemporalIndexDataV1,
+    TemporalIndexData, legacy_v1::TemporalIndexDataV1, legacy_v4::TemporalIndexDataV4,
 };
-use super::graph::{persist_property_map, restore_or_share_property_map, restore_property_map};
+use super::graph::{
+    persist_property_map_in, restore_or_share_property_map, restore_property_map_from,
+};
+use super::texts::{Interned, StringIds, TextTable};
 use super::{MANIFEST_VERSION, TEMPORAL_MAGIC};
 use crate::encryption::cipher::Cipher;
 use crate::storage::current::CurrentStorage;
@@ -148,6 +152,17 @@ pub fn materialize_version_data_for_persistence(
 /// - Property conversion fails (e.g., unsupported Array type).
 /// - A `VectorDelta::Sparse` is encountered (preventing data loss).
 pub fn convert_node_version(version: &NodeVersion) -> Result<NodeVersionEntry> {
+    convert_node_version_in(version, &mut Interned)
+}
+
+/// [`convert_node_version`], with the ids of string values from `strings`.
+///
+/// Use this with a [`TextTable`] for a file. [`convert_node_version`] keeps the
+/// text of each value in memory until the process ends.
+pub(crate) fn convert_node_version_in(
+    version: &NodeVersion,
+    strings: &mut impl StringIds,
+) -> Result<NodeVersionEntry> {
     let valid_time = version.temporal.valid_time();
     let tx_time = version.temporal.transaction_time();
 
@@ -158,7 +173,7 @@ pub fn convert_node_version(version: &NodeVersion) -> Result<NodeVersionEntry> {
             vector_snapshot_id,
         } => (
             PersistedVersionType::Anchor,
-            persist_property_map(properties)?,
+            persist_property_map_in(properties, strings)?,
             vector_snapshot_id.map(|id| id as u64),
         ),
         VersionData::Delta { delta } => {
@@ -206,7 +221,7 @@ pub fn convert_node_version(version: &NodeVersion) -> Result<NodeVersionEntry> {
                     base_anchor_tx_logical: tx_time.start().logical(),
                     removed_keys,
                 },
-                persist_property_map(&props)?,
+                persist_property_map_in(&props, strings)?,
                 None,
             )
         }
@@ -260,6 +275,17 @@ pub fn convert_node_version(version: &NodeVersion) -> Result<NodeVersionEntry> {
 ///
 /// Returns an error if property conversion fails or `VectorDelta::Sparse` is encountered.
 pub fn convert_edge_version(version: &EdgeVersion) -> Result<EdgeVersionEntry> {
+    convert_edge_version_in(version, &mut Interned)
+}
+
+/// [`convert_edge_version`], with the ids of string values from `strings`.
+///
+/// Use this with a [`TextTable`] for a file. [`convert_edge_version`] keeps the
+/// text of each value in memory until the process ends.
+pub(crate) fn convert_edge_version_in(
+    version: &EdgeVersion,
+    strings: &mut impl StringIds,
+) -> Result<EdgeVersionEntry> {
     let valid_time = version.temporal.valid_time();
     let tx_time = version.temporal.transaction_time();
 
@@ -267,7 +293,7 @@ pub fn convert_edge_version(version: &EdgeVersion) -> Result<EdgeVersionEntry> {
     let (version_type, properties) = match &version.data {
         VersionData::Anchor { properties, .. } => (
             PersistedVersionType::Anchor,
-            persist_property_map(properties)?,
+            persist_property_map_in(properties, strings)?,
         ),
         VersionData::Delta { delta } => {
             // For deltas, we persist changed properties AND removed keys
@@ -308,7 +334,7 @@ pub fn convert_edge_version(version: &EdgeVersion) -> Result<EdgeVersionEntry> {
                     base_anchor_tx_logical: tx_time.start().logical(),
                     removed_keys,
                 },
-                persist_property_map(&props)?,
+                persist_property_map_in(&props, strings)?,
             )
         }
     };
@@ -373,14 +399,17 @@ pub fn convert_edge_version(version: &EdgeVersion) -> Result<EdgeVersionEntry> {
 ///
 /// Returns an error if property restoration fails (e.g., corrupted interned strings).
 pub fn restore_node_version(entry: &NodeVersionEntry) -> Result<NodeVersion> {
-    restore_node_version_sharing(entry, None)
+    restore_node_version_sharing(entry, None, &[])
 }
 
 /// [`restore_node_version`], with an anchor that shares the properties of
 /// `current` when they are the same.
+///
+/// `texts` is the text table of the file that `entry` is from.
 fn restore_node_version_sharing(
     entry: &NodeVersionEntry,
     current: Option<&CurrentStorage>,
+    texts: &[Arc<str>],
 ) -> Result<NodeVersion> {
     let label = resolve_label_or_error(entry.label_idx, "node")?;
     let node_id = NodeId::new(entry.node_id).map_err(|e| {
@@ -444,7 +473,8 @@ fn restore_node_version_sharing(
                 let node = current.get_node(node_id).ok()?;
                 (node.current_version == version_id).then_some(node.properties)
             });
-            let properties = restore_or_share_property_map(&entry.properties, live.as_ref())?;
+            let properties =
+                restore_or_share_property_map(&entry.properties, live.as_ref(), texts)?;
             let mut version_data = VersionData::anchor(properties);
             if let Some(snapshot_id) = entry.vector_snapshot_id {
                 version_data.set_vector_snapshot_id(snapshot_id as usize);
@@ -453,7 +483,7 @@ fn restore_node_version_sharing(
         }
         PersistedVersionType::Delta { removed_keys, .. } => {
             // Restore delta - convert properties back to PropertyDelta
-            let properties = restore_property_map(&entry.properties)?;
+            let properties = restore_property_map_from(&entry.properties, texts)?;
             let mut delta = PropertyDelta::new();
 
             // Restore changed properties
@@ -539,14 +569,17 @@ fn restore_version_link(
 ///
 /// Returns an error if property restoration fails (e.g., corrupted interned strings).
 pub fn restore_edge_version(entry: &EdgeVersionEntry) -> Result<EdgeVersion> {
-    restore_edge_version_sharing(entry, None)
+    restore_edge_version_sharing(entry, None, &[])
 }
 
 /// [`restore_edge_version`], with an anchor that shares the properties of
 /// `current` when they are the same.
+///
+/// `texts` is the text table of the file that `entry` is from.
 fn restore_edge_version_sharing(
     entry: &EdgeVersionEntry,
     current: Option<&CurrentStorage>,
+    texts: &[Arc<str>],
 ) -> Result<EdgeVersion> {
     let label = resolve_label_or_error(entry.label_idx, "edge")?;
     let edge_id = EdgeId::new(entry.edge_id).map_err(|e| {
@@ -624,12 +657,13 @@ fn restore_edge_version_sharing(
                 let edge = current.get_edge(edge_id).ok()?;
                 (edge.current_version == version_id).then_some(edge.properties)
             });
-            let properties = restore_or_share_property_map(&entry.properties, live.as_ref())?;
+            let properties =
+                restore_or_share_property_map(&entry.properties, live.as_ref(), texts)?;
             VersionData::anchor(properties)
         }
         PersistedVersionType::Delta { removed_keys, .. } => {
             // Restore delta - convert properties back to PropertyDelta
-            let properties = restore_property_map(&entry.properties)?;
+            let properties = restore_property_map_from(&entry.properties, texts)?;
             let mut delta = PropertyDelta::new();
 
             // Restore changed properties
@@ -701,10 +735,16 @@ pub fn restore_into_historical_storage(
     historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
 
     for entry in &data.node_versions {
-        insert_node_version(historical, restore_node_version(entry)?)?;
+        insert_node_version(
+            historical,
+            restore_node_version_sharing(entry, None, &data.texts)?,
+        )?;
     }
     for entry in &data.edge_versions {
-        insert_edge_version(historical, restore_edge_version(entry)?)?;
+        insert_edge_version(
+            historical,
+            restore_edge_version_sharing(entry, None, &data.texts)?,
+        )?;
     }
 
     // Rebuild version chains now that all versions are loaded.
@@ -731,28 +771,33 @@ pub(crate) fn restore_history_sharing(
     historical: &mut crate::storage::historical::HistoricalStorage,
     current: &CurrentStorage,
 ) -> Result<()> {
+    // Both closures add texts to the table.
+    let table = RefCell::new(TextTable::from_file(std::mem::take(&mut data.texts)));
     loops::mend(
         data,
         |id| {
             let node = current.get_node(NodeId::new(id).ok()?).ok()?;
-            let properties = persist_property_map(&node.properties).ok()?;
+            let properties =
+                persist_property_map_in(&node.properties, &mut *table.borrow_mut()).ok()?;
             Some((node.current_version.as_u64(), properties))
         },
         |id| {
             let edge = current.get_edge(EdgeId::new(id).ok()?).ok()?;
-            let properties = persist_property_map(&edge.properties).ok()?;
+            let properties =
+                persist_property_map_in(&edge.properties, &mut *table.borrow_mut()).ok()?;
             Some((edge.current_version.as_u64(), properties))
         },
     );
+    let texts = table.into_inner().into_file();
     historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
 
     for entry in &mut data.node_versions {
-        let version = restore_node_version_sharing(entry, Some(current))?;
+        let version = restore_node_version_sharing(entry, Some(current), &texts)?;
         entry.properties.entries = Vec::new();
         insert_node_version(historical, version)?;
     }
     for entry in &mut data.edge_versions {
-        let version = restore_edge_version_sharing(entry, Some(current))?;
+        let version = restore_edge_version_sharing(entry, Some(current), &texts)?;
         entry.properties.entries = Vec::new();
         insert_edge_version(historical, version)?;
     }
@@ -820,6 +865,17 @@ pub(crate) fn save_temporal_index_with_keyring(
     super::common::save_encoded_maybe_encrypted_with_keyring(data, path, keyring)
 }
 
+/// Save temporal data of a backup, which has no text table. A load takes it as
+/// a file of version 4.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_backup_temporal_with_keyring(
+    data: &TemporalIndexDataV4,
+    path: &Path,
+    keyring: Option<&super::common::IndexKeyring>,
+) -> Result<()> {
+    super::common::save_encoded_maybe_encrypted_with_keyring(data, path, keyring)
+}
+
 /// Load temporal index data from disk and validate CRC32 checksum.
 ///
 /// # Validation
@@ -869,7 +925,8 @@ pub(crate) fn load_temporal_index_with_keyring(
     decode_temporal_blob(path, keyring)
 }
 
-/// Decode temporal index bytes, transparently upgrading pre-fidelity
+/// Decode temporal index bytes, transparently upgrading files without a text
+/// table (ADR-0089, `version == 4`), pre-fidelity
 /// (Issue #3387, `version == 3`), pre-principal (Issue #3350,
 /// `version == 2`), and pre-provenance (Issue #3224, `version == 1`) files.
 ///
@@ -882,7 +939,7 @@ pub(crate) fn load_temporal_index_with_keyring(
 /// also produces a plausible magic + the version that shape was written at
 /// (guarding against a decode "succeeding" on bytes it wasn't meant for) --
 /// this is the same magic+version cross-check used throughout this module,
-/// just applied across four candidate shapes instead of one.
+/// just applied across five candidate shapes instead of one.
 ///
 /// The file is read from disk and CRC32-verified exactly once via
 /// [`super::common::read_and_verify_crc`]; all candidate decodes are
@@ -904,13 +961,21 @@ fn decode_temporal_blob(
         return Ok(data);
     }
 
+    // The shape without a text table (ADR-0089), written at version 4.
+    if let Ok(v4) = bitcode::decode::<TemporalIndexDataV4>(&bytes)
+        && v4.magic == TEMPORAL_MAGIC
+        && v4.version == 4
+    {
+        return Ok(v4.into());
+    }
+
     // Issue #3350 shape (principal-carrying provenance, no tx-end /
     // chain-link fields), written at MANIFEST_VERSION == 3.
     if let Ok(v3) = bitcode::decode::<TemporalIndexDataV3>(&bytes)
         && v3.magic == TEMPORAL_MAGIC
         && v3.version == 3
     {
-        return Ok(v3.into());
+        return Ok(TemporalIndexDataV4::from(v3).into());
     }
 
     // Issue #3224 shape (provenance without principal), written at
@@ -919,7 +984,7 @@ fn decode_temporal_blob(
         && v2.magic == TEMPORAL_MAGIC
         && v2.version == 2
     {
-        return Ok(v2.into());
+        return Ok(TemporalIndexDataV4::from(v2).into());
     }
 
     let legacy: TemporalIndexDataV1 =
@@ -936,7 +1001,7 @@ fn decode_temporal_blob(
         });
     }
     // The V1 shape is the last candidate: only an exact version-1 stamp may
-    // decode through it. Anything else (0, or a 2/3/4 whose proper-shape
+    // decode through it. Anything else (0, or a 2/3/4/5 whose proper-shape
     // decode failed above, or a future version) would be a misdecode, not a
     // legacy file.
     if legacy.version != 1 {
@@ -946,7 +1011,7 @@ fn decode_temporal_blob(
         });
     }
 
-    Ok(legacy.into())
+    Ok(TemporalIndexDataV4::from(legacy).into())
 }
 
 /// Create a new empty TemporalIndexData.
@@ -961,6 +1026,7 @@ pub fn new_temporal_index_data() -> TemporalIndexData {
         node_anchors: Vec::new(),
         edge_versions: Vec::new(),
         edge_anchors: Vec::new(),
+        texts: Vec::new(),
     }
 }
 

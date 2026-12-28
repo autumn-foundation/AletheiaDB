@@ -267,7 +267,11 @@ fn delta_with_every_array_element_kind_round_trips() {
     delta.changed.insert(key, array.clone());
     delta.removed.insert(gone);
 
-    let decoded = decode_version_data(encode_version_data(&VersionData::Delta { delta })).unwrap();
+    let decoded = decode_version_data(
+        encode_version_data(&VersionData::Delta { delta }),
+        ColdExtension::default(),
+    )
+    .unwrap();
     let VersionData::Delta { delta } = decoded else {
         panic!("delta must stay a delta");
     };

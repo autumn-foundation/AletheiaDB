@@ -242,7 +242,7 @@ fn test_missing_string_interned_id_errors() {
         result
             .unwrap_err()
             .to_string()
-            .contains("Failed to resolve interned string")
+            .contains("Failed to resolve the string")
     );
 }
 
@@ -295,10 +295,10 @@ fn sample_map() -> PropertyMap {
 fn a_restore_shares_a_live_map_with_the_same_properties() {
     let live = sample_map();
     let persisted = persist_property_map(&live).unwrap();
-    let restored = restore_or_share_property_map(&persisted, Some(&live)).unwrap();
+    let restored = restore_or_share_property_map(&persisted, Some(&live), &[]).unwrap();
     assert!(Arc::ptr_eq(&restored.inner, &live.inner));
 
-    let alone = restore_or_share_property_map(&persisted, None).unwrap();
+    let alone = restore_or_share_property_map(&persisted, None, &[]).unwrap();
     assert!(!Arc::ptr_eq(&alone.inner, &live.inner));
     assert_eq!(alone.len(), live.len());
 }
@@ -336,7 +336,7 @@ fn a_restore_does_not_share_a_map_that_differs() {
         let live = PropertyMapBuilder::from_map(saved.clone())
             .insert(key, value)
             .build();
-        let restored = restore_or_share_property_map(&persisted, Some(&live)).unwrap();
+        let restored = restore_or_share_property_map(&persisted, Some(&live), &[]).unwrap();
         assert!(!Arc::ptr_eq(&restored.inner, &live.inner), "{key}");
         assert_eq!(persist_property_map(&restored).unwrap().entries.len(), 7);
         assert_eq!(
@@ -361,6 +361,6 @@ fn a_restore_does_not_share_over_a_repeated_key() {
             (key, PersistedPropertyValue::Int(1)),
         ],
     };
-    let restored = restore_or_share_property_map(&persisted, Some(&live)).unwrap();
+    let restored = restore_or_share_property_map(&persisted, Some(&live), &[]).unwrap();
     assert_eq!(restored.len(), 1);
 }

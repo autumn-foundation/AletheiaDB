@@ -1,8 +1,10 @@
 use super::*;
 use crate::storage::backup::BackupPayload;
+use crate::storage::index_persistence::formats::legacy_v4::{
+    self, GraphIndexDataV4, TemporalIndexDataV4,
+};
 use crate::storage::index_persistence::formats::{
-    GraphIndexData, PersistedNode, PersistedPropertyMap, PersistedPropertyValue,
-    StringInternerData, TemporalIndexData,
+    PersistedNode, PersistedPropertyMap, PersistedPropertyValue, StringInternerData,
 };
 use crate::storage::index_persistence::{
     GRAPH_MAGIC, INTERNER_MAGIC, MANIFEST_VERSION, TEMPORAL_MAGIC,
@@ -33,9 +35,9 @@ fn payload_with_node_property(value: PersistedPropertyValue) -> BackupPayload {
             string_count: 0,
             strings: vec![],
         },
-        graph: GraphIndexData {
+        graph: GraphIndexDataV4 {
             magic: GRAPH_MAGIC,
-            version: MANIFEST_VERSION,
+            version: legacy_v4::VERSION,
             node_count: 1,
             edge_count: 0,
             nodes: vec![node],
@@ -47,9 +49,9 @@ fn payload_with_node_property(value: PersistedPropertyValue) -> BackupPayload {
             incoming_offsets: vec![],
             incoming_neighbors: vec![],
         },
-        temporal: TemporalIndexData {
+        temporal: TemporalIndexDataV4 {
             magic: TEMPORAL_MAGIC,
-            version: MANIFEST_VERSION,
+            version: legacy_v4::VERSION,
             node_versions: vec![],
             node_anchors: vec![],
             edge_versions: vec![],

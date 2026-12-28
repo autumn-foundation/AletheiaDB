@@ -2090,8 +2090,8 @@ fn test_batch_with_duplicates() {
             .unwrap()
     );
     let stats = storage.stats();
-    // Stored 3 times even though same ID
-    assert_eq!(stats.node_versions_stored, 3);
+    // One row, so one version
+    assert_eq!(stats.node_versions_stored, 1);
 }
 
 #[test]
@@ -3806,4 +3806,147 @@ fn install_cold_keyring_concurrent_double_install_rejected() {
         .unwrap()
         .expect("post-install value round-trips under the survivor keyring");
     assert_eq!(loaded.version_id(), version.version_id());
+}
+
+// ========================================================================
+// History flush (ADR-0089)
+// ========================================================================
+
+fn open_store(dir: &tempfile::TempDir) -> RedbColdStorage {
+    RedbColdStorage::new(dir.path().join("cold.redb"), RedbConfig::new()).unwrap()
+}
+
+macro_rules! assert_same {
+    ($found:expr, $stored:expr) => {{
+        let (found, stored) = ($found.unwrap().unwrap(), $stored);
+        assert_eq!(found.id, stored.id);
+        assert_eq!(found.temporal, stored.temporal);
+        assert_eq!(found.data, stored.data);
+        assert_eq!(found.prev_version, stored.prev_version);
+    }};
+}
+
+#[test]
+fn the_highest_version_sequence_counts_both_tables_and_strips_the_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir);
+    assert_eq!(store.highest_version_sequence().unwrap(), None);
+    store
+        .store_node_version(&create_test_node_version(5))
+        .unwrap();
+    assert_eq!(store.highest_version_sequence().unwrap(), Some(5));
+    store
+        .store_edge_version(&create_test_edge_version(9))
+        .unwrap();
+    assert_eq!(store.highest_version_sequence().unwrap(), Some(9));
+    let mut structural = create_test_node_version(1);
+    structural.id = VersionId::structural(12).unwrap();
+    store.store_node_version(&structural).unwrap();
+    assert_eq!(store.highest_version_sequence().unwrap(), Some(12));
+    store
+        .store_node_version(&create_test_node_version(20))
+        .unwrap();
+    assert_eq!(store.highest_version_sequence().unwrap(), Some(20));
+}
+
+#[test]
+fn a_store_batch_counts_a_version_that_it_replaces_one_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir);
+    let nodes = [create_test_node_version(1), create_test_node_version(2)];
+    let edges = [create_test_edge_version(3)];
+    store.store_batch(&nodes, &edges).unwrap();
+    store.store_batch(&nodes[1..], &edges).unwrap();
+    let stats = store.stats();
+    assert_eq!(stats.node_versions_stored, 2);
+    assert_eq!(stats.edge_versions_stored, 1);
+    assert_eq!(store.get_flushed_lsn().unwrap(), None);
+
+    let mut seen = (vec![], vec![]);
+    store
+        .for_each_link(|n| seen.0.push(n.id), |e| seen.1.push(e.id))
+        .unwrap();
+    assert_eq!(seen.0, [nodes[0].id, nodes[1].id]);
+    assert_eq!(seen.1, [edges[0].id]);
+}
+
+#[test]
+fn a_store_without_its_keyring_reads_the_unwrapped_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let cipher: Arc<dyn crate::encryption::cipher::Cipher> =
+        Arc::from(crate::encryption::factory::create_cipher(
+            crate::encryption::factory::Algorithm::default(),
+            &zeroize::Zeroizing::new([7u8; 32]),
+        ));
+    let store = open_store(&dir).with_cipher(cipher);
+    let version = create_test_node_version(1);
+    store.store_node_version(&version).unwrap();
+    store.unwrap_encrypted_cold_values().unwrap();
+    store.uninstall_cold_keyring();
+    assert!(!store.is_encrypted());
+    assert_same!(store.get_node_version(version.id), &version);
+    let later = create_test_node_version(2);
+    store.store_node_version(&later).unwrap();
+    assert_same!(store.get_node_version(later.id), &later);
+}
+
+/// Before V4, the cold tier dropped the logical counters of the timestamps, the
+/// vector deltas, and the elements of an array that are arrays or sparse vectors.
+#[test]
+fn a_version_comes_back_from_disk_as_it_was() {
+    use crate::core::hlc::HybridTimestamp;
+    use crate::core::property::PropertyValue;
+    use crate::core::version::PropertyDelta;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir);
+    let at = |t, logical| HybridTimestamp::new(t, logical).unwrap();
+    let temporal = BiTemporalInterval::new(
+        TimeRange::new(at(5, 1), at(9, 2)).unwrap(),
+        TimeRange::new(at(7, 3), at(7, 4)).unwrap(),
+    );
+    let sparse = PropertyValue::sparse_vector(
+        crate::core::vector::SparseVec::new(vec![1, 4], vec![0.5, 0.25], 8).unwrap(),
+    );
+    let nested = PropertyValue::array(vec![
+        PropertyValue::array(vec![PropertyValue::Int(1), sparse.clone()]),
+        sparse.clone(),
+        PropertyValue::string("s"),
+    ]);
+
+    let mut anchor = create_test_node_version(1);
+    anchor.temporal = temporal;
+    anchor.data = VersionData::Anchor {
+        properties: PropertyMapBuilder::new()
+            .insert("nested", nested.clone())
+            .insert("sparse", sparse)
+            .build(),
+        vector_snapshot_id: Some(3),
+    };
+
+    let mut delta = PropertyDelta::new();
+    let key = |k| GLOBAL_INTERNER.intern(k).unwrap();
+    delta.changed.insert(key("nested"), nested);
+    delta.removed.insert(key("gone"));
+    delta.vector_deltas.insert(
+        key("sparse_delta"),
+        VectorDelta::Sparse {
+            dimension: 4,
+            changes: Arc::new(vec![(1, 0.5), (3, -2.0)]),
+        },
+    );
+    delta.vector_deltas.insert(
+        key("full_delta"),
+        VectorDelta::Full(Arc::from([1.0f32, 2.0])),
+    );
+    let mut edge = create_test_edge_version(2);
+    edge.temporal = temporal;
+    edge.prev_version = Some(anchor.id);
+    edge.data = VersionData::Delta { delta };
+
+    store
+        .store_batch(std::slice::from_ref(&anchor), std::slice::from_ref(&edge))
+        .unwrap();
+    assert_same!(store.get_node_version(anchor.id), &anchor);
+    assert_same!(store.get_edge_version(edge.id), &edge);
 }
