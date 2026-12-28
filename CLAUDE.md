@@ -214,8 +214,8 @@ All `unsafe` code must be validated with [Miri](https://github.com/rust-lang/mir
 **Quick Commands:**
 ```bash
 just miri-setup        # Install miri (one-time)
-just miri              # Run miri on all tests
-just miri-test name    # Run specific test
+just miri              # Run the miri CI lane (modules with unsafe code)
+just miri-test name    # Run the library tests that match name
 ```
 
 **When to run Miri:**
