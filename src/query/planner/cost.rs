@@ -396,6 +396,7 @@ impl CostModel {
             // evaluation on non-matching nodes at the storage level
             PhysicalOp::PropertyScan { estimated_rows, .. }
             | PhysicalOp::PropertyRangeScan { estimated_rows, .. }
+            | PhysicalOp::PropertyValuesScan { estimated_rows, .. }
             | PhysicalOp::PropertyOrderScan { estimated_rows, .. } => {
                 self.estimate_node_lookup(*estimated_rows)
             }
@@ -531,6 +532,7 @@ impl CostModel {
             PhysicalOp::EdgeScan { estimated_rows, .. } => *estimated_rows,
             PhysicalOp::PropertyScan { estimated_rows, .. }
             | PhysicalOp::PropertyRangeScan { estimated_rows, .. }
+            | PhysicalOp::PropertyValuesScan { estimated_rows, .. }
             | PhysicalOp::PropertyOrderScan { estimated_rows, .. } => *estimated_rows,
             PhysicalOp::HnswSearch { k, .. } => *k,
             PhysicalOp::TemporalNodeLookup { node_ids, .. } => node_ids.len(),

@@ -1,4 +1,4 @@
-//! Scans that read an ordered property index.
+//! Scans that read a property index.
 
 use super::ResultIterator;
 use crate::core::error::Result;
@@ -28,23 +28,35 @@ fn node_with_label(current: &CurrentStorage, id: NodeId, label: InternedString) 
     current.get_node(id).ok().filter(|node| node.label == label)
 }
 
-/// The nodes of a label with a property value in a range, by ascending id.
-pub(crate) struct PropertyRangeScanIterator {
+/// The nodes of a label that a property index returned, by ascending id.
+pub(crate) struct IndexedNodesIterator {
     current: Arc<CurrentStorage>,
     /// `None` if no node ever had the label.
     label: Option<InternedString>,
     ids: std::vec::IntoIter<NodeId>,
 }
 
-impl PropertyRangeScanIterator {
-    /// `None` if the index was dropped after the query was planned.
-    pub(crate) fn new(
+impl IndexedNodesIterator {
+    /// The nodes with a value in `range`. `None` if the index was dropped after the query was planned.
+    pub(crate) fn in_range(
         label: &str,
         key: &str,
         range: &ValueRange,
         current: &Arc<CurrentStorage>,
     ) -> Option<Self> {
         let ids = current.ordered_property_index(label, key)?.ids_in(range);
+        Some(Self::over_ids(label, ids, current))
+    }
+
+    /// The nodes that hold one of `values`. `None` if the index cannot answer
+    /// now (see [`CurrentStorage::find_nodes_by_query_in`]).
+    pub(crate) fn with_values(
+        label: &str,
+        key: &str,
+        values: &[PropertyValue],
+        current: &Arc<CurrentStorage>,
+    ) -> Option<Self> {
+        let ids = current.find_nodes_by_query_in(label, key, values)?;
         Some(Self::over_ids(label, ids, current))
     }
 
@@ -64,7 +76,7 @@ impl PropertyRangeScanIterator {
     }
 }
 
-impl ResultIterator for PropertyRangeScanIterator {
+impl ResultIterator for IndexedNodesIterator {
     fn next(&mut self) -> Option<Result<QueryRow>> {
         let label = self.label?;
         self.ids

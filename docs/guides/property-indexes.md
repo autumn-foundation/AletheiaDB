@@ -8,8 +8,8 @@ There are two kinds:
 
 | Kind | Answers | Cost |
 | --- | --- | --- |
-| `equality` (default) | `=` | One entry for each node that has an indexable value |
-| `ordered` | `=`, `<`, `<=`, `>`, `>=`, `STARTS WITH`, `ORDER BY ... LIMIT` | One sorted entry for each node of the label |
+| `equality` (default) | `=`, `IN` | One entry for each node that has an indexable value |
+| `ordered` | `=`, `IN`, `<`, `<=`, `>`, `>=`, `STARTS WITH`, `ORDER BY ... LIMIT` | One sorted entry for each node of the label |
 
 An index never changes the result of a query. It changes how much the query
 reads.
@@ -74,21 +74,28 @@ AQL, Cypher, SQL and the Rust query builder use the same planner.
 - **Filter.** The planner takes the index that returns the fewest nodes. The
   whole `WHERE` runs on those nodes. Two bounds on one property become one range:
   `n.age >= 18 AND n.age < 30`.
+- **List of values.** `n.email IN ['a@x.org', 'b@x.org']` reads one index entry
+  for each value. So does an `OR` of equalities on one property:
+  `n.email = 'a@x.org' OR n.email = 'b@x.org'`.
 - **Top N.** `ORDER BY n.age LIMIT 10` reads the index in order and stops after
   10 rows that pass the filter. It needs one property sort key and a `LIMIT`.
 - **Cypher patterns with several variables.** The first node of the pattern can
-  start from an index.
+  start from an index: an equality, a range or a list of values.
 
 A large range scan runs on several cores, as a label scan does. An index-order
 scan runs on one core, because it stops early.
 
 `EXPLAIN` shows `PropertyRangeScan` or `PropertyOrderScan` when an ordered index
-is used.
+is used, and `PropertyValuesScan` for a list of values.
+
+A list that keeps many nodes does not always use the index. With a small `LIMIT`
+the planner can read the label, or the order of an `ORDER BY`, because these stop
+early.
 
 These queries still read the whole label:
 
 - `AS OF` and `BETWEEN` queries. An index holds the current state only.
-- `OR`, `NOT`, `<>`, `IN`, `CONTAINS` and `ENDS WITH`.
+- `NOT`, `<>`, `CONTAINS`, `ENDS WITH`, and an `OR` over two properties.
 - `ORDER BY` with no `LIMIT`, or with two or more keys.
 
 There are no indexes on edges, and none on two properties together.

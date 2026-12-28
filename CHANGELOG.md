@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A property index now answers a list of values: `n.email IN ['a', 'b']`, and an
+  `OR` of equalities on one property. Such a query read every node of the label
+  before. `EXPLAIN` shows the scan as `PropertyValuesScan`. The rows and their
+  order do not change. This applies to AQL, Cypher (also to the first node of a
+  pattern with several variables), SQL and the query builder, with both kinds of
+  index. See `docs/guides/property-indexes.md`.
+
 ### Fixed
 
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**

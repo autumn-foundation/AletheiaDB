@@ -28,6 +28,7 @@
 use std::sync::Arc;
 
 use crate::core::NodeId;
+use crate::core::property::PropertyValue;
 use crate::core::temporal::{TimeRange, Timestamp};
 use crate::core::vector::DistanceMetric as VectorMetric;
 use crate::index::ordered_property_index::ValueRange;
@@ -320,6 +321,17 @@ impl PhysicalPlan {
             } => {
                 line.push_str(&format!(
                     " (rows: ~{estimated_rows}) [label={label}, key={key}, range={range}]"
+                ));
+            }
+            PhysicalOp::PropertyValuesScan {
+                label,
+                key,
+                values,
+                estimated_rows,
+            } => {
+                line.push_str(&format!(
+                    " (rows: ~{estimated_rows}) [label={label}, key={key}, values={}]",
+                    values.len()
                 ));
             }
             PhysicalOp::PropertyOrderScan {
@@ -640,6 +652,20 @@ pub enum PhysicalOp {
         key: String,
         /// The values to read
         range: ValueRange,
+        /// Estimated number of rows
+        estimated_rows: usize,
+    },
+
+    /// The nodes of a label that hold one of several values of a property, by
+    /// ascending id, from an equality index. The filter above it checks the
+    /// whole `WHERE`.
+    PropertyValuesScan {
+        /// Label to filter by
+        label: String,
+        /// The indexed property
+        key: String,
+        /// The values to read
+        values: Vec<PropertyValue>,
         /// Estimated number of rows
         estimated_rows: usize,
     },
@@ -985,6 +1011,7 @@ impl PhysicalOp {
             PhysicalOp::SimilarToNode { .. } => "SimilarToNode",
             PhysicalOp::PropertyScan { .. } => "PropertyScan",
             PhysicalOp::PropertyRangeScan { .. } => "PropertyRangeScan",
+            PhysicalOp::PropertyValuesScan { .. } => "PropertyValuesScan",
             PhysicalOp::PropertyOrderScan { .. } => "PropertyOrderScan",
             PhysicalOp::IndexedTraversal { .. } => "IndexedTraversal",
             PhysicalOp::HashJoin { .. } => "HashJoin",
@@ -1029,6 +1056,7 @@ impl PhysicalOp {
                 | PhysicalOp::SimilarToNode { .. }
                 | PhysicalOp::PropertyScan { .. }
                 | PhysicalOp::PropertyRangeScan { .. }
+                | PhysicalOp::PropertyValuesScan { .. }
                 | PhysicalOp::PropertyOrderScan { .. }
                 | PhysicalOp::Empty
         )
@@ -1050,6 +1078,7 @@ impl PhysicalOp {
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::PropertyRangeScan { .. }
+            | PhysicalOp::PropertyValuesScan { .. }
             | PhysicalOp::PropertyOrderScan { .. }
             | PhysicalOp::Empty => 1,
 

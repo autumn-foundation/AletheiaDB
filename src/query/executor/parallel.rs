@@ -29,7 +29,7 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use super::iterators::{
-    Aggregation, DeadlinePoll, DeadlinePollIterator, NodeScanIterator, PropertyRangeScanIterator,
+    Aggregation, DeadlinePoll, DeadlinePollIterator, IndexedNodesIterator, NodeScanIterator,
     PropertyScanIterator, ResultIterator, count_row, count_rows, is_resource_exhausted,
 };
 use super::{QueryExecutor, QueryRow, RowNeeds};
@@ -110,6 +110,7 @@ fn row_local_scan(op: &PhysicalOp) -> Option<(&PhysicalOp, bool)> {
         PhysicalOp::NodeScan { .. }
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyValuesScan { .. }
         | PhysicalOp::NodeLookup { .. } => Some((op, false)),
         PhysicalOp::TemporalNodeScan { .. } | PhysicalOp::TemporalNodeRangeScan { .. } => {
             Some((op, true))
@@ -236,7 +237,12 @@ impl QueryExecutor {
             PhysicalOp::PropertyRangeScan {
                 label, key, range, ..
             } => StartIds::List(
-                PropertyRangeScanIterator::new(label, key, range, &self.current)?.into_ids(),
+                IndexedNodesIterator::in_range(label, key, range, &self.current)?.into_ids(),
+            ),
+            PhysicalOp::PropertyValuesScan {
+                label, key, values, ..
+            } => StartIds::List(
+                IndexedNodesIterator::with_values(label, key, values, &self.current)?.into_ids(),
             ),
             _ => StartIds::List(self.temporal_scan_candidates()),
         };

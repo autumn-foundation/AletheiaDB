@@ -44,7 +44,7 @@ use: only the Rust API could create it, a restart forgot it, and a second
   tree operations.
 - The scan of an equality without an index now returns nodes by ascending id. It
   returned hash order, so ties under a `LIMIT` were arbitrary.
-- Not covered: `AS OF` reads, edges, several properties in one index, `IN`, and
+- Not covered: `AS OF` reads, edges, several properties in one index, and
   `.albk` backups, which do not carry the definitions.
 
 ## Alternatives
@@ -58,3 +58,14 @@ use: only the Rust API could create it, a restart forgot it, and a second
   moving node exactly once.
 - **Index one `(label, a, b)` key.** Useful, but it needs a syntax for the key
   order in every API. It can be added as another kind.
+
+## Amendment (2026-12-28): lists of values
+
+`IN`, and an `OR` of equalities on one property, use the equality index, which
+both kinds have. The rule of decision 3 holds: the scan returns nodes by
+ascending id and the whole `WHERE` stays above it.
+
+A list reads several buckets of a hash map, and a write can move a node from a
+bucket not yet read to one already read. The index counts such moves. A read that
+saw a move starts again, and after a few tries it reads the label instead. So a
+node that matches the whole time is never lost.
