@@ -1,96 +1,204 @@
 # Tiered Storage Guide
 
-This guide explains how to configure and use AletheiaDB's tiered storage feature for storing historical versions on disk while keeping current state in memory.
+This guide explains how to keep old history on disk and the current state in memory.
 
 ## Overview
 
-AletheiaDB's tiered storage architecture enables:
-- **Unlimited historical depth**: Store years of temporal history
-- **Preserved performance**: Current-state queries remain at 22-70ns
-- **Cost-effective**: SSD storage is 10-100x cheaper than RAM
+With cold storage on, AletheiaDB keeps the current version of each node and edge
+in memory and moves old versions to a file on disk. Queries do not change: a read
+of the past finds a version in memory or on disk and gives the same answer.
 
 ```mermaid
-flowchart TB
-    subgraph Application
-        Query["Your Application"]
+flowchart LR
+    Writes["Writes"] --> Hot
+    subgraph RAM
+        Hot["Hot tier<br/>current versions<br/>and recent history"]
+        Warm["Warm cache<br/>old versions read lately"]
     end
-
-    subgraph AletheiaDB
-        subgraph Hot["Hot Tier (RAM)"]
-            Current["Current State<br/>22ns lookup"]
-        end
-
-        subgraph Warm["Warm Cache"]
-            Cache["LRU Cache<br/><1μs lookup"]
-        end
-
-        subgraph Cold["Cold Tier (Disk)"]
-            History["Historical Versions<br/><1ms lookup"]
-        end
+    subgraph Disk
+        Cold["Cold tier<br/>cold.redb"]
     end
-
-    Query --> Hot
-    Hot -.->|"miss"| Warm
-    Warm -.->|"miss"| Cold
-    Cold -.->|"populate"| Warm
-
-    style Hot fill:#90EE90
-    style Warm fill:#FFE4B5
-    style Cold fill:#ADD8E6
+    Hot -->|"flush: background or manual"| Cold
+    Cold -->|"read of an old version"| Warm
 ```
 
-## Quick Start
+| Stays in memory | Goes to disk |
+|-----------------|--------------|
+| The current version of every node and edge | Every older version: properties, labels, provenance |
+| The adjacency indexes and the vector indexes | |
+| A small entry in the time indexes for each version | |
 
-### Basic Setup (Redb Cold Storage)
+The design is in [ADR-0089](../adr/0089-history-flush-to-cold-tier.md). The
+snapshots of temporal vector indexes have their own tiers
+([ADR-0072](../adr/0072-temporal-vector-snapshot-tiers.md)).
 
-Redb is a pure Rust embedded database that provides excellent performance without
-external dependencies. It's the recommended backend for production deployments.
-
-**Recommended: Unified Configuration (v0.1.0+)**
+## Quick start
 
 ```rust
-use aletheiadb::{AletheiaDB, config::AletheiaDBConfig};
-use aletheiadb::config::HistoricalConfigBuilder;
+use aletheiadb::AletheiaDB;
+use aletheiadb::config::durable_config_for_data_dir;
+
+let mut config = durable_config_for_data_dir("data");
+config.historical.enable_cold_storage_in("data"); // data/cold.redb
+let db = AletheiaDB::with_unified_config(config)?;
+```
+
+That is all. A background flush now moves old versions to `data/cold.redb`.
+
+Use cold storage together with the WAL and index persistence, which
+`durable_config_for_data_dir` sets up. The file belongs to one database: do not
+delete it, and do not use it with another data directory.
+
+> After the first flush, an older AletheiaDB can no longer read this file.
+
+## Automatic flush
+
+The background flush runs once per `flush_interval`. It moves a version when
+**one** of these is true:
+
+- the database recorded it longer than `migration_age_threshold` ago
+- its node or edge has more than `max_hot_versions` versions in memory
+- all versions in memory take more than `max_hot_history_bytes`
+
+The current version never moves.
+
+| Setting of `HistoricalConfig` | Default | Meaning |
+|-------------------------------|---------|---------|
+| `enable_cold_storage` | `false` | Turns the cold tier on |
+| `cold_storage_path` | none | The file. Required when the cold tier is on |
+| `auto_flush` | `true` | Turns the background flush on |
+| `flush_interval` | 60 s | Time between two flushes |
+| `flush_batch_size` | 1000 | Versions in one disk transaction |
+| `migration_age_threshold` | 1 hour | Age at which a version moves |
+| `max_hot_versions` | 1000 | Versions of one node or edge that stay in memory |
+| `max_hot_history_bytes` | none | Limit for the memory of all versions (an estimate) |
+
+With the builder:
+
+```rust
+use aletheiadb::config::{AletheiaDBConfig, HistoricalConfigBuilder};
 use std::time::Duration;
 
-// Configure cold storage via the unified config builder
 let config = AletheiaDBConfig::builder()
     .historical(
         HistoricalConfigBuilder::new()
             .enable_cold_storage(true)
             .cold_storage_path("data/cold.redb")
-            .migration_age_threshold(Duration::from_secs(3600)) // 1 hour
-            .max_hot_versions(1000)
+            .migration_age_threshold(Duration::from_secs(10 * 60))
+            .max_hot_versions(5)
             .build(),
     )
     .build();
-
-// Cold storage automatically initialized!
-let db = AletheiaDB::with_unified_config(config)?;
 ```
 
-**Legacy: Manual Setup**
+In a TOML file:
 
-For advanced use cases requiring custom backends:
+```toml
+[historical]
+enable_cold_storage = true
+cold_storage_path = "data/cold.redb"
+flush_interval = { secs = 60, nanos = 0 }
+migration_age_threshold = { secs = 600, nanos = 0 }
+max_hot_versions = 5
+max_hot_history_bytes = 268435456  # 256 MB
+```
+
+**The age is the transaction time**, not the valid time. A commit from 2019 that
+you import now is new to the database. For imports, use the manual flush.
+
+## Manual flush
 
 ```rust
-use aletheiadb::storage::{
-    HistoricalStorage, TieredStorage, TieredStorageConfig,
-    RedbColdStorage, RedbConfig,
-};
-use std::sync::Arc;
+use aletheiadb::HistoryFlushOptions;
+use std::time::Duration;
 
-// 1. Create Redb cold storage
-let cold = Arc::new(RedbColdStorage::new("data/cold.redb", RedbConfig::new())?);
+// Everything except the current versions.
+let report = db.flush_history()?;
+println!("{} versions moved, {} in memory", report.versions_moved(), report.versions_in_memory);
 
-// 2. Create tiered storage
-let tiered = TieredStorage::new(TieredStorageConfig::default(), cold);
-
-// 3. Wire to historical storage
-historical.set_tiered_storage(Arc::new(tiered));
+// Only versions that are a day old, and keep the 10 newest of everything.
+let options = HistoryFlushOptions::new()
+    .older_than(Duration::from_secs(24 * 60 * 60))
+    .keep_per_entity(10);
+db.flush_history_with(&options)?;
 ```
 
-## Configuration
+A manual flush moves a version only if it passes **every** option that is set.
+It works with `auto_flush = false` too, and other threads can read and write
+while it runs.
+
+### Example: the history of a code repository
+
+A code graph has a node for each file or symbol and a version for each commit
+that changed it. Queries read the current code all the time and old commits
+almost never.
+
+```rust
+let mut config = durable_config_for_data_dir(dir);
+config.historical.enable_cold_storage_in(dir);
+let db = AletheiaDB::with_unified_config(config)?;
+
+for commit in commits {
+    import(&db, commit)?;        // update_node_at_valid_time(..., commit.time)
+    if commit.number % 100 == 0 {
+        db.flush_history()?;     // keep the import itself small too
+    }
+}
+db.flush_history()?;
+db.persist_indexes()?;           // the next open does not load old commits
+```
+
+The history must be **versions of one node**. A layout that creates a new node
+for each commit has only current versions, and nothing can move.
+
+## Memory after a restart
+
+An open loads the versions that the last index snapshot holds. A flush does not
+write a snapshot. The close of the database does, and so does
+`persist_indexes()`. After either, the next open leaves the moved versions on
+disk.
+
+A database that an older AletheiaDB wrote keeps the text of its string
+properties in the string table, which is always in memory. That text leaves
+memory after the first open, close and open with this version.
+
+## Failure and crash
+
+- A flush syncs the WAL first and removes a version from memory only after the
+  disk commit. A crash at any point loses no history.
+- If a flush fails, for example because the disk is full, the versions stay in
+  memory, and the next flush tries again. Writes still work.
+- After a crash, versions that had moved since the last snapshot can be in
+  memory again. The next flush removes them.
+
+## Monitoring
+
+```rust
+let stats = db.history_flush_stats().expect("cold storage is on");
+println!("{} versions moved in {} flushes", stats.versions_moved, stats.flushes);
+if let Some(error) = stats.last_error {
+    eprintln!("the last flush failed: {error}");
+}
+```
+
+The MCP tool `database_stats` reports the number of versions in each tier, the
+cache hits, and the read latency of the disk. In Rust, `db.stats()` has the same
+numbers.
+
+## Other features
+
+- **Backups** (`.albk`) hold the whole history from both tiers. A restored
+  database starts with all of it in memory.
+- **Encryption**: with encryption on, the cold tier is encrypted. Enabling,
+  disabling and key rotation convert it. The flush waits for that.
+- **Replicas** have their own cold tier and settings.
+- `max_versions_per_entity` counts the versions in memory, so an entity can have
+  more versions than that once some of them are on disk.
+
+## Internals
+
+The settings below are for code that builds a `HistoricalStorage` or a cold store
+itself. An `AletheiaDB` uses their defaults.
 
 ### TieredStorageConfig
 
@@ -123,132 +231,20 @@ pub struct TieredStorageConfig {
 - Lower `cold_change_directory_max_entries` (or set `0`) to cap/disable the cold changefeed
   directory's memory; queries over windows beyond the retained newest region degrade to a full scan
 
-### RedbConfig (Cold Storage)
+### RedbConfig
 
-```rust
-pub struct RedbConfig {
-    /// Compression algorithm for values
-    /// Default: Zstd
-    pub compression: CompressionAlgorithm,
-
-    /// Compression level (1-22 for Zstd)
-    /// Default: 3
-    pub compression_level: u32,
-
-    /// Cache size in bytes
-    /// Default: 128MB
-    pub cache_size: usize,
-}
-```
-
-**Creating Configurations:**
-
-```rust
-// Default configuration
-let config = RedbConfig::new();
-
-// With custom cache size
-let config = RedbConfig::new().with_cache_size(256 * 1024 * 1024); // 256MB
-```
-
-## Migration
+Compression, checksums, the cache of Redb and the batch size of a key rotation:
+see [CONFIGURATION.md](../CONFIGURATION.md#cold-storage-redb-configuration).
 
 ### MigrationPolicy
 
-```rust
-pub struct MigrationPolicy {
-    /// Migrate versions older than this duration
-    /// Default: 7 days
-    pub age_threshold: Duration,
+`MigrationService` and `MigrationPolicy` (`src/storage/migration.rs`) drive
+`HistoricalStorage::migrate_to_cold` without a database: the policy has an age, a
+number of versions to keep, a memory limit and a batch size. An `AletheiaDB`
+makes its own service from `HistoricalConfig`. Do not run a second one on the
+same storage.
 
-    /// Migrate when memory exceeds this threshold
-    /// Default: 1GB
-    pub memory_threshold_bytes: usize,
-
-    /// Keep at least this many versions in hot tier
-    /// Default: 1 (current only)
-    pub min_hot_versions: usize,
-
-    /// Maximum versions per migration batch
-    /// Default: 1000
-    pub batch_size: usize,
-
-    /// Interval between migration runs
-    /// Default: 60 seconds
-    pub run_interval: Duration,
-
-    /// Enable/disable migration
-    pub enabled: bool,
-}
-```
-
-**Preset Policies:**
-
-```rust
-// Aggressive: migrate quickly, save memory
-let policy = MigrationPolicy::aggressive();
-
-// Conservative: keep more in memory
-let policy = MigrationPolicy::conservative();
-
-// Disabled: no automatic migration
-let policy = MigrationPolicy::disabled();
-
-// Custom
-let policy = MigrationPolicy::builder()
-    .age_threshold(Duration::from_secs(24 * 60 * 60)) // 1 day
-    .min_hot_versions(3)
-    .batch_size(500)
-    .build();
-```
-
-### Manual Migration
-
-```rust
-use aletheiadb::storage::{MigrationService, MigrationPolicy};
-use std::sync::Arc;
-
-// Create migration service
-let policy = MigrationPolicy::default();
-    // Assuming you have access to the cold storage instance
-    // let migration = MigrationService::new(tiered.cold_storage().clone(), policy);
-
-// Trigger migration from historical storage
-    // let migrated_count = historical.migrate_to_cold(&migration)?;
-println!("Migrated {} versions", migrated_count);
-    Ok(())
-}
-```
-
-### Migration Callbacks
-
-```rust
-use aletheiadb::storage::migration::MigrationCallback;
-
-struct LoggingCallback;
-
-impl MigrationCallback for LoggingCallback {
-    fn before_node_migration(&self, version: &NodeVersion) -> bool {
-        println!("Migrating node version {}", version.id.as_u64());
-        true // return false to skip
-    }
-
-    fn after_batch(&self, node_count: usize, edge_count: usize) {
-        println!("Batch complete: {} nodes, {} edges", node_count, edge_count);
-    }
-
-    fn on_error(&self, error: &str) {
-        eprintln!("Migration error: {}", error);
-    }
-}
-
-let callback = Arc::new(LoggingCallback);
-let service = MigrationService::with_callback(cold, policy, callback);
-```
-
-## Monitoring
-
-### Metrics
+### Tier metrics
 
 ```rust
 // Get tiered storage metrics
@@ -266,7 +262,7 @@ println!("Warm ratio: {:.2}%", metrics.warm_ratio() * 100.0);
 println!("Cache hit ratio: {:.2}%", metrics.cache_hit_ratio() * 100.0);
 ```
 
-### Latency Percentiles
+### Latency percentiles
 
 ```rust
 let latency = metrics.cold_latency;
@@ -281,7 +277,6 @@ println!("avg: {} μs", latency.avg_us);
 // Check if meeting target (p50 < 1ms)
 if latency.meets_target() {
     println!("Latency target met!");
-}
 }
 ```
 
@@ -298,65 +293,7 @@ println!("Compression ratio: {:.2}x",
     cold_stats.bytes_written_raw as f64 / cold_stats.bytes_written_compressed as f64);
 ```
 
-### Hot Storage Stats
-
-```rust
-println!("Hot version count: {}", historical.hot_version_count());
-println!("Hot memory usage: {} bytes", historical.hot_memory_usage());
-```
-
-## Best Practices
-
-### Performance Tuning
-
-```mermaid
-flowchart TD
-    Start["Start Tuning"]
-
-    subgraph Diagnosis
-        HotRatio["Check hot_ratio()"]
-        WarmRatio["Check warm_ratio()"]
-        Latency["Check p50 latency"]
-    end
-
-    subgraph Actions
-        IncreaseCache["Increase warm_cache_size"]
-        EnablePrefetch["Enable prefetching"]
-        AdjustPolicy["Adjust migration policy"]
-        AddMemory["Add more RAM"]
-    end
-
-    Start --> HotRatio
-    HotRatio -->|"< 80%"| IncreaseCache
-    HotRatio -->|"> 80%"| WarmRatio
-
-    WarmRatio -->|"< 60%"| EnablePrefetch
-    WarmRatio -->|"> 60%"| Latency
-
-    Latency -->|"> 1ms p50"| AdjustPolicy
-    Latency -->|"< 1ms p50"| Done["Performance OK"]
-
-    IncreaseCache --> HotRatio
-    EnablePrefetch --> WarmRatio
-    AdjustPolicy --> Latency
-```
-
-1. **Monitor cache hit ratios**: Aim for > 80% hot ratio, > 60% warm ratio
-2. **Tune warm cache size**: Increase if you see many cold hits
-3. **Enable prefetching**: For version chain traversals
-4. **Use Redb for production**: Better performance than file-based
-5. **Configure compression**: Zstd for size, LZ4 for speed
-
-### Storage Recommendations
-
-| Workload | Warm Cache | Prefetch | Compression | Migration Policy |
-|----------|------------|----------|-------------|------------------|
-| Read-heavy | Large (50k+) | Enabled | Zstd | Conservative |
-| Write-heavy | Medium (10k) | Disabled | LZ4 | Aggressive |
-| Balanced | Default | Enabled | Zstd | Default |
-| Memory-constrained | Small (1k) | Disabled | Zstd (high) | Aggressive |
-
-### Compression Comparison
+## Compression
 
 | Algorithm | Ratio | Speed | Use Case |
 |-----------|-------|-------|----------|
@@ -367,128 +304,30 @@ flowchart TD
 
 ## Troubleshooting
 
-### High Cold Read Latency
+**Memory does not go down.**
 
-```mermaid
-flowchart TD
-    Issue["High p50 latency > 1ms"]
+1. Look at `db.history_flush_stats()`. No `versions_moved` and no `last_error`
+   means that no version is old enough. Lower `migration_age_threshold` or
+   `max_hot_versions`, or call `flush_history()`.
+2. Look at the layout. New nodes instead of new versions leave nothing to move.
+3. The process can keep freed memory. Look at `versions_in_memory` in the
+   report, or at the resident size after a restart.
+4. After an upgrade, close the database and open it two times (see
+   [Memory after a restart](#memory-after-a-restart)).
 
-    Check1["Check disk I/O"]
-    Check2["Check bloom filter config"]
-    Check3["Check compression level"]
-    Check4["Check warm cache hits"]
+**Reads of the past are slow.** The first read of a version on disk takes a disk
+read. If your queries often go back one day, keep one day in memory with
+`migration_age_threshold`.
 
-    Fix1["Use faster SSD"]
-    Fix2["Enable bloom filters"]
-    Fix3["Reduce compression level"]
-    Fix4["Increase warm cache size"]
+**"cannot flush history: cold storage is off".** Set `enable_cold_storage` and
+`cold_storage_path`, and open the database again.
 
-    Issue --> Check1
-    Check1 -->|"High I/O wait"| Fix1
-    Check1 -->|"I/O OK"| Check2
-
-    Check2 -->|"Disabled"| Fix2
-    Check2 -->|"Enabled"| Check3
-
-    Check3 -->|"High level"| Fix3
-    Check3 -->|"Low level"| Check4
-
-    Check4 -->|"Low hit rate"| Fix4
-```
-
-**Solutions:**
-1. Enable bloom filters (reduces disk reads for missing keys)
-2. Increase block cache size
-3. Use faster storage (NVMe SSD)
-4. Reduce compression level
-
-### Memory Growing Despite Migration
-
-**Causes:**
-- `min_hot_versions` set too high
-- Migration disabled
-- New versions created faster than migration
-
-**Solutions:**
-1. Check migration policy configuration
-2. Verify `enabled: true`
-3. Reduce `min_hot_versions`
-4. Decrease `age_threshold`
-5. Increase `batch_size`
-
-### Redb Errors
-
-**"Failed to open Redb database"**
-- Check directory permissions
-- Ensure parent path exists
-- Check for lock files from crashed instances
-
-**"Database corrupted"**
-- Database file may be corrupted
-- Use the compact() method to attempt recovery
-- If persistent, delete and recreate the database
-
-## API Reference
-
-### HistoricalStorage Integration
-
-```rust
-impl HistoricalStorage {
-    /// Configure tiered storage
-    pub fn set_tiered_storage(&mut self, tiered: Arc<TieredStorage>);
-
-    /// Get tiered storage instance
-    pub fn tiered_storage(&self) -> Option<&TieredStorage>;
-
-    /// Check if tiered storage is enabled
-    pub fn has_tiered_storage(&self) -> bool;
-
-    /// Get version from any tier
-    pub fn get_node_version_tiered(&self, id: VersionId) -> Result<Option<Arc<NodeVersion>>>;
-    pub fn get_edge_version_tiered(&self, id: VersionId) -> Result<Option<Arc<EdgeVersion>>>;
-
-    /// Trigger migration
-    pub fn migrate_to_cold(&mut self, service: &super::migration::MigrationService) -> Result<usize>;
-
-    /// Hot tier stats
-    pub fn hot_version_count(&self) -> usize;
-    pub fn hot_memory_usage(&self) -> usize;
-}
-```
-
-### TieredStorage
-
-```rust
-impl TieredStorage {
-    /// Create with config
-    pub fn new(config: TieredStorageConfig, cold: Arc<RedbColdStorage>) -> Self;
-
-    /// Create with defaults
-    pub fn with_default_config(cold: Arc<RedbColdStorage>) -> Self;
-
-    /// Get cold storage backend
-    pub fn cold_storage(&self) -> &RedbColdStorage;
-
-    /// Version access
-    pub fn get_node_version_cold(&self, id: VersionId) -> Result<Option<Arc<NodeVersion>>>;
-    pub fn get_edge_version_cold(&self, id: VersionId) -> Result<Option<Arc<EdgeVersion>>>;
-
-    /// Record hot hit (for metrics)
-    pub fn record_hot_hit(&self);
-
-    /// Get metrics
-    pub fn metrics(&self) -> TieredStorageMetrics;
-    pub fn cold_stats(&self) -> ColdStorageStats;
-
-    /// Storage operations
-    pub fn store_node_version(&self, version: &NodeVersion) -> Result<()>;
-    pub fn store_node_versions_batch(&self, versions: &[NodeVersion]) -> Result<()>;
-    pub fn flush(&self) -> Result<()>;
-}
-```
+**"Failed to open Redb database".** Check that the directory exists and that the
+process can write to it.
 
 ## See Also
 
+- [ADR-0089: Old History Moves From Memory to the Cold Tier](../adr/0089-history-flush-to-cold-tier.md)
 - [ADR-0013: Tiered Storage Architecture](../adr/0013-tiered-storage-architecture.md)
 - [Index Persistence Guide](index-persistence-guide.md)
 - [Configuration Reference](../CONFIGURATION.md)

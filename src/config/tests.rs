@@ -888,3 +888,100 @@ fn queries_use_all_cores_unless_the_config_says_no() {
         assert_eq!(parsed.query_parallelism, QueryParallelism::Auto);
     }
 }
+
+#[test]
+fn cold_storage_in_a_data_dir_is_valid_and_flushes_in_the_background() {
+    let mut config = HistoricalConfig::default();
+    assert!(config.auto_flush);
+    config.enable_cold_storage_in("data");
+    let path = std::path::Path::new("data").join("cold.redb");
+    assert_eq!(config.cold_storage_path, Some(path));
+    config.validate().unwrap();
+}
+
+#[test]
+fn a_flush_setting_that_cannot_work_is_refused() {
+    let base = || {
+        let mut config = HistoricalConfig::default();
+        config.enable_cold_storage_in("data");
+        config
+    };
+    let refused = |change: fn(&mut HistoricalConfig), names: &str| {
+        let mut config = base();
+        change(&mut config);
+        let problem = config.validate().unwrap_err().to_string();
+        assert!(problem.contains(names), "{problem}");
+        config
+    };
+    let zero = std::time::Duration::ZERO;
+    refused(|c| c.flush_batch_size = 0, "flush_batch_size");
+    let mut no_interval = refused(
+        |c| c.flush_interval = std::time::Duration::ZERO,
+        "flush_interval",
+    );
+    let mut no_versions = refused(|c| c.max_hot_versions = 0, "max_hot_versions");
+    refused(|c| c.cold_storage_path = None, "cold_storage_path");
+
+    // The settings of the background flush do not matter without it.
+    no_interval.auto_flush = false;
+    no_versions.auto_flush = false;
+    no_interval.validate().unwrap();
+    no_versions.validate().unwrap();
+    // Nor does any of them without cold storage.
+    let off = HistoricalConfig {
+        flush_batch_size: 0,
+        flush_interval: zero,
+        ..HistoricalConfig::default()
+    };
+    off.validate().unwrap();
+}
+
+#[test]
+fn the_builder_sets_the_flush_options() {
+    let second = std::time::Duration::from_secs(1);
+    let config = HistoricalConfigBuilder::new()
+        .enable_cold_storage(true)
+        .cold_storage_path("cold.redb")
+        .auto_flush(false)
+        .flush_interval(second)
+        .flush_batch_size(7)
+        .max_hot_history_bytes(1 << 20)
+        .build();
+    assert!(!config.auto_flush);
+    assert_eq!(config.flush_interval, second);
+    assert_eq!(config.flush_batch_size, 7);
+    assert_eq!(config.max_hot_history_bytes, Some(1 << 20));
+}
+
+#[cfg(feature = "config-toml")]
+#[test]
+fn a_toml_file_sets_the_history_flush() {
+    let config = AletheiaDBConfig::from_toml_str(
+        r#"
+        [historical]
+        enable_cold_storage = true
+        cold_storage_path = "data/cold.redb"
+        auto_flush = true
+        flush_interval = { secs = 30, nanos = 0 }
+        flush_batch_size = 500
+        migration_age_threshold = { secs = 86400, nanos = 0 }
+        max_hot_versions = 5
+        max_hot_history_bytes = 268435456
+        "#,
+    )
+    .unwrap();
+    let historical = config.historical;
+    historical.validate().unwrap();
+    assert!(historical.auto_flush);
+    assert_eq!(
+        historical.flush_interval,
+        std::time::Duration::from_secs(30)
+    );
+    assert_eq!(historical.flush_batch_size, 500);
+    assert_eq!(
+        historical.migration_age_threshold,
+        std::time::Duration::from_hours(24)
+    );
+    assert_eq!(historical.max_hot_versions, 5);
+    assert_eq!(historical.max_hot_history_bytes, Some(268_435_456));
+}

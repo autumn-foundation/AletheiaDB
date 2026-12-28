@@ -13,8 +13,7 @@ use super::error::Result;
 use super::formats::IndexManifest;
 use super::manifest::{load_manifest_with_keyring, save_manifest_with_keyring};
 use super::strings::{
-    FileSpace, InternerRemap, load_string_interner_with_keyring, restore_string_interner,
-    save_string_table_with_keyring,
+    FileSpace, InternerRemap, load_string_interner_with_keyring, save_string_table_with_keyring,
 };
 use crate::encryption::cipher::Cipher;
 
@@ -278,7 +277,8 @@ impl IndexPersistenceManager {
     /// - Failed to load or restore string interner
     /// - Failed to load manifest (if it exists)
     pub fn load_manifest_and_strings(&self) -> Result<IndexManifest> {
-        let (manifest, _remap) = self.load_manifest_and_strings_with_remap()?;
+        let (manifest, remap) = self.load_manifest_and_strings_with_remap()?;
+        remap.intern_all();
         Ok(manifest)
     }
 
@@ -305,15 +305,15 @@ impl IndexPersistenceManager {
         let interner_path = self.interner_path();
         let (interner_was_loaded, remap) = if interner_path.exists() {
             // Decrypt the persisted interner with the configured index cipher
-            // (Issue #481); `restore_string_interner` returns the file-id ->
-            // live-id remap (Issue #3490) the caller threads through the graph /
-            // temporal index data.
+            // (Issue #481). The caller threads the file-id -> live-id remap
+            // (Issue #3490) through the graph / temporal index data, and that
+            // interns the names.
             let interner_data =
                 load_string_interner_with_keyring(&interner_path, self.keyring().as_ref())?;
-            let remap = restore_string_interner(&interner_data)?;
+            let remap = InternerRemap::from_file(interner_data.strings);
             // Later saves keep each string at its file position, so the
             // index files on disk keep their meaning (Issue #4021).
-            self.file_space.lock().seed(&interner_data.strings);
+            self.file_space.lock().settle(&remap, false);
             (true, remap)
         } else {
             (false, InternerRemap::identity())
@@ -352,6 +352,16 @@ impl IndexPersistenceManager {
         let manifest = load_manifest_with_keyring(&manifest_path, self.keyring().as_ref())?;
 
         Ok((manifest, remap))
+    }
+
+    /// Records that the index files of the directory went through `remap`.
+    ///
+    /// With `all_loaded`, strings that none of them uses leave the table of the
+    /// directory. See [`FileSpace::settle`].
+    pub(crate) fn settle_strings(&self, remap: &InternerRemap, all_loaded: bool) {
+        if !remap.is_identity() {
+            self.file_space.lock().settle(remap, all_loaded);
+        }
     }
 
     /// The LSN of the manifest on disk, before anything else is loaded.
@@ -424,7 +434,7 @@ impl IndexPersistenceManager {
             load_string_interner_with_keyring(&self.interner_path(), self.keyring().as_ref())
                 .map(|data| data.strings)
                 .unwrap_or_default();
-        space.seed(strings);
+        space.seed(strings.into_iter().map(Arc::from));
     }
 }
 

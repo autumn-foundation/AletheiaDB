@@ -1109,6 +1109,7 @@ impl AletheiaDB {
         if report.is_some()
             && let Some(tiered) = self.historical.read().tiered_storage_arc()
         {
+            let _paused = self.pause_history_flush();
             finalize_resumed_cold_rotation(&manager, &enc_cfg, tiered.cold_storage())?;
         }
         // Subject-keyring layer (Slice 5): the LAST layer to settle — finish any
@@ -1376,6 +1377,9 @@ impl AletheiaDB {
         if !cold.is_encrypted() {
             return Ok(());
         }
+        // A flush that runs now could store a value under the old key after the
+        // pass below has gone past it.
+        let _paused = self.pause_history_flush();
         cold.install_cold_generation(new_key_version, new_cold_cipher)?;
         cold.reencrypt_cold_values(new_key_version)?;
         cold.retire_cold_generations(new_key_version)?;
@@ -3377,13 +3381,59 @@ pub fn finalize_resumed_wal_rotation(
     Ok(())
 }
 
+/// Install the new cold DEK generation of a pending rotation, so that the cold
+/// store reads the values of both generations. A no-op when no rotation has cold
+/// work to do.
+///
+/// Idempotent: a re-run replaces the same-version generation. The old generation
+/// is the cold store's provisioned single generation, still live for reading
+/// old-DEK values.
+///
+/// # Errors
+///
+/// Returns an error if the recorded new key source cannot be sourced.
+pub(crate) fn install_pending_cold_generation(
+    manager: &Arc<IndexPersistenceManager>,
+    enc_cfg: &EncryptionConfig,
+    cold: &RedbColdStorage,
+) -> Result<()> {
+    pending_cold_rotation(manager, enc_cfg, cold).map(|_| ())
+}
+
+/// [`install_pending_cold_generation`]. Returns the ledger if the rotation still
+/// has cold work to do.
+fn pending_cold_rotation(
+    manager: &Arc<IndexPersistenceManager>,
+    enc_cfg: &EncryptionConfig,
+    cold: &RedbColdStorage,
+) -> Result<Option<RotationLedger>> {
+    let Some(ledger) = read_rotation_state(manager)? else {
+        return Ok(None);
+    };
+    let is_key_change = matches!(
+        ledger.direction,
+        RotationDirection::Enable | RotationDirection::Disable
+    );
+    if is_key_change || !matches!(ledger.cold, LayerStatus::Pending) || !cold.is_encrypted() {
+        return Ok(None);
+    }
+    let new_cold_dek = derive_cold_dek(
+        load_mek_checked(&ledger, enc_cfg.key_derivation)?,
+        enc_cfg.key_derivation,
+    )
+    .map_err(rotation_err)?;
+    let new_cold_cipher: Arc<dyn Cipher> =
+        Arc::from(create_cipher(enc_cfg.algorithm, &new_cold_dek));
+    cold.install_cold_generation(ledger.new_version, new_cold_cipher)?;
+    Ok(Some(ledger))
+}
+
 /// Finalize a startup-resumed COLD (redb) key rotation (Issue #3617 PR3),
 /// completing the transactional bulk re-encrypt and clearing the ledger.
 ///
-/// The cold store is constructed on the durable `open()` path AFTER
-/// [`resume_pending_rotation`] and [`finalize_resumed_wal_rotation`] have run
-/// (index + WAL are re-keyed before the cold tier is wired), so cold is the LAST
-/// layer to settle and this function performs the final ledger clear. It is
+/// The durable `open()` path calls this AFTER [`resume_pending_rotation`] and
+/// [`finalize_resumed_wal_rotation`] have run (index + WAL are re-keyed first),
+/// so cold is the LAST layer to settle and this function performs the final ledger clear. It is
 /// idempotent and resumable:
 ///
 /// 1. re-derive + install the new cold DEK generation (the old generation is
@@ -3426,33 +3476,9 @@ pub fn finalize_resumed_cold_rotation(
     enc_cfg: &EncryptionConfig,
     cold: &RedbColdStorage,
 ) -> Result<()> {
-    let Some(ledger) = read_rotation_state(manager)? else {
+    let Some(ledger) = pending_cold_rotation(manager, enc_cfg, cold)? else {
         return Ok(());
     };
-    if matches!(
-        ledger.direction,
-        RotationDirection::Enable | RotationDirection::Disable
-    ) {
-        return Ok(());
-    }
-    if !matches!(ledger.cold, LayerStatus::Pending) {
-        return Ok(());
-    }
-    if !cold.is_encrypted() {
-        return Ok(());
-    }
-
-    // Re-derive + install the new cold generation (idempotent: a re-run replaces
-    // the same-version generation). The old generation is the cold store's
-    // provisioned single generation, still live for reading old-DEK values.
-    let new_cold_dek = derive_cold_dek(
-        load_mek_checked(&ledger, enc_cfg.key_derivation)?,
-        enc_cfg.key_derivation,
-    )
-    .map_err(rotation_err)?;
-    let new_cold_cipher: Arc<dyn Cipher> =
-        Arc::from(create_cipher(enc_cfg.algorithm, &new_cold_dek));
-    cold.install_cold_generation(ledger.new_version, new_cold_cipher)?;
 
     // Resume the bulk re-encrypt from the redb cursor (skips already-wrapped
     // values), retire the old generation, then complete + clear the ledger —

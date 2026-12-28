@@ -24,13 +24,14 @@ use crate::core::{GLOBAL_INTERNER, InternedString};
 use bitcode::Encode;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::error::{IndexPersistenceError, Result};
 use super::formats::{
     GraphIndexData, PersistedPropertyMap, PersistedPropertyValue, PersistedVersionType,
     StringInternerData, TemporalAdjacencyData, TemporalIndexData,
 };
+use super::texts::{TextTable, is_text_id};
 use super::{INTERNER_MAGIC, MANIFEST_VERSION};
 use crate::encryption::cipher::Cipher;
 
@@ -102,12 +103,62 @@ const UNMAPPABLE_FILE_ID: u32 = u32::MAX;
 ///
 /// An [`InternerRemap::identity`] variant (used when no interner file was
 /// loaded) passes ids through unchanged, exactly reproducing legacy behavior.
+///
+/// # Only names go in the live interner (ADR-0089)
+///
+/// The remap of an open (`InternerRemap::from_file`) interns a string of the
+/// file when the first label or property key uses it. The text of a string
+/// *property* goes in the text table of the loaded data. A file of version 4 or
+/// older has such text in the interner file; there it would stay in memory for
+/// good.
 #[derive(Debug, Clone, Default)]
 pub struct InternerRemap {
-    /// `mapping[file_position]` == the live [`InternedString`] the saved string
-    /// at that position resolves to in this process. `None` == identity remap
-    /// (no translation; every id passes through unchanged).
-    mapping: Option<Vec<InternedString>>,
+    kind: RemapKind,
+}
+
+/// How an [`InternerRemap`] finds the live id.
+#[derive(Debug, Clone, Default)]
+enum RemapKind {
+    /// Each id stays as it is.
+    #[default]
+    Identity,
+    /// `ids[persisted id]` is the live id.
+    Ids(Vec<InternedString>),
+    /// The strings of an interner file, interned on first use.
+    File(Vec<FileString>),
+}
+
+/// One string of an interner file.
+#[derive(Debug, Clone)]
+struct FileString {
+    text: Arc<str>,
+    /// The live id, once a label or a property key used the string.
+    live: OnceLock<InternedString>,
+    /// Set once a string property used the string.
+    is_value: OnceLock<()>,
+}
+
+impl FileString {
+    fn live(&self) -> InternedString {
+        // `intern_unchecked`: see `restore_string_interner`.
+        *self
+            .live
+            .get_or_init(|| GLOBAL_INTERNER.intern_unchecked(&self.text))
+    }
+
+    /// Whether loaded index data used the string.
+    fn is_used(&self) -> bool {
+        self.live.get().is_some() || self.is_value.get().is_some()
+    }
+}
+
+/// What an id in index data stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdUse {
+    /// A label or a property key.
+    Name,
+    /// The text of a string property.
+    Value,
 }
 
 impl InternerRemap {
@@ -117,17 +168,45 @@ impl InternerRemap {
     /// first run, or best-effort recovery where the interner file is absent),
     /// preserving the exact pre-#3490 behavior for those paths.
     pub fn identity() -> Self {
-        Self { mapping: None }
+        Self::default()
     }
 
-    /// Build a remap from the saved strings, in file order.
-    ///
-    /// `positions[i]` is the live id that the string at file position `i`
-    /// resolves to after being interned into the current [`GLOBAL_INTERNER`].
+    /// Build a remap from the live ids, in the order of the persisted ids.
     fn from_positions(positions: Vec<InternedString>) -> Self {
         Self {
-            mapping: Some(positions),
+            kind: RemapKind::Ids(positions),
         }
+    }
+
+    /// Build a remap for the strings of an interner file, in file order. It
+    /// interns none of them yet.
+    pub(crate) fn from_file(strings: Vec<String>) -> Self {
+        let strings = strings.into_iter().map(|text| FileString {
+            text: Arc::from(text),
+            live: OnceLock::new(),
+            is_value: OnceLock::new(),
+        });
+        Self {
+            kind: RemapKind::File(strings.collect()),
+        }
+    }
+
+    /// Intern each string of the file.
+    pub(crate) fn intern_all(&self) {
+        for string in self.file_strings() {
+            string.live();
+        }
+    }
+
+    fn file_strings(&self) -> &[FileString] {
+        match &self.kind {
+            RemapKind::File(strings) => strings,
+            RemapKind::Identity | RemapKind::Ids(_) => &[],
+        }
+    }
+
+    pub(super) fn is_identity(&self) -> bool {
+        matches!(self.kind, RemapKind::Identity)
     }
 
     /// Translate a persisted file-space interner id to its live id.
@@ -136,9 +215,10 @@ impl InternerRemap {
     /// points past the end of the saved interner file — genuine corruption).
     /// Identity remaps always return `Some` (the id verbatim).
     pub fn resolve(&self, file_id: u32) -> Option<InternedString> {
-        match &self.mapping {
-            None => Some(InternedString::from_raw(file_id)),
-            Some(positions) => positions.get(file_id as usize).copied(),
+        match &self.kind {
+            RemapKind::Identity => Some(InternedString::from_raw(file_id)),
+            RemapKind::Ids(ids) => ids.get(file_id as usize).copied(),
+            RemapKind::File(strings) => strings.get(file_id as usize).map(FileString::live),
         }
     }
 
@@ -151,6 +231,24 @@ impl InternerRemap {
             .unwrap_or(UNMAPPABLE_FILE_ID)
     }
 
+    /// Translate the id of a string property.
+    ///
+    /// An id of the text table stays. The text of a string of an interner file
+    /// moves to `texts`.
+    fn remap_value(&self, id: u32, texts: &mut TextTable) -> u32 {
+        if is_text_id(id) {
+            return id;
+        }
+        let RemapKind::File(strings) = &self.kind else {
+            return self.remap_id(id);
+        };
+        let Some(string) = strings.get(id as usize) else {
+            return UNMAPPABLE_FILE_ID;
+        };
+        string.is_value.get_or_init(|| ());
+        texts.id_of(&string.text).unwrap_or(UNMAPPABLE_FILE_ID)
+    }
+
     /// Rewrite every persisted interner id in a loaded [`GraphIndexData`] in
     /// place, so the existing restore path (which resolves ids against the live
     /// interner) sees live ids. Covers node/edge labels and node/edge property
@@ -158,10 +256,17 @@ impl InternerRemap {
     ///
     /// An identity remap leaves the data byte-for-byte unchanged.
     pub fn remap_graph_index_data(&self, data: &mut GraphIndexData) {
-        if self.mapping.is_none() {
+        if self.is_identity() {
             return;
         }
-        for_each_graph_id(data, |id| *id = self.remap_id(*id));
+        let mut texts = TextTable::from_file(std::mem::take(&mut data.texts));
+        for_each_graph_id(data, |id_use, id| {
+            *id = match id_use {
+                IdUse::Name => self.remap_id(*id),
+                IdUse::Value => self.remap_value(*id, &mut texts),
+            };
+        });
+        data.texts = texts.into_file();
     }
 
     /// Rewrite every persisted interner id in a loaded [`TemporalIndexData`] in
@@ -171,10 +276,17 @@ impl InternerRemap {
     ///
     /// An identity remap leaves the data byte-for-byte unchanged.
     pub fn remap_temporal_index_data(&self, data: &mut TemporalIndexData) {
-        if self.mapping.is_none() {
+        if self.is_identity() {
             return;
         }
-        for_each_temporal_id(data, |id| *id = self.remap_id(*id));
+        let mut texts = TextTable::from_file(std::mem::take(&mut data.texts));
+        for_each_temporal_id(data, |id_use, id| {
+            *id = match id_use {
+                IdUse::Name => self.remap_id(*id),
+                IdUse::Value => self.remap_value(*id, &mut texts),
+            };
+        });
+        data.texts = texts.into_file();
     }
 
     /// Rewrite every persisted edge-type interner id in a loaded
@@ -191,7 +303,7 @@ impl InternerRemap {
     ///
     /// An identity remap leaves the data byte-for-byte unchanged.
     pub fn remap_temporal_adjacency_data(&self, data: &mut TemporalAdjacencyData) {
-        if self.mapping.is_none() {
+        if self.is_identity() {
             return;
         }
         for node_entry in data.outgoing.iter_mut() {
@@ -202,59 +314,63 @@ impl InternerRemap {
     }
 }
 
-/// Call `f` on every interner id embedded in a persisted property map:
-/// each property key and each `String` value.
-fn for_each_property_map_id(map: &mut PersistedPropertyMap, f: &mut impl FnMut(&mut u32)) {
+/// Call `f` on every string id embedded in a persisted property map: each
+/// property key and each `String` value.
+fn for_each_property_map_id(map: &mut PersistedPropertyMap, f: &mut impl FnMut(IdUse, &mut u32)) {
     for (key_idx, value) in map.entries.iter_mut() {
-        f(key_idx);
+        f(IdUse::Name, key_idx);
         if let PersistedPropertyValue::String(value_idx) = value {
-            f(value_idx);
+            f(IdUse::Value, value_idx);
         }
     }
 }
 
-/// Call `f` on every interner id in a [`GraphIndexData`]: node/edge labels and
-/// node/edge property maps (keys + string values).
+/// Call `f` on every string id in graph data: node/edge labels and node/edge
+/// property maps (keys + string values).
 ///
-/// This is the one list of where graph data stores interner ids. The remap
+/// This is the one list of where graph data stores string ids. The remap
 /// and the backup's string table (`src/storage/backup.rs`) both walk it, so a
 /// new id-bearing field added here reaches both.
-pub(crate) fn for_each_graph_id(data: &mut GraphIndexData, mut f: impl FnMut(&mut u32)) {
-    for node in data.nodes.iter_mut() {
-        f(&mut node.label_idx);
+pub(crate) fn for_each_graph_id(data: &mut GraphIndexData, mut f: impl FnMut(IdUse, &mut u32)) {
+    for node in &mut data.nodes {
+        f(IdUse::Name, &mut node.label_idx);
         for_each_property_map_id(&mut node.properties, &mut f);
     }
-    for edge in data.edges.iter_mut() {
-        f(&mut edge.label_idx);
+    for edge in &mut data.edges {
+        f(IdUse::Name, &mut edge.label_idx);
         for_each_property_map_id(&mut edge.properties, &mut f);
     }
 }
 
-/// Call `f` on every interner id in a [`TemporalIndexData`]: node/edge version
+/// Call `f` on every string id in a [`TemporalIndexData`]: node/edge version
 /// labels, version property maps (keys + string values), the `removed_keys` of
 /// delta versions, and the anchor `full_state` property maps.
 ///
-/// The one list of where temporal data stores interner ids, shared like
+/// The one list of where temporal data stores string ids, shared like
 /// [`for_each_graph_id`].
-pub(crate) fn for_each_temporal_id(data: &mut TemporalIndexData, mut f: impl FnMut(&mut u32)) {
-    for version in data.node_versions.iter_mut() {
-        f(&mut version.label_idx);
-        for_each_property_map_id(&mut version.properties, &mut f);
-        if let PersistedVersionType::Delta { removed_keys, .. } = &mut version.version_type {
-            removed_keys.iter_mut().for_each(&mut f);
+pub(crate) fn for_each_temporal_id(
+    data: &mut TemporalIndexData,
+    mut f: impl FnMut(IdUse, &mut u32),
+) {
+    let mut version = |label: &mut u32,
+                       properties: &mut PersistedPropertyMap,
+                       version_type: &mut PersistedVersionType| {
+        f(IdUse::Name, label);
+        for_each_property_map_id(properties, &mut f);
+        if let PersistedVersionType::Delta { removed_keys, .. } = version_type {
+            removed_keys.iter_mut().for_each(|key| f(IdUse::Name, key));
         }
+    };
+    for v in &mut data.node_versions {
+        version(&mut v.label_idx, &mut v.properties, &mut v.version_type);
     }
-    for version in data.edge_versions.iter_mut() {
-        f(&mut version.label_idx);
-        for_each_property_map_id(&mut version.properties, &mut f);
-        if let PersistedVersionType::Delta { removed_keys, .. } = &mut version.version_type {
-            removed_keys.iter_mut().for_each(&mut f);
-        }
+    for v in &mut data.edge_versions {
+        version(&mut v.label_idx, &mut v.properties, &mut v.version_type);
     }
-    for anchor in data.node_anchors.iter_mut() {
+    for anchor in &mut data.node_anchors {
         for_each_property_map_id(&mut anchor.full_state, &mut f);
     }
-    for anchor in data.edge_anchors.iter_mut() {
+    for anchor in &mut data.edge_anchors {
         for_each_property_map_id(&mut anchor.full_state, &mut f);
     }
 }
@@ -279,12 +395,15 @@ pub(crate) struct StringTable<'a> {
 /// file is saved on its own schedule. So a directory never saves live ids.
 /// It saves file ids: positions in this table.
 ///
-/// The table only grows. A save keeps every string at its position and
+/// No string moves in the table. A save keeps every string at its position and
 /// appends the live strings that it lacks. An index file that an earlier
 /// process saved therefore still resolves through a table that a later
 /// process saved. Before this table, the background worker saved the
 /// interner in the live order of the new process. An older graph or temporal
 /// file then resolved its ids to other strings after the next restart.
+///
+/// An open that loaded each index file empties the positions that none of them
+/// uses ([`FileSpace::settle`]).
 #[derive(Debug, Default)]
 pub(crate) struct FileSpace {
     /// Whether the table holds the file of the directory (or knows that
@@ -308,19 +427,33 @@ impl FileSpace {
     ///
     /// A string that the live interner holds shares its text, so a table of
     /// a restored directory costs pointers, not a second copy of each string.
-    pub(crate) fn seed<S: AsRef<str>>(&mut self, strings: impl IntoIterator<Item = S>) {
+    pub(crate) fn seed(&mut self, strings: impl IntoIterator<Item = Arc<str>>) {
         self.strings.clear();
         self.ids.clear();
         for string in strings {
-            let string = string.as_ref();
-            self.push(
-                GLOBAL_INTERNER
-                    .shared(string)
-                    .unwrap_or_else(|| Arc::from(string)),
-            );
+            self.push(GLOBAL_INTERNER.shared(&string).unwrap_or(string));
         }
         self.seeded = true;
         self.unsaved = false;
+    }
+
+    /// Replaces the table with the strings of `remap`, once the index files of
+    /// the directory went through it.
+    ///
+    /// With `all_loaded`, a string that no index file uses becomes an empty
+    /// string, so its text leaves the memory now and the file at the next save.
+    /// This is the text of string properties in a directory that an
+    /// older version wrote (ADR-0089). Without `all_loaded`, a file that did not load
+    /// can still need any of them.
+    ///
+    /// A string stays while a file on disk uses it, also as a value. A crash
+    /// before the next save of that file then loses nothing.
+    pub(crate) fn settle(&mut self, remap: &InternerRemap, all_loaded: bool) {
+        let empty: Arc<str> = Arc::from("");
+        self.seed(remap.file_strings().iter().map(|string| {
+            let keep = !all_loaded || string.is_used();
+            Arc::clone(if keep { &string.text } else { &empty })
+        }));
     }
 
     /// Appends `string` at the next position. A string that the table holds

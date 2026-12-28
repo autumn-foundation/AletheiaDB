@@ -57,10 +57,11 @@ jobs:
   # One mutant costs about 8.5 min on a hosted runner (~7 min incremental
   # rebuild + ~1 min nextest), so one job fits only ~12 mutants in its time
   # limit. The plan job lists the diff's mutants and sizes a shard matrix
-  # (PR_MUTANTS_PER_SHARD each, at most PR_MAX_SHARDS). The shard jobs run
-  # round-robin shards. The gate job (check name "Mutants (PR diff)") sums
+  # (PR_MUTANTS_PER_SHARD each, at most PR_MAX_SHARDS). A larger diff gets an
+  # even sample of its mutants, and the plan and the gate report say how many
+  # were skipped. The shard jobs run round-robin shards. The gate job (check name "Mutants (PR diff)") sums
   # every shard and enforces the threshold. A missing, failed, or empty
-  # shard fails the gate: part of the diff was never tested.
+  # shard fails the gate: part of the plan was never tested.
   mutants-pr-plan:
     name: Mutants (PR diff plan)
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'diff')
@@ -68,6 +69,8 @@ jobs:
     timeout-minutes: 20
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
+      of: ${{ steps.plan.outputs.of }}
+      skipped: ${{ steps.plan.outputs.skipped }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - name: Checkout code
@@ -143,7 +146,7 @@ jobs:
       # fails this step. A shard that drew no mutants writes empty outcome
       # files so the gate can tell it from a crash.
       - name: Run mutation tests on diff (shard ${{ matrix.shard }})
-        run: cargo xtask mutants shard --index ${{ matrix.shard }} --of ${{ needs.mutants-pr-plan.outputs.shards }}
+        run: cargo xtask mutants shard --index ${{ matrix.shard }} --of ${{ needs.mutants-pr-plan.outputs.of }}
 
       - name: Upload shard results
         if: always()
@@ -191,7 +194,7 @@ jobs:
 
       - name: Enforce mutation-score gate
         if: needs.mutants-pr-plan.outputs.shards != '0'
-        run: cargo xtask mutants gate --shards-dir pr-shards --expected-shards ${{ needs.mutants-pr-plan.outputs.shards }}
+        run: cargo xtask mutants gate --shards-dir pr-shards --expected-shards ${{ needs.mutants-pr-plan.outputs.shards }} --skipped ${{ needs.mutants-pr-plan.outputs.skipped }}
 
   # ── Weekly rotating sample: JOBS_PER_WEEK of TOTAL_SHARDS shards ───────
   #

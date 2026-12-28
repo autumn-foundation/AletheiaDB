@@ -30,6 +30,13 @@
 //! batch logs, and a database written before Issue #3967 can log one id two
 //! times. History keeps one version per id (Issue #4072), so replay records
 //! such an operation under a new id. It never drops the operation.
+//!
+//! # The cold tier
+//!
+//! A version that replay looks for can be in the cold tier. The cold tier can
+//! also hold a version that the snapshot does not have, from a flush after the
+//! snapshot. Replay makes that version again, with the same id, and the new hot
+//! copy wins (`HistoricalStorage::linked_node_version`, ADR-0089).
 
 use super::{
     bump_next_version_id, live_structural_edge_head, live_structural_node_head,
@@ -246,9 +253,10 @@ impl<'a> Replayer<'a> {
             Some(vid) => vid,
             None => {
                 let current_id = current_node.as_ref().map(|node| node.current_version);
-                self.free_id([logged_id, current_id], |h, id| {
-                    h.get_node_version(id).is_some()
-                })?
+                self.free_id(
+                    [logged_id, current_id],
+                    HistoricalStorage::node_version_id_in_use,
+                )?
             }
         };
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
@@ -311,9 +319,10 @@ impl<'a> Replayer<'a> {
             Some(vid) => vid,
             None => {
                 let current_id = current_edge.as_ref().map(|edge| edge.current_version);
-                self.free_id([logged_id, current_id], |h, id| {
-                    h.get_edge_version(id).is_some()
-                })?
+                self.free_id(
+                    [logged_id, current_id],
+                    HistoricalStorage::edge_version_id_in_use,
+                )?
             }
         };
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
@@ -369,7 +378,7 @@ impl<'a> Replayer<'a> {
         logged: Logged,
         ts: Timestamp,
     ) -> Result<()> {
-        let (version_id, is_new) = match self.historical.get_node_version(version_id) {
+        let (version_id, is_new) = match self.historical.linked_node_version(version_id)? {
             None => (version_id, true),
             Some(held)
                 if held.node_id == node_id && held.temporal.transaction_time().start() == ts =>
@@ -385,7 +394,9 @@ impl<'a> Replayer<'a> {
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
 
         let reasserted = if is_new {
-            let plan = self.historical.plan_node_update(node_id, logged.valid_from);
+            let plan = self
+                .historical
+                .plan_node_update(node_id, logged.valid_from)?;
             let (carry_id, reassert_id) = self.mint_plan_ids(&plan)?;
             self.historical
                 .apply_node_update(
@@ -431,7 +442,7 @@ impl<'a> Replayer<'a> {
         logged: Logged,
         ts: Timestamp,
     ) -> Result<()> {
-        let (version_id, is_new) = match self.historical.get_edge_version(version_id) {
+        let (version_id, is_new) = match self.historical.linked_edge_version(version_id)? {
             None => (version_id, true),
             Some(held)
                 if held.edge_id == edge_id && held.temporal.transaction_time().start() == ts =>
@@ -459,7 +470,9 @@ impl<'a> Replayer<'a> {
         };
 
         let reasserted = if is_new {
-            let plan = self.historical.plan_edge_update(edge_id, logged.valid_from);
+            let plan = self
+                .historical
+                .plan_edge_update(edge_id, logged.valid_from)?;
             let (carry_id, reassert_id) = self.mint_plan_ids(&plan)?;
             self.historical
                 .apply_edge_update(
@@ -522,7 +535,7 @@ impl<'a> Replayer<'a> {
                 self.historical.close_all_node_slices(node_id, ts)?;
             }
             let tombstone_id =
-                self.closing_id(logged_id, |h, id| h.get_node_version(id).is_some())?;
+                self.closing_id(logged_id, HistoricalStorage::node_version_id_in_use)?;
             self.historical.add_node_version_with_provenance(
                 node_id,
                 tombstone_id,
@@ -563,7 +576,7 @@ impl<'a> Replayer<'a> {
                 self.historical.close_all_edge_slices(edge_id, ts)?;
             }
             let tombstone_id =
-                self.closing_id(logged_id, |h, id| h.get_edge_version(id).is_some())?;
+                self.closing_id(logged_id, HistoricalStorage::edge_version_id_in_use)?;
             self.historical.add_edge_version_with_provenance(
                 edge_id,
                 tombstone_id,
@@ -617,7 +630,7 @@ impl<'a> Replayer<'a> {
                     .close_node_version_transaction_time(head, ts)?;
             }
             let retraction_id =
-                self.closing_id(logged_id, |h, id| h.get_node_version(id).is_some())?;
+                self.closing_id(logged_id, HistoricalStorage::node_version_id_in_use)?;
             self.historical.add_retracted_node_version_with_provenance(
                 node_id,
                 retraction_id,
@@ -663,7 +676,7 @@ impl<'a> Replayer<'a> {
                     .close_edge_version_transaction_time(head, ts)?;
             }
             let retraction_id =
-                self.closing_id(logged_id, |h, id| h.get_edge_version(id).is_some())?;
+                self.closing_id(logged_id, HistoricalStorage::edge_version_id_in_use)?;
             self.historical.add_retracted_edge_version_with_provenance(
                 edge_id,
                 retraction_id,
@@ -690,8 +703,8 @@ impl<'a> Replayer<'a> {
         loop {
             let id = VersionId::new(raw)?;
             if !self.logged_ids.contains(&id)
-                && self.historical.get_node_version(id).is_none()
-                && self.historical.get_edge_version(id).is_none()
+                && !self.historical.node_version_id_in_use(id)
+                && !self.historical.edge_version_id_in_use(id)
             {
                 return Ok(id);
             }
@@ -848,7 +861,8 @@ fn find_node_update(
     ts: Timestamp,
 ) -> Result<Option<VersionId>> {
     let mut next = historical.get_current_node_version(node_id);
-    while let Some(version) = next.and_then(|vid| historical.get_node_version(vid)) {
+    while let Some(vid) = next {
+        let version = historical.get_node_version_any_tier(vid)?;
         let recorded = version.temporal.transaction_time().start();
         if recorded < ts {
             break;
@@ -874,7 +888,8 @@ fn find_edge_update(
     ts: Timestamp,
 ) -> Result<Option<VersionId>> {
     let mut next = historical.get_current_edge_version(edge_id);
-    while let Some(version) = next.and_then(|vid| historical.get_edge_version(vid)) {
+    while let Some(vid) = next {
+        let version = historical.get_edge_version_any_tier(vid)?;
         let recorded = version.temporal.transaction_time().start();
         if recorded < ts {
             break;

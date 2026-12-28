@@ -2721,3 +2721,61 @@ fn async_mode_batch_wider_than_the_stripe_wakes_the_flusher() {
     wal.flush().unwrap();
     assert_eq!(durable_lsns(&wal), (1..=10).collect::<Vec<u64>>());
 }
+
+/// `flush` leaves the entries of an async mode in the page cache.
+/// `flush_durable` must sync them, also when the ring is empty (ADR-0089).
+#[cfg(unix)]
+#[test]
+fn a_durable_flush_syncs_in_every_mode() {
+    for mode in [
+        DurabilityMode::Async {
+            flush_interval_ms: 60_000,
+        },
+        DurabilityMode::GroupCommit {
+            max_delay_ms: 10,
+            max_batch_size: 10,
+        },
+        DurabilityMode::Synchronous,
+    ] {
+        let dir = tempdir().unwrap();
+        let config = ConcurrentWalSystemConfig::new(dir.path()).with_durability_mode(mode);
+        let system = ConcurrentWalSystem::new(config).unwrap();
+        system.flush_durable().unwrap();
+        system.append(WalOperation::BeginTx { tx_id: 1 }).unwrap();
+        system.flush_durable().unwrap();
+        system.coordinator.break_fsync();
+        system.flush().unwrap();
+        assert!(system.flush_durable().is_err(), "{mode:?}");
+    }
+}
+
+/// An async mode seals a segment without a sync. A later `flush_durable` must
+/// sync the sealed segments too.
+#[cfg(unix)]
+#[test]
+fn a_durable_flush_syncs_the_sealed_segments() {
+    let dir = tempdir().unwrap();
+    let mut config =
+        ConcurrentWalSystemConfig::new(dir.path()).with_durability_mode(DurabilityMode::Async {
+            flush_interval_ms: 60_000,
+        });
+    config.segment_size = 64;
+    config.segments_to_retain = 100;
+    let system = ConcurrentWalSystem::new(config).unwrap();
+    for tx_id in 1..=20 {
+        system.append(WalOperation::BeginTx { tx_id }).unwrap();
+        system.flush().unwrap();
+    }
+    assert!(system.coordinator.current_segment_id() > 3);
+    // A directory cannot be opened for writing, so a sync of it fails.
+    let sealed = dir.path().join("000002.log");
+    std::fs::remove_file(&sealed).unwrap();
+    std::fs::create_dir(&sealed).unwrap();
+    assert!(system.flush_durable().is_err());
+    // A segment that truncation removed is no error.
+    std::fs::remove_dir(&sealed).unwrap();
+    system.flush_durable().unwrap();
+    // The segments are done, so the next call leaves them alone.
+    std::fs::create_dir(&sealed).unwrap();
+    system.flush_durable().unwrap();
+}

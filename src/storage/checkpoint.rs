@@ -59,7 +59,7 @@ use crate::storage::index_persistence::{
         GraphIndexData, GraphIndexManifestEntry, IndexManifest, StringInternerManifestEntry,
         TemporalIndexData, TemporalIndexManifestEntry,
     },
-    graph::restore_property_map,
+    graph::restore_property_map_from,
 };
 use crate::storage::redb_cold_storage::RedbColdStorage;
 use crate::storage::wal::LSN;
@@ -482,14 +482,9 @@ impl CheckpointManager {
 
         // 1. Extract graph + temporal data from the snapshots FIRST.
         //
-        // Issue #3490: extraction interns string property VALUES (a
-        // `PropertyValue::String` holds a plain `Arc<str>`, interned into
-        // GLOBAL_INTERNER only at persist time via `persist_property_value`),
-        // so it can mint NEW interner ids. The string interner file must
-        // therefore be saved AFTER extraction, or it would omit those ids and
-        // the load-time remap (#3490) would flag the persisted references as
-        // unmappable. This mirrors the `persist_graph_index` ordering
-        // ("Persist string interner AFTER graph conversion").
+        // The string interner file is saved after this, so that it has each
+        // label and property key that the data references. This mirrors
+        // `persist_graph_index`.
         let mut graph_data = self.extract_graph_data_from_snapshot(&current_snapshot)?;
         let mut temporal_data = self.extract_temporal_data_from_snapshot(&historical_snapshot)?;
 
@@ -890,10 +885,11 @@ impl CheckpointManager {
             EdgeAnchorEntry, NodeAnchorEntry, PersistedVersionType,
         };
         use crate::storage::index_persistence::temporal::{
-            convert_edge_version, convert_node_version, materialize_version_data_for_persistence,
-            needs_sparse_vector_materialization,
+            convert_edge_version_in, convert_node_version_in,
+            materialize_version_data_for_persistence, needs_sparse_vector_materialization,
         };
 
+        let mut texts = crate::storage::index_persistence::texts::TextTable::default();
         let mut node_versions = Vec::with_capacity(snapshot.node_version_count());
         let mut node_anchors = Vec::with_capacity(snapshot.node_version_count());
         let mut edge_versions = Vec::with_capacity(snapshot.edge_version_count());
@@ -928,7 +924,7 @@ impl CheckpointManager {
 
         // Extract node versions from snapshot (isolated from concurrent
         // writes). Entry conversion is delegated to the canonical
-        // `convert_node_version` so the checkpoint path persists exactly the
+        // `convert_node_version_in` so the checkpoint path persists exactly the
         // same shape as the index-persistence save path, including the
         // Issue #3387 tx-time closures and version chain links.
         for version_arc in snapshot.iter_node_versions() {
@@ -938,9 +934,9 @@ impl CheckpointManager {
                 let mut persisted = version.clone();
                 persisted.data = materialize_version_data_for_persistence(&version.data, &base)
                     .map_err(persistence_err)?;
-                convert_node_version(&persisted).map_err(persistence_err)?
+                convert_node_version_in(&persisted, &mut texts).map_err(persistence_err)?
             } else {
-                convert_node_version(version).map_err(persistence_err)?
+                convert_node_version_in(version, &mut texts).map_err(persistence_err)?
             };
             if matches!(entry.version_type, PersistedVersionType::Anchor) {
                 node_anchors.push(NodeAnchorEntry {
@@ -961,9 +957,9 @@ impl CheckpointManager {
                 let mut persisted = version.clone();
                 persisted.data = materialize_version_data_for_persistence(&version.data, &base)
                     .map_err(persistence_err)?;
-                convert_edge_version(&persisted).map_err(persistence_err)?
+                convert_edge_version_in(&persisted, &mut texts).map_err(persistence_err)?
             } else {
-                convert_edge_version(version).map_err(persistence_err)?
+                convert_edge_version_in(version, &mut texts).map_err(persistence_err)?
             };
             if matches!(entry.version_type, PersistedVersionType::Anchor) {
                 edge_anchors.push(EdgeAnchorEntry {
@@ -982,6 +978,7 @@ impl CheckpointManager {
             node_anchors,
             edge_versions,
             edge_anchors,
+            texts: texts.into_file(),
         })
     }
 
@@ -999,7 +996,7 @@ impl CheckpointManager {
     ///
     /// Issue #3490: `remap` translates persisted file-space interner ids
     /// (labels, property keys, string values) to live ids before the raw
-    /// resolution sites below (`InternedString::from_raw`, `restore_property_map`)
+    /// resolution sites below (`InternedString::from_raw`, `restore_property_map_from`)
     /// touch them; an identity remap is a no-op.
     fn load_current_storage(
         &self,
@@ -1036,7 +1033,8 @@ impl CheckpointManager {
                 let node_id = NodeId::new(persisted_node.id)?;
                 let label = InternedString::from_raw(persisted_node.label_idx);
                 let properties =
-                    restore_property_map(&persisted_node.properties).map_err(persistence_err)?;
+                    restore_property_map_from(&persisted_node.properties, &graph_data.texts)
+                        .map_err(persistence_err)?;
                 let version_id = VersionId::new(persisted_node.version_id)?;
                 max_version_id =
                     max_version_id.max(strip_structural_tag(persisted_node.version_id));
@@ -1052,7 +1050,8 @@ impl CheckpointManager {
                 let target = NodeId::new(persisted_edge.target_id)?;
                 let label = InternedString::from_raw(persisted_edge.label_idx);
                 let properties =
-                    restore_property_map(&persisted_edge.properties).map_err(persistence_err)?;
+                    restore_property_map_from(&persisted_edge.properties, &graph_data.texts)
+                        .map_err(persistence_err)?;
                 let version_id = VersionId::new(persisted_edge.version_id)?;
                 max_version_id =
                     max_version_id.max(strip_structural_tag(persisted_edge.version_id));

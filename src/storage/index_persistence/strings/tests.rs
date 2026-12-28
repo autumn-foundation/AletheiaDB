@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::index_persistence::formats::PersistedNode;
 use crc32fast::Hasher;
 use std::fs;
 use tempfile::tempdir;
@@ -340,7 +341,7 @@ fn file_space_keeps_positions_and_appends_live_strings() {
     let later = "file-space-test later";
     let mut space = FileSpace::default();
     assert!(!space.is_seeded());
-    space.seed([first, second]);
+    space.seed([first, second].map(Arc::from));
     assert!(space.is_seeded());
 
     GLOBAL_INTERNER.intern(later).expect("intern");
@@ -375,7 +376,7 @@ fn file_space_shares_the_text_of_the_live_interner() {
     let text = "file-space-test shared text";
     GLOBAL_INTERNER.intern(text).expect("intern");
     let mut space = FileSpace::default();
-    space.seed([text]);
+    space.seed([Arc::from(text)]);
 
     let live = GLOBAL_INTERNER.shared(text).expect("interned");
     assert!(Arc::ptr_eq(&space.strings[0], &live));
@@ -393,7 +394,7 @@ fn file_space_shares_the_text_of_the_live_interner() {
 #[test]
 fn a_borrowed_string_table_encodes_as_the_owned_one() {
     let mut space = FileSpace::default();
-    space.seed(["", "a", "file-space-test ünïcode", "a"]);
+    space.seed(["", "a", "file-space-test ünïcode", "a"].map(Arc::from));
     let table = space.data();
     let owned = StringInternerData {
         magic: INTERNER_MAGIC,
@@ -409,7 +410,7 @@ fn a_borrowed_string_table_encodes_as_the_owned_one() {
 #[test]
 fn file_space_maps_a_missing_live_id_to_the_unmappable_id() {
     let mut space = FileSpace::default();
-    space.seed(["file-space-test only"]);
+    space.seed([Arc::from("file-space-test only")]);
     GLOBAL_INTERNER
         .intern("file-space-test only")
         .expect("intern");
@@ -422,4 +423,110 @@ fn file_space_maps_a_missing_live_id_to_the_unmappable_id() {
         matches!(mapped, None | Some(UNMAPPABLE_FILE_ID)),
         "got {mapped:?}"
     );
+}
+
+/// A node with one string property, as a file without a text table holds it.
+fn node_with_value(label: u32, key: u32, value: u32) -> PersistedNode {
+    PersistedNode {
+        id: 1,
+        label_idx: label,
+        version_id: 1,
+        properties: PersistedPropertyMap {
+            entries: vec![(key, PersistedPropertyValue::String(value))],
+        },
+    }
+}
+
+/// Only labels and keys go in the live interner. The text of a property goes in
+/// the text table of the data.
+#[test]
+fn a_file_remap_interns_names_and_not_values() {
+    use crate::storage::index_persistence::graph::{
+        new_graph_index_data, restore_property_map_from,
+    };
+
+    let strings = [
+        "file-remap label",
+        "file-remap key",
+        "file-remap value",
+        "file-remap unused",
+    ];
+    let remap = InternerRemap::from_file(strings.map(String::from).to_vec());
+    let mut graph = new_graph_index_data();
+    graph.nodes.push(node_with_value(0, 1, 2));
+    remap.remap_graph_index_data(&mut graph);
+
+    let node = &graph.nodes[0];
+    let label = GLOBAL_INTERNER
+        .get_id(strings[0])
+        .expect("a label is interned");
+    assert_eq!(node.label_idx, label.as_u32());
+    let properties = restore_property_map_from(&node.properties, &graph.texts).unwrap();
+    assert_eq!(
+        properties.get(strings[1]).and_then(|value| value.as_str()),
+        Some(strings[2])
+    );
+    assert!(GLOBAL_INTERNER.get_id(strings[2]).is_none());
+    assert!(GLOBAL_INTERNER.get_id(strings[3]).is_none());
+
+    // A second pass, now with ids of the text table, changes no value.
+    let before = graph.nodes[0].properties.entries[0].1.clone();
+    InternerRemap::from_positions(vec![]).remap_graph_index_data(&mut graph);
+    assert_eq!(graph.nodes[0].properties.entries[0].1, before);
+
+    remap.intern_all();
+    assert!(GLOBAL_INTERNER.get_id(strings[3]).is_some());
+}
+
+/// A value id past the end of the file is corruption, also after the remap.
+#[test]
+fn a_file_remap_does_not_resolve_a_bad_value_id() {
+    use crate::storage::index_persistence::graph::{
+        new_graph_index_data, restore_property_map_from,
+    };
+
+    let remap = InternerRemap::from_file(vec!["bad-value label".into(), "bad-value key".into()]);
+    let mut graph = new_graph_index_data();
+    graph.nodes.push(node_with_value(0, 1, 7));
+    remap.remap_graph_index_data(&mut graph);
+    assert!(restore_property_map_from(&graph.nodes[0].properties, &graph.texts).is_err());
+}
+
+/// The strings that no index file uses leave the table. Their positions stay,
+/// and a string that comes back gets a new one.
+#[test]
+fn a_settled_file_space_drops_the_strings_that_no_file_uses() {
+    use crate::storage::index_persistence::graph::new_graph_index_data;
+
+    let strings = [
+        "settle label",
+        "settle old text",
+        "settle key",
+        "settle value",
+    ];
+    let remap = InternerRemap::from_file(strings.map(String::from).to_vec());
+    let mut graph = new_graph_index_data();
+    graph.nodes.push(node_with_value(0, 2, 3));
+    remap.remap_graph_index_data(&mut graph);
+
+    let mut space = FileSpace::default();
+    space.settle(&remap, false);
+    assert_eq!(space.data().strings, strings, "a file did not load");
+
+    space.settle(&remap, true);
+    // The file on disk still refers to the text of its property.
+    assert_eq!(
+        space.data().strings,
+        ["settle label", "", "settle key", "settle value"]
+    );
+
+    GLOBAL_INTERNER.intern(strings[1]).expect("intern");
+    space.extend_from_live();
+    let position = space
+        .data()
+        .strings
+        .iter()
+        .position(|string| *string == strings[1])
+        .expect("the string is back");
+    assert!(position >= strings.len());
 }

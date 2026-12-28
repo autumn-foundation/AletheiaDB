@@ -130,7 +130,7 @@ pub(crate) fn apply_node_write(
     // by the next slice, and after a backfill the open head is re-asserted so
     // current storage keeps the entity's actual current state. See
     // `storage::historical::slices` for the model.
-    let plan = historical.plan_node_update(node_id, valid_from);
+    let plan = historical.plan_node_update(node_id, valid_from)?;
     let (carry_id, reassert_id) = allocate_structural_ids(tx, &plan)?;
     let current_properties = properties.clone();
     let applied = historical.apply_node_update(
@@ -253,7 +253,7 @@ pub(crate) fn apply_edge_write(
     }
 
     // Update: append-only valid-time supersession, see `apply_node_write`.
-    let plan = historical.plan_edge_update(edge_id, valid_from);
+    let plan = historical.plan_edge_update(edge_id, valid_from)?;
     let (carry_id, reassert_id) = allocate_structural_ids(tx, &plan)?;
     let current_properties = properties.clone();
     let applied = historical.apply_edge_update(

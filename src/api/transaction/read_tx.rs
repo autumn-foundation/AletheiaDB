@@ -356,7 +356,7 @@ pub(super) fn node_at_snapshot(
         return Err(StorageError::NodeNotFound(id).into());
     };
     let version = historical
-        .get_node_version(vid)
+        .node_version_any_tier(vid)
         .ok_or(StorageError::VersionNotFound(vid))?;
     let properties = historical.reconstruct_node_properties(vid)?;
     // Historical versions do not record the creating transaction, so TxId(0);
@@ -383,7 +383,7 @@ pub(super) fn edge_at_snapshot(
         return Err(StorageError::EdgeNotFound(id).into());
     };
     let version = historical
-        .get_edge_version(vid)
+        .edge_version_any_tier(vid)
         .ok_or(StorageError::VersionNotFound(vid))?;
     let properties = historical.reconstruct_edge_properties(vid)?;
     let metadata = VersionMetadata::new(TxId::new(0), version.temporal.transaction_time().start());

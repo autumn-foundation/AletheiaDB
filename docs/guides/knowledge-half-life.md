@@ -228,7 +228,7 @@ rules and limits are in the [design plan](../plans/2026-12-27-volatility-shift.m
   share one Kaplan–Meier pass.
 - `as_of_transaction_time` pins the analysis clock so ages and censored
   durations are reproducible; otherwise the live wall clock is used.
-- Analysis scans hot-tier history; very large cohorts are bounded by
+- Analysis reads history in memory and on disk; very large cohorts are bounded by
   `with_max_entities`.
 
 ## See also

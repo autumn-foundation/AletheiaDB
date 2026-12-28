@@ -12,7 +12,7 @@
 //! # Semantics
 //!
 //! - **Coverage**: bounds are computed over every version recorded during
-//!   the current process lifetime, plus the hot-tier history restored at
+//!   the current process lifetime, plus the history restored at
 //!   startup — not just the current state. A fact written for 2019 and
 //!   later corrected still counts toward `earliest`. This is a calendar
 //!   *range*, not a current-state count.
@@ -170,7 +170,7 @@ impl AletheiaDB {
     /// # Coverage across restarts
     ///
     /// Bounds cover all history recorded during the current process lifetime
-    /// plus the hot-tier history restored at startup. On databases with
+    /// plus the history restored at startup. On databases with
     /// cold-storage migration enabled, history migrated to the cold tier is
     /// covered across restarts too (Issue #3389): the cold store persists its
     /// extent bounds and they are merged into the aggregate at startup, so a
@@ -206,16 +206,9 @@ impl AletheiaDB {
     /// so a caller can scope `AS OF` calibration to exactly the labels it
     /// queries.
     ///
-    /// The overall bounds are identical to [`temporal_extent`](Self::temporal_extent)
-    /// and, as of Issue #3389, reflect cold-migrated history across restarts.
-    /// The **per-label breakdown**, however, is computed from the historical
-    /// version store, which retains only versions **still resident in the hot
-    /// tier**: on databases with cold-storage migration enabled, versions
-    /// whose payload has been migrated to the cold tier are not attributed to
-    /// a label (the persisted cold bounds are aggregate-only, not per-label).
-    /// So after a restart a label's per-label bound can be narrower than the
-    /// overall bound if that label's older history lives only in cold. On a
-    /// hot-only database every per-label bound lies within the overall bounds.
+    /// The overall bounds are identical to [`temporal_extent`](Self::temporal_extent).
+    /// Both include the history in the cold tier, and every per-label bound lies
+    /// within the overall bounds.
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn temporal_extent_by_label(&self) -> Result<TemporalExtent> {
         // Take the historical read lock FIRST, then read the overall bounds
@@ -244,6 +237,12 @@ impl AletheiaDB {
                 .entry(version.label)
                 .or_default()
                 .observe(&version.temporal);
+        });
+        historical.visit_cold_node_labels(|label, seen| {
+            node_acc.entry(label).or_default().observe(seen);
+        });
+        historical.visit_cold_edge_labels(|label, seen| {
+            edge_acc.entry(label).or_default().observe(seen);
         });
         drop(historical);
 

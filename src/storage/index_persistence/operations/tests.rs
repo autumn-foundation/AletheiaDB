@@ -15,6 +15,7 @@ use crate::storage::index_persistence::formats::PersistedPropertyValue;
 use crate::storage::index_persistence::graph::load_graph_index;
 use crate::storage::index_persistence::strings::load_string_interner;
 use crate::storage::index_persistence::temporal::load_temporal_index;
+use crate::storage::index_persistence::texts::text_of;
 use crate::storage::index_persistence::tracker::PersistenceTracker;
 use parking_lot::RwLock;
 use std::sync::Arc;
@@ -622,7 +623,7 @@ fn test_load_indexes_startup_survives_unreadable_vector_directory() {
 }
 
 #[test]
-fn test_graph_persist_keeps_interner_consistent_with_graph_string_ids() {
+fn test_graph_persist_keeps_each_string_in_its_table() {
     let temp_dir = tempfile::tempdir().unwrap();
     let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
     let current = Arc::new(CurrentStorage::new());
@@ -655,28 +656,21 @@ fn test_graph_persist_keeps_interner_consistent_with_graph_string_ids() {
     let graph_data = load_graph_index(&manager.graph_path().join("adjacency.idx"))
         .expect("failed to load persisted graph index");
 
-    let persisted_string_id = graph_data
-        .nodes
-        .iter()
-        .flat_map(|node| node.properties.entries.iter())
-        .find_map(|(_, value)| match value {
-            PersistedPropertyValue::String(id) => Some(*id),
-            _ => None,
-        })
-        .expect("expected at least one persisted string property in graph index");
-
-    assert!(
-        (persisted_string_id as u64) < interner_data.string_count,
-        "graph index references string ID {} but interner contains only {} strings",
-        persisted_string_id,
-        interner_data.string_count
+    // The label and the key are in the string table, the text in the file itself.
+    let node = &graph_data.nodes[0];
+    let (key, value) = &node.properties.entries[0];
+    let name = |id: u32| interner_data.strings.get(id as usize).map(String::as_str);
+    assert_eq!(name(node.label_idx), Some("GraphPersistConsistency"));
+    assert_eq!(name(*key), Some("payload"));
+    let PersistedPropertyValue::String(text) = value else {
+        panic!("expected a string property, got {value:?}");
+    };
+    assert_eq!(
+        text_of(&graph_data.texts, *text).map(AsRef::as_ref),
+        Some(unique_value.as_str())
     );
-
-    let resolved = interner_data
-        .strings
-        .get(persisted_string_id as usize)
-        .expect("persisted string id should index into persisted interner");
-    assert_eq!(resolved, &unique_value);
+    assert!(!interner_data.strings.contains(&unique_value));
+    assert!(GLOBAL_INTERNER.get_id(&unique_value).is_none());
 }
 
 #[test]
@@ -728,7 +722,7 @@ fn test_persist_all_indexes_creates_manifest() {
 }
 
 #[test]
-fn test_temporal_persist_keeps_interner_consistent_with_temporal_string_ids() {
+fn test_temporal_persist_keeps_each_string_in_its_table() {
     let temp_dir = tempfile::tempdir().unwrap();
     let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
     let tracker = Arc::new(PersistenceTracker::new());
@@ -772,28 +766,21 @@ fn test_temporal_persist_keeps_interner_consistent_with_temporal_string_ids() {
     let temporal_data = load_temporal_index(&manager.temporal_path().join("versions.idx"))
         .expect("failed to load persisted temporal index");
 
-    let persisted_string_id = temporal_data
-        .node_versions
-        .iter()
-        .flat_map(|entry| entry.properties.entries.iter())
-        .find_map(|(_, value)| match value {
-            PersistedPropertyValue::String(id) => Some(*id),
-            _ => None,
-        })
-        .expect("expected at least one persisted string property in temporal index");
-
-    assert!(
-        (persisted_string_id as u64) < interner_data.string_count,
-        "temporal index references string ID {} but interner contains only {} strings",
-        persisted_string_id,
-        interner_data.string_count
+    // The label and the key are in the string table, the text in the file itself.
+    let entry = &temporal_data.node_versions[0];
+    let (key, value) = &entry.properties.entries[0];
+    let name = |id: u32| interner_data.strings.get(id as usize).map(String::as_str);
+    assert_eq!(name(entry.label_idx), Some("TemporalPersistConsistency"));
+    assert_eq!(name(*key), Some("payload"));
+    let PersistedPropertyValue::String(text) = value else {
+        panic!("expected a string property, got {value:?}");
+    };
+    assert_eq!(
+        text_of(&temporal_data.texts, *text).map(AsRef::as_ref),
+        Some(unique_value.as_str())
     );
-
-    let resolved = interner_data
-        .strings
-        .get(persisted_string_id as usize)
-        .expect("persisted string id should index into persisted interner");
-    assert_eq!(resolved, &unique_value);
+    assert!(!interner_data.strings.contains(&unique_value));
+    assert!(GLOBAL_INTERNER.get_id(&unique_value).is_none());
 }
 
 /// History with one node and one edge whose second version stores its
@@ -1310,6 +1297,7 @@ fn regression_3490_interner_remap_subprocess_helper() {
             next_version: None,
         }],
         edge_anchors: vec![],
+        texts: vec![],
     };
     save_temporal_index(
         &temporal_data,

@@ -92,7 +92,7 @@ fn pop(value: i64) -> PropertyMap {
         .build()
 }
 
-/// Move every version that may leave the hot tier to cold storage.
+/// Move every closed version to cold storage.
 fn migrate_all(db: &AletheiaDB, dir: &std::path::Path) -> usize {
     use crate::storage::migration::{MigrationPolicyBuilder, MigrationService};
     use crate::storage::redb_cold_storage::RedbColdStorage;
@@ -112,7 +112,7 @@ fn migrate_all(db: &AletheiaDB, dir: &std::path::Path) -> usize {
 }
 
 #[test]
-fn slices_stand_in_for_writes_in_cold_storage() {
+fn writes_in_cold_storage_are_replayed() {
     let db = AletheiaDB::new().expect("db");
     let id = db
         .create_node_with_options("City", pop(1), attributed(ts(100)))
@@ -126,8 +126,7 @@ fn slices_stand_in_for_writes_in_cold_storage() {
         db.update_edge_with_options(edge, pop(value), attributed(ts(valid_from)))
             .expect("update edge");
     }
-    // The create and the later value go cold. The backfill and the copy of the
-    // later value that follows it stay.
+    // The create and the later value go cold.
     let dir = tempfile::tempdir().expect("dir");
     assert!(migrate_all(&db, dir.path()) >= 2);
 
@@ -148,6 +147,17 @@ fn slices_stand_in_for_writes_in_cold_storage() {
     }
     assert_eq!(view.report().entities_changed(), 0);
     assert_eq!(view.report().entities_removed(), 0);
+
+    // The cap counts the versions on disk too.
+    let config = CounterfactualConfig {
+        max_replay_versions: db.historical.read().hot_version_count(),
+        ..CounterfactualConfig::default()
+    };
+    let refused = db.counterfactual_replay("cap", ExclusionPredicate::source("nobody"), config);
+    assert!(matches!(
+        refused,
+        Err(CounterfactualError::HistoryTooLarge { .. })
+    ));
 }
 
 #[test]

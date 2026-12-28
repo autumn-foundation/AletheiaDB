@@ -298,13 +298,16 @@ The "Mutation Testing" workflow (`.github/workflows/mutants.yml`) has two paths:
   8.5 to 14 min on a hosted runner, so the run is sharded:
   - `Mutants (PR diff plan)` lists the diff's mutants and starts one
     `Mutants (PR diff shard N)` job for each `PR_MUTANTS_PER_SHARD` (7)
-    mutants, at most `PR_MAX_SHARDS` (25). Each shard job runs
+    mutants, at most `PR_MAX_SHARDS` (25). A diff with more than 175 mutants
+    gets an even sample: 25 shards spread over all of its shards. The plan and
+    the gate report then say "Sampled" and how many mutants were skipped. The
+    threshold is the same. Each shard job runs
     `--sharding round-robin --shard N/total`. The feature set, these
     constants and the exit-code handling are in
     `crates/xtask/src/mutants.rs`.
   - `Mutants (PR diff)` runs `gate --shards-dir … --expected-shards …` on
     the sum. A failed, cancelled, missing, or empty shard fails the check,
-    because part of the diff was not tested.
+    because part of the plan was not tested.
 - **Weekly (informational rotating sample)**: every Sunday, 12 of 96
   round-robin shards run (~12.5% of all mutants). cargo-mutants' *default*
   sharding is `slice` (contiguous chunks of the mutant list in file order —

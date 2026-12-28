@@ -180,6 +180,9 @@ enum MutantsCmd {
         /// With --shards-dir: exactly this many artifacts must be present.
         #[arg(long, requires = "shards_dir")]
         expected_shards: Option<usize>,
+        /// Mutants the plan left out of a sampled run, for the report.
+        #[arg(long, default_value_t = 0)]
+        skipped: u64,
         /// The gate configuration.
         #[arg(long, default_value = ".github/mutants-gate.toml")]
         config: PathBuf,
@@ -474,6 +477,7 @@ fn mutants(root: &Path, cmd: MutantsCmd) -> Result<Done> {
             mutants_out,
             shards_dir,
             expected_shards,
+            skipped,
             config,
             allow_missing,
         } => {
@@ -486,7 +490,7 @@ fn mutants(root: &Path, cmd: MutantsCmd) -> Result<Done> {
                 (Some(dir), None) => Input::Single { dir, allow_missing },
                 (None, None) => anyhow::bail!("gate needs --mutants-out or --shards-dir"),
             };
-            let verdict = gate::gate(&input, config)?;
+            let verdict = gate::gate(&input, config)?.with_skipped(skipped);
             gha::summary(&verdict.markdown);
             Ok(if verdict.pass {
                 Done::Ok

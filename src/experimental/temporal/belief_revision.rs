@@ -665,7 +665,7 @@ pub const MAX_REVIEW_LIMIT: usize = 10_000;
 pub enum PremiseVerdict {
     /// True of the moment the decision was about, and still true.
     Holds,
-    /// Cannot be judged: a version the rule needs has left the hot tier, or the
+    /// Cannot be judged: a version the rule needs cannot be read, or the
     /// only difference is in crypto-shred erased values.
     Unresolved,
     /// True of the moment the decision was about; the world has changed since.
@@ -794,7 +794,7 @@ impl AletheiaDB {
     ///
     /// # Errors
     ///
-    /// - `NOT_FOUND` if the conclusion's version is not in the hot tier, or
+    /// - `NOT_FOUND` if the conclusion's version is not in history, or
     ///   belongs to another entity.
     /// - `INVALID_ARGUMENT` for a `max_depth` of 0 or a `limit` outside
     ///   `1..=MAX_REVIEW_LIMIT`.
@@ -812,7 +812,7 @@ impl AletheiaDB {
                 ),
             ));
         }
-        if self.hot_interval(query.conclusion).is_none() {
+        if self.recorded_interval(query.conclusion).is_none() {
             return Err(StorageError::VersionNotFound(query.conclusion.version).into());
         }
 
@@ -880,11 +880,13 @@ impl AletheiaDB {
             on_record: None,
             on_record_since: None,
         };
-        let (Some(citing), Some(cited)) = (self.hot_interval(citer), self.hot_interval(premise))
-        else {
+        let (Some(citing), Some(cited)) = (
+            self.recorded_interval(citer),
+            self.recorded_interval(premise),
+        ) else {
             return Ok(finding);
         };
-        if !self.hot_chain_reaches(premise) {
+        if !self.chain_reaches(premise) {
             return Ok(finding);
         }
 
@@ -928,7 +930,7 @@ impl AletheiaDB {
         });
         finding.on_record_since = finding
             .on_record
-            .and_then(|r| self.hot_interval(r))
+            .and_then(|r| self.recorded_interval(r))
             .map(|interval| interval.transaction_time().start());
         Ok(finding)
     }
@@ -968,26 +970,25 @@ impl AletheiaDB {
         .unwrap_or(version)
     }
 
-    /// The interval of `reference`'s version, if it is in the hot tier and
+    /// The interval of `reference`'s version, if history holds it and it
     /// belongs to the entity named.
-    fn hot_interval(&self, reference: LineageRef) -> Option<BiTemporalInterval> {
+    fn recorded_interval(&self, reference: LineageRef) -> Option<BiTemporalInterval> {
         let historical = self.historical.read();
         match reference.entity {
             EntityId::Node(id) => historical
-                .get_node_version(reference.version)
+                .node_version_any_tier(reference.version)
                 .filter(|v| v.node_id == id)
                 .map(|v| v.temporal),
             EntityId::Edge(id) => historical
-                .get_edge_version(reference.version)
+                .edge_version_any_tier(reference.version)
                 .filter(|v| v.edge_id == id)
                 .map(|v| v.temporal),
         }
     }
 
-    /// Whether every version from the entity's head back to `reference` is in
-    /// the hot tier. Point reads see the hot tier only, so across a gap "not
-    /// found" would not mean "nothing was on record".
-    fn hot_chain_reaches(&self, reference: LineageRef) -> bool {
+    /// Whether every version from the entity's head back to `reference` can be
+    /// read. Across a gap, "not found" would not mean "nothing was on record".
+    fn chain_reaches(&self, reference: LineageRef) -> bool {
         let historical = self.historical.read();
         let mut cursor = match reference.entity {
             EntityId::Node(id) => historical.get_current_node_version(id),
@@ -999,10 +1000,10 @@ impl AletheiaDB {
             }
             cursor = match reference.entity {
                 EntityId::Node(_) => historical
-                    .get_node_version(version)
+                    .node_version_any_tier(version)
                     .and_then(|v| v.prev_version),
                 EntityId::Edge(_) => historical
-                    .get_edge_version(version)
+                    .edge_version_any_tier(version)
                     .and_then(|v| v.prev_version),
             };
         }
@@ -1139,7 +1140,7 @@ impl AletheiaDB {
 
     /// An entity's history with crypto-shred designated values unsealed, and
     /// whether its last write deleted or retracted it. `None` if its first
-    /// version is no longer in the hot tier.
+    /// version cannot be read.
     pub(super) fn complete_history(
         &self,
         entity: EntityId,

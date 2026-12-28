@@ -36,6 +36,7 @@
 //!   lock order). No redb I/O is performed while it is held.
 
 use crate::core::changefeed::ChangeCursor;
+use crate::core::id::VersionId;
 use crate::core::temporal::TimeRange;
 use parking_lot::RwLock;
 use std::collections::BTreeSet;
@@ -131,14 +132,20 @@ impl ColdChangeDirectory {
     }
 
     /// Insert many cold-resident versions' cursors, enforcing the cap once at the end.
+    ///
+    /// Structural versions are left out. `list_changes` never returns one, and
+    /// [`eligible_candidates`](Self::eligible_candidates) counts on it that every candidate
+    /// can reach the page: a structural one would take the place of a real change.
     pub(crate) fn insert_many(&self, cursors: impl IntoIterator<Item = ChangeCursor>) {
         if self.max_entries == 0 {
             return;
         }
         let mut inner = self.inner.write();
-        for cursor in cursors {
-            inner.entries.insert(cursor);
-        }
+        inner.entries.extend(
+            cursors
+                .into_iter()
+                .filter(|cursor| !VersionId::new_unchecked(cursor.version_id).is_structural()),
+        );
         inner.enforce_cap(self.max_entries);
     }
 
@@ -159,7 +166,8 @@ impl ColdChangeDirectory {
     /// scan.
     ///
     /// Bound-aware allocation: when no valid-window/label filter is active (`has_filter == false`),
-    /// every in-window candidate survives `consider_version`, so the `bound`-smallest survivors are
+    /// every in-window candidate survives `consider_version` (no structural version is in the
+    /// directory), so the `bound`-smallest survivors are
     /// exactly the ascending prefix — the collected candidate `Vec` is capped at `bound`, restoring
     /// `O(bound)` allocation for the common unfiltered windowed query. When a filter is active
     /// survival can't be predicted, so the full in-window range is collected (the point-read walk
