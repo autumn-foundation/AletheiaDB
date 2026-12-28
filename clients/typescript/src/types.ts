@@ -325,6 +325,8 @@ export interface RetractNodeRequest {
   nodeId: number;
   validTime?: TimeInput;
   detach?: boolean;
+  /** Who said that the fact ended. Also stored on each co-retracted edge. */
+  provenance?: Provenance;
 }
 
 /** Create an edge between two nodes. `validTime` accepts a {@link TimeInput}. */
@@ -357,6 +359,8 @@ export interface DeleteEdgeRequest {
 export interface RetractEdgeRequest {
   edgeId: number;
   validTime?: TimeInput;
+  /** Who said that the relationship ended. */
+  provenance?: Provenance;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

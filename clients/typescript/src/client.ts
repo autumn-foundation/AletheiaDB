@@ -249,6 +249,7 @@ export class AletheiaClient {
         node_id: req.nodeId,
         valid_time: optTime(req.validTime),
         detach: req.detach,
+        provenance: provenanceToWire(req.provenance),
       },
     });
   }
@@ -383,7 +384,11 @@ export class AletheiaClient {
     return this.transport.request<JsonValue>({
       method: 'POST',
       path: '/edges/retract',
-      body: { edge_id: req.edgeId, valid_time: optTime(req.validTime) },
+      body: {
+        edge_id: req.edgeId,
+        valid_time: optTime(req.validTime),
+        provenance: provenanceToWire(req.provenance),
+      },
     });
   }
 

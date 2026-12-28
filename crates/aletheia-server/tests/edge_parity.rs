@@ -533,6 +533,7 @@ async fn retract_edge_idempotent_byte_parity() {
         serde_json::from_str(&mcp_server(&db_mcp).retract_edge(RetractEdgeRequest {
             edge_id: e_mcp.as_u64(),
             valid_time: None,
+            provenance: None,
         }))
         .expect("legacy mcp json");
     assert_eq!(normalize(first.clone()), normalize(legacy));

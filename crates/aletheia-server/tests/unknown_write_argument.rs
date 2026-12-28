@@ -111,12 +111,12 @@ async fn every_write_route_refuses_an_unknown_argument_and_writes_nothing() {
 
 #[tokio::test]
 async fn the_same_writes_pass_with_the_arguments_the_tool_takes() {
-    let (_db, c) = setup();
     for (path, tool, args) in writes() {
+        // A database for each call: a second delete finds nothing.
         for value in [
-            post(&c, path, &args).await,
-            call_tool(&c, tool, &args).await,
-            call_tool(&c, tool, &json!({ "body": args })).await,
+            post(&setup().1, path, &args).await,
+            call_tool(&setup().1, tool, &args).await,
+            call_tool(&setup().1, tool, &json!({ "body": args })).await,
         ] {
             assert!(value.get("error").is_none(), "{tool}: {value}");
         }

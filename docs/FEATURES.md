@@ -535,7 +535,8 @@ retraction's commit still shows it open-ended (append-only). `retract_node`
 mirrors the #3209 safe-by-default contract (refuses with `connected_edges`
 unless `detach: true`, which co-retracts edges and reports
 `edges_retracted`); re-retraction is an idempotent no-op returning the
-existing `[valid_from, valid_to)` interval. Rust API:
+existing `[valid_from, valid_to)` interval. An optional `provenance` records who
+said that the fact ended (Issue #4265). Rust API:
 `retract_node(_detach)` / `retract_edge` on `AletheiaDB`. See
 [docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#retracting-a-fact-closing-valid-time).
 

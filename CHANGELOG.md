@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edge stays in memory, and every query gives the same answer before and after a
   flush. See [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) and the
   [tiered-storage guide](docs/guides/tiered-storage-guide.md).
+- `retract_node` and `retract_edge` take an optional `provenance` over MCP, the
+  daemon and the TypeScript client (Issue #4265). It records who said that the
+  fact ended, on the retraction and on each co-retracted edge. In Rust,
+  `RetractNodeRequest` and `RetractEdgeRequest` have a new field, `provenance`.
 ### Fixed
 
 - MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
@@ -68,8 +72,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument and reported success. A `valid_from` in place of `valid_time` recorded
   the fact as true from now on. They now answer `INVALID_ARGUMENT` with
   `details.reason: "unknown_argument"` and the accepted names, and write nothing.
-  A client that sends extra keys on these calls must drop them. The Rust API,
-  reads, deletes and retractions are unchanged.
+  A client that sends extra keys on these calls must drop them. The Rust API and
+  reads are unchanged.
+- **MCP and daemon: the retract and delete tools refuse an argument they do not
+  take** (Issue #4265). `retract_node` with `valid_to` in place of `valid_time`
+  ended the fact now, and a second call could not correct the date.
+  `retract_node`, `retract_edge`, `delete_node`, `delete_edge`,
+  `delete_node_cascade` and the delete operations of `apply_batch` now answer
+  `INVALID_ARGUMENT` with `details.reason: "unknown_argument"`, and write
+  nothing. A client that sends extra keys on these calls must drop them.
 - **A question about the past no longer builds an index to answer once.** On a
   store with more than 4,096 vectors, the first as-of vector search near a past
   time built an HNSW of that time. The search now scans the snapshot, with exact
