@@ -12,6 +12,7 @@ mod docker_smoke;
 mod fuzz;
 mod gha;
 mod lanes;
+mod lockfiles;
 mod mutants;
 mod quickstart;
 mod release;
@@ -76,6 +77,8 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Check that every committed Cargo.lock matches its manifests.
+    Lockfiles,
     /// List what an lcov report never ran.
     #[command(subcommand)]
     Coverage(CoverageCmd),
@@ -623,6 +626,7 @@ fn dispatch(cli: Cli) -> Result<Done> {
             dry_run,
         } => ci(root, &lane, &runner::Selection { only, skip }, dry_run),
         Command::FreeDisk { aggressive, force } => disk::free(aggressive, force).map(|()| Done::Ok),
+        Command::Lockfiles => lockfiles::check(root, lanes::AUDITED_LOCKFILES).map(|()| Done::Ok),
         Command::Coverage(cmd) => {
             let text = match cmd {
                 CoverageCmd::Functions { lcov, root: prefix } => {

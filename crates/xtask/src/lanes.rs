@@ -394,21 +394,27 @@ fn audit() -> Lane {
     Lane {
         name: "audit",
         job: "ci.yml security",
-        about: "RustSec advisory scan of every committed Cargo.lock",
+        about: "Every committed Cargo.lock is current and has no RustSec advisory",
         keep_going: true,
+        // First, each lockfile is the one cargo builds from: a scan of a
+        // stale one covers versions that nothing uses.
+        //
         // `.cargo/audit.toml` (no ignores) applies to every file. A
         // vulnerability fails the step; unmaintained, unsound and yanked
         // crates are reported as warnings, as `rustsec/audit-check` did.
-        steps: AUDITED_LOCKFILES
-            .iter()
-            .map(|&lockfile| {
-                Step::cargo(
-                    lockfile,
-                    format!("cargo audit: {lockfile}"),
-                    &["audit", "--file", lockfile],
-                )
-            })
-            .collect(),
+        steps: std::iter::once(Step::xtask(
+            "lockfiles",
+            "Lockfiles match their manifests",
+            &["lockfiles"],
+        ))
+        .chain(AUDITED_LOCKFILES.iter().map(|&lockfile| {
+            Step::cargo(
+                lockfile,
+                format!("cargo audit: {lockfile}"),
+                &["audit", "--file", lockfile],
+            )
+        }))
+        .collect(),
     }
 }
 
