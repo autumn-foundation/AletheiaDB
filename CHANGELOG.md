@@ -49,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the walk first reached at the depth limit was not followed again from a
   shorter path. On a dense graph most reads lost nodes. This affected current,
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+- **A power loss no longer undoes a finished write by dropping its directory
+  entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
+  checkpoint and a saved sparse vector index fsynced the file but not the
+  directory after the rename. A new WAL segment, a new shard commit log and a
+  new chain log had the same gap, so on some file systems a power loss could
+  drop the whole file, with acknowledged commits in it.
 ### Changed
 
 - **A question about the past no longer builds an index to answer once.** On a
@@ -88,6 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   background save of the indexes.
 - An open with cold storage no longer decodes every version on disk, and the
   cache of the cold tier is 64 MB. It could grow to 1 GB.
+- **Listing a rare label in a namespace no longer reads the whole namespace.**
+  `list_nodes_scoped` with a label, and so MCP `list_nodes` without a
+  `namespace`, tested every node of the namespace. It now reads the label index
+  when that is cheaper. On 10,000 nodes, a page of a label that 1% of them have
+  runs 81% fewer instructions. The results are the same.
 
 ## [0.6.0] - 2026-12-27
 

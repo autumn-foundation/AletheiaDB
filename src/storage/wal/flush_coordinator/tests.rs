@@ -1410,3 +1410,27 @@ fn test_writer_phase_is_idle_after_failed_sync() {
     }
     assert_eq!(coordinator.writer_phase(), WriterPhase::Idle);
 }
+
+/// A commit in a new segment is durable only when the segment's directory
+/// entry is (Issue #4055).
+#[cfg(unix)]
+#[test]
+fn a_new_segment_fsyncs_the_wal_directory() {
+    use crate::core::durable_fs::recorder::take;
+
+    let dir = tempdir().unwrap();
+    let coordinator = FlushCoordinator::new(FlushCoordinatorConfig::new(dir.path())).unwrap();
+    take();
+    coordinator
+        .flush(vec![create_test_entry(1, b"one")], true)
+        .unwrap();
+    let syncs = take();
+    assert_eq!(syncs.len(), 1);
+    assert_eq!(syncs[0].dir, dir.path());
+    assert!(syncs[0].names.contains(&"000001.log".to_string()));
+
+    coordinator
+        .flush(vec![create_test_entry(2, b"two")], true)
+        .unwrap();
+    assert_eq!(take(), vec![], "an open segment needs no second fsync");
+}

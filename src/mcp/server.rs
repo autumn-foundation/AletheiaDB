@@ -3872,7 +3872,7 @@ impl AletheiaMcpServer {
     }
 
     /// Namespace-scoped `list_nodes` page (Issue #3349): candidates come from
-    /// the membership index (not a full scan), filtered to the given
+    /// the membership or label index (not a full scan), filtered to the given
     /// (narrowing) `scope`, then offset/limit-paginated and rendered exactly
     /// like the unscoped path (temporal bounds, vector elision, first-class
     /// `namespace` field, provenance filter). Unlike the unscoped path this does
