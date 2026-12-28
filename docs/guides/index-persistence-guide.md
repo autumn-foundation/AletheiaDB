@@ -124,7 +124,7 @@ use aletheiadb::AletheiaDB;
 use aletheiadb::storage::index_persistence::IndexPersistenceManager;
 
 // Create database
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Set up persistence
 let manager = IndexPersistenceManager::new("data/my-database");
@@ -359,8 +359,8 @@ async fn run_periodic_save(
 
 // Usage
 #[tokio::main]
-async fn main() {
-    let db = Arc::new(AletheiaDB::new());
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Arc::new(AletheiaDB::new()?);
     let manager = Arc::new(IndexPersistenceManager::new("data/my-db"));
 
     // Spawn background save task
@@ -371,6 +371,7 @@ async fn main() {
     ));
 
     // Application continues...
+    Ok(())
 }
 ```
 

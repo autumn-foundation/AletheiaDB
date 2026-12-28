@@ -388,7 +388,7 @@ use proptest::prelude::*;
 proptest! {
     #[test]
     fn temporal_consistency(operations: Vec<Operation>) {
-        let mut db = AletheiaDB::new();
+        let mut db = AletheiaDB::new().unwrap();
         for op in operations {
             let _ = db.apply(op);
         }

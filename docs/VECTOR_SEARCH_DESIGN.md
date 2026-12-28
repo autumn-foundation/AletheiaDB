@@ -184,10 +184,11 @@ struct CurrentStorage {
     temporal_vector_indexes: DashMap<String, TemporalVectorIndexEntry>,
 }
 
-// API: Property-specific methods use `_in` suffix
+// API: Search one property, from a node or from an embedding
 db.find_similar_in("content_embedding", node_id, 10)?;
-db.find_similar_by_embedding_in("title_embedding", &query, 10)?;
-db.rank_by_similarity_in("content_embedding", node_ids, &query, 10)?;
+db.similarity_search(
+    SimilarityQuery::from_embedding(query).property("title_embedding").k(10),
+)?;
 
 // QueryBuilder: Property selection via builder pattern
 db.query()
@@ -432,7 +433,7 @@ for (node_id, drift_score) in drifted_docs {
 use aletheiadb::AletheiaDB;
 use aletheiadb::PropertyMapBuilder;
 
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Enable temporal vector indexing (registers hooks + observers)
 let temporal_config = TemporalVectorConfig::default_with_hnsw(hnsw_config);

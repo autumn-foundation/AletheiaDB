@@ -131,13 +131,17 @@ pub struct RedbConfig {
     /// Default: Zstd
     pub compression: CompressionAlgorithm,
 
-    /// Compression level (1-22 for Zstd)
-    /// Default: 3
-    pub compression_level: u32,
+    /// Check a CRC32 checksum for each value
+    /// Default: true
+    pub enable_checksums: bool,
 
     /// Cache size in bytes
-    /// Default: 128MB
-    pub cache_size: usize,
+    /// Default: 0 (the Redb default)
+    pub cache_size_bytes: usize,
+
+    /// Number of entries re-encrypted per transaction in a key rotation
+    /// Default: 4096
+    pub reencrypt_batch_size: usize,
 }
 ```
 
@@ -148,7 +152,7 @@ pub struct RedbConfig {
 let config = RedbConfig::new();
 
 // With custom cache size
-let config = RedbConfig::new().with_cache_size(256 * 1024 * 1024); // 256MB
+let config = RedbConfig::new().cache_size_bytes(256 * 1024 * 1024); // 256MB
 ```
 
 ## Migration
@@ -206,24 +210,20 @@ let policy = MigrationPolicy::builder()
 
 ```rust
 use aletheiadb::storage::{MigrationService, MigrationPolicy};
-use std::sync::Arc;
 
-// Create migration service
-let policy = MigrationPolicy::default();
-    // Assuming you have access to the cold storage instance
-    // let migration = MigrationService::new(tiered.cold_storage().clone(), policy);
+// `cold` is the Arc<RedbColdStorage> that you gave to TieredStorage
+let service = MigrationService::new(cold, MigrationPolicy::default());
 
-// Trigger migration from historical storage
-    // let migrated_count = historical.migrate_to_cold(&migration)?;
+let migrated_count = historical.migrate_to_cold(&service)?;
 println!("Migrated {} versions", migrated_count);
-    Ok(())
-}
 ```
 
 ### Migration Callbacks
 
 ```rust
-use aletheiadb::storage::migration::MigrationCallback;
+use aletheiadb::core::version::NodeVersion;
+use aletheiadb::storage::{MigrationCallback, MigrationPolicy, MigrationService};
+use std::sync::Arc;
 
 struct LoggingCallback;
 
@@ -243,7 +243,7 @@ impl MigrationCallback for LoggingCallback {
 }
 
 let callback = Arc::new(LoggingCallback);
-let service = MigrationService::with_callback(cold, policy, callback);
+let service = MigrationService::with_callback(cold, MigrationPolicy::default(), callback);
 ```
 
 ## Monitoring
@@ -269,6 +269,7 @@ println!("Cache hit ratio: {:.2}%", metrics.cache_hit_ratio() * 100.0);
 ### Latency Percentiles
 
 ```rust
+let metrics = historical.tiered_storage().unwrap().metrics();
 let latency = metrics.cold_latency;
 
 println!("p50: {} μs", latency.p50_us);
@@ -281,7 +282,6 @@ println!("avg: {} μs", latency.avg_us);
 // Check if meeting target (p50 < 1ms)
 if latency.meets_target() {
     println!("Latency target met!");
-}
 }
 ```
 

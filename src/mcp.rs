@@ -18,11 +18,12 @@
 //! ```ignore
 //! use aletheiadb::mcp::AletheiaMcpServer;
 //! use aletheiadb::AletheiaDB;
+//! use rmcp::{ServiceExt, transport::stdio};
 //! use std::sync::Arc;
 //!
 //! let db = Arc::new(AletheiaDB::new()?);
 //! let server = AletheiaMcpServer::new(db);
-//! server.serve_stdio().await?;
+//! server.serve(stdio()).await?.waiting().await?;
 //! ```
 
 mod as_of_guard;
