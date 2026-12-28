@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
+  depth of 3 or more it could miss nodes, with `has_more: false`: a node that
+  the walk first reached at the depth limit was not followed again from a
+  shorter path. On a dense graph most reads lost nodes. This affected current,
+  `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
 ### Changed
 
 - **A question about the past no longer builds an index to answer once.** On a
