@@ -40,9 +40,13 @@ set only how far back an as-of search goes.
 4. **Lazy search.** An as-of search reads the state of its snapshot. The
    search scans a snapshot with at most `exact_search_limit` vectors exactly
    (Cosine, Euclidean, DotProduct with `F32`; the scores are the HNSW
-   scores). A larger snapshot builds an HNSW of its anchor (the first of its
+   scores). A larger snapshot uses an HNSW of its anchor (the first of its
    group of `full_snapshot_interval`) and a small HNSW of the changes since
    the anchor. A bounded LRU cache (`cache_capacity` entries) keeps them.
+   One build costs as much as 140 scans or more, so a search scans a larger
+   snapshot too until its group has had 64 scans (`SCANS_PER_BUILD`). The next
+   search builds the HNSW, and the count starts again. A limit of 0, another
+   metric or another quantization builds at the first search.
    No build and no vector read from the spill file runs under a lock.
 5. **The spill file is scratch data.** History is the source of truth. An
    open rebuilds the change records from history (ADR-0063) in memory and
@@ -97,8 +101,9 @@ set only how far back an as-of search goes.
 - Compaction runs in the commit that removes the oldest snapshot, when more
   than half of a file of 8 MiB or more is garbage. Its cost is O(live data),
   so the average cost for each commit is O(changes).
-- The first as-of search of a large snapshot builds an HNSW. Later searches of
-  the same group use the cache.
+- An as-of search of a large snapshot scans it, with exact results, until 64
+  searches have asked for its group. Then one search builds an HNSW, and later
+  searches of the group use the cache and are approximate.
 - A range search moves the state forward one change record at a time. It
   scans small snapshots and uses the HNSW path for large ones.
 - `MAX_SNAPSHOT_RETRIES`, `MAX_DELTA_CHAIN_DEPTH` and `MIN_CAPACITY_ESTIMATE`

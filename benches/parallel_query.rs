@@ -91,8 +91,8 @@ fn rows(db: &AletheiaDB, query: &str) -> usize {
     };
     results
         .expect("run query")
-        .map(|row| row.expect("row"))
-        .count()
+        .try_fold(0, |count, row| row.map(|_| count + 1))
+        .expect("query row")
 }
 
 fn parallel_query(c: &mut Criterion) {

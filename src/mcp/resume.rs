@@ -27,7 +27,7 @@ pub(super) enum PagePositions {
     Cursor {
         /// The scan, positioned at the start of this page. `cid` is empty when
         /// the scan has no live cursor yet.
-        start: CursorPayload,
+        start: Box<CursorPayload>,
         rows: CursorRows,
     },
 }
@@ -125,7 +125,7 @@ impl<'a> PageRows<'a> {
             None => Self::Contiguous,
             Some(PagePositions::Offsets(offsets)) => Self::Offsets(offsets),
             Some(PagePositions::Cursor { start, rows }) => {
-                Self::Cursor(Box::new(CutCursor::new(cursors, start, rows)))
+                Self::Cursor(Box::new(CutCursor::new(cursors, *start, rows)))
             }
         }
     }

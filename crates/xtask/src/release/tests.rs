@@ -62,10 +62,11 @@ fn archive_names_and_commands_package_the_cli() {
 }
 
 #[test]
-fn an_empty_token_is_named() {
+fn a_missing_trusted_publishing_token_fails_before_upload() {
     for token in [None, Some(""), Some("  ")] {
         let err = check_token(token).expect_err("empty");
         assert!(err.to_string().contains("CARGO_REGISTRY_TOKEN"));
+        assert!(err.to_string().contains("Trusted Publishing"));
     }
     check_token(Some("abc")).expect("present");
 }

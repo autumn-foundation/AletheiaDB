@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 
+use super::search::SCANS_PER_BUILD;
 use super::*;
 use crate::index::vector::HnswConfig;
 
@@ -478,4 +479,169 @@ proptest! {
             }
         }
     }
+}
+
+/// As-of hits as `(node, score)`, with the scores cut to four digits: an HNSW
+/// and a scan add the same products in a different order.
+fn rounded(hits: &[(NodeId, f32)]) -> Vec<(u64, i32)> {
+    let mut rows: Vec<(u64, i32)> = hits
+        .iter()
+        .map(|(n, s)| (n.as_u64(), (s * 1e4).round() as i32))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// The search path never changes the answer: an index that scans, one that
+    /// builds HNSWs, and one with snapshots on both sides of
+    /// `exact_search_limit` give the same hits, whatever ran before.
+    #[test]
+    fn a_large_snapshot_answers_like_a_scan(
+        commits in prop::collection::vec(prop::collection::vec(op(), 1..4), 1..30),
+        window in 1usize..6,
+        max_snapshots in 1usize..40,
+        full_interval in 1usize..6,
+        limit in 1usize..8,
+        searches in prop::collection::vec((0i64..31, 1usize..200), 1..12),
+    ) {
+        let build = |limit| {
+            let index = TemporalVectorIndex::with_tiers_at(
+                config(max_snapshots, full_interval),
+                tiers(window).with_exact_search_limit(limit),
+                ts(0),
+            )
+            .unwrap();
+            for (i, ops) in commits.iter().enumerate() {
+                let t = (i as i64 + 1) * 10;
+                for op in ops {
+                    match *op {
+                        Op::Add(n, s) => index.add(id(n), &vector(s), ts(t)).unwrap(),
+                        Op::Remove(n) => index.remove(id(n), ts(t)).unwrap(),
+                    }
+                }
+                index.on_transaction_at(ts(t)).unwrap();
+            }
+            index
+        };
+        let (scan, mixed) = (build(usize::MAX), build(limit));
+        let close = |a: &[(u64, i32)], b: &[(u64, i32)]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= 1)
+        };
+        for (i, (step, repeat)) in searches.iter().enumerate() {
+            let t = step * 10 + 5;
+            let want = rounded(&hits(&scan, t));
+            // Repeats reach a snapshot index; the next moment starts again.
+            for _ in 0..*repeat {
+                let got = rounded(&hits(&mixed, t));
+                prop_assert!(close(&got, &want), "t={}: {:?} != {:?}", t, got, want);
+            }
+            if i % 3 == 0 {
+                let range = TimeRange::new(ts(t - 5), ts(t + 45)).unwrap();
+                let q = [1.0, 0.0, 0.0, 0.0];
+                let want = scan.find_similar_in_range(&q, 100, range).unwrap();
+                let got = mixed.find_similar_in_range(&q, 100, range).unwrap();
+                prop_assert_eq!(got.len(), want.len());
+                for ((got_t, got), (want_t, want)) in got.iter().zip(&want) {
+                    prop_assert_eq!(got_t, want_t);
+                    prop_assert!(close(&rounded(got), &rounded(want)), "range at {}", want_t);
+                }
+            }
+        }
+    }
+}
+
+/// Snapshots 1 to `n`, one new node each, all over an exact limit of 1 from
+/// the second one on.
+fn large(n: i64, max_snapshots: usize) -> TemporalVectorIndex {
+    let index = index(max_snapshots, tiers(8).with_exact_search_limit(1));
+    for t in 1..=n {
+        commit(&index, t * 10, t as u64, t as u64);
+    }
+    index
+}
+
+#[test]
+fn a_large_snapshot_is_scanned_until_its_searches_pay_for_an_hnsw() {
+    let index = large(20, 1000);
+    let first = hits(&index, 155);
+    for _ in 1..SCANS_PER_BUILD {
+        assert_eq!(hits(&index, 155), first);
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 0);
+
+    // The next one builds: the anchor and the changes since it.
+    assert_eq!(rounded(&hits(&index, 155)), rounded(&first));
+    assert_eq!(index.tier_stats().hnsw_builds, 2);
+    for _ in 0..3 * SCANS_PER_BUILD {
+        assert_eq!(rounded(&hits(&index, 155)), rounded(&first));
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 2, "the cache keeps it");
+}
+
+#[test]
+fn searches_of_one_group_count_together() {
+    // Ids 12 to 15 are one group: snapshots at 130, 140, 150 and 160.
+    let index = large(20, 1000);
+    for i in 0..i64::from(SCANS_PER_BUILD) {
+        hits(&index, 130 + 10 * (i % 4));
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 0);
+    hits(&index, 170);
+    assert_eq!(index.tier_stats().hnsw_builds, 0, "another group");
+    hits(&index, 130);
+    assert_eq!(
+        index.tier_stats().hnsw_builds,
+        1,
+        "the anchor has no changes"
+    );
+}
+
+#[test]
+fn searches_at_many_moments_build_no_hnsw() {
+    let index = large(100, 1000);
+    for t in 1..=100 {
+        assert_eq!(ids(&hits(&index, t * 10)).len(), t as usize);
+    }
+    assert_eq!(index.tier_stats().hnsw_builds, 0);
+}
+
+#[test]
+fn a_range_search_scans_large_snapshots_and_counts_them() {
+    let index = large(20, 1000);
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let group = TimeRange::new(ts(130), ts(160)).unwrap();
+    let first = index.find_similar_in_range(&q, 100, group).unwrap();
+    assert_eq!(first.len(), 4);
+    for _ in 1..SCANS_PER_BUILD / 4 {
+        assert_eq!(index.find_similar_in_range(&q, 100, group).unwrap(), first);
+    }
+    let stats = index.tier_stats();
+    assert_eq!(stats.hnsw_builds, 0);
+    // It scans the state that it holds, and loads no snapshot a second time.
+    assert_eq!(stats.cache_entries, 0);
+    let indexed = index.find_similar_in_range(&q, 100, group).unwrap();
+    assert!(index.tier_stats().hnsw_builds >= 1);
+    for ((t, hits), (first_t, first_hits)) in indexed.iter().zip(&first) {
+        assert_eq!(t, first_t);
+        assert_eq!(rounded(hits), rounded(first_hits));
+    }
+}
+
+#[test]
+fn a_quantized_index_builds_at_the_first_search() {
+    let mut cfg = config(1000, 4);
+    let mut hnsw = HnswConfig::new(DIMS, DistanceMetric::Cosine);
+    hnsw.quantization = crate::index::vector::Quantization::F16;
+    cfg.hnsw_config = Some(hnsw);
+    let index = TemporalVectorIndex::with_tiers_at(cfg, tiers(8).with_exact_search_limit(1), ts(0))
+        .unwrap();
+    for t in 1..=4 {
+        commit(&index, t * 10, t as u64, t as u64);
+    }
+    assert_eq!(ids(&hits(&index, 40)), vec![1, 2, 3, 4]);
+    assert!(index.tier_stats().hnsw_builds >= 1);
 }

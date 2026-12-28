@@ -8,9 +8,13 @@
 //!   `full_snapshot_interval` snapshots), then search the changes since the
 //!   anchor in a small HNSW and merge.
 //!
+//! A snapshot over the exact limit starts on the exact path too. One build
+//! costs as much as 140 scans or more, so a group gets its HNSW only after
+//! [`SCANS_PER_BUILD`] scans.
+//!
 //! A bounded LRU cache keeps the built searchers.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::timeline::VectorMap;
@@ -19,6 +23,16 @@ use crate::core::id::NodeId;
 use crate::core::vector::validation::validate_vector;
 use crate::index::vector::hnsw::{HnswConfig, HnswIndex};
 use crate::index::vector::{DistanceMetric, Quantization, VectorIndex};
+
+/// Scans of a group of large snapshots before a search builds its HNSW.
+///
+/// A scan and a build both read every vector, so the number of scans that cost
+/// as much as one build changes little with the size: 140 to 270 for 4,500 to
+/// 14,400 vectors of 128 to 768 dimensions
+/// (`docs/performance/ledger/asof-vector-search.md`). This value is well below
+/// that. A group that gets its HNSW thus paid less for the scans than for the
+/// build.
+pub(crate) const SCANS_PER_BUILD: u32 = 64;
 
 /// True if [`exact_search`] scores the same as the HNSW for `config`.
 pub(crate) fn exact_supported(config: &HnswConfig) -> bool {
@@ -170,11 +184,23 @@ pub(crate) enum CacheValue {
     Anchor(Arc<HnswIndex>),
 }
 
+/// How to search a snapshot over the exact limit.
+pub(crate) enum LargeSearch {
+    /// Scan it.
+    Scan,
+    /// Search the anchor HNSW of its group.
+    Anchor(Arc<HnswIndex>),
+    /// Build the anchor HNSW of its group.
+    Build,
+}
+
 /// LRU cache with a fixed number of entries.
 pub(crate) struct SearchCache {
     capacity: usize,
     /// Most recently used first.
     entries: VecDeque<(CacheKey, CacheValue)>,
+    /// Scans of each group since its last HNSW build, by anchor id.
+    scans: HashMap<usize, u32>,
 }
 
 impl SearchCache {
@@ -182,6 +208,7 @@ impl SearchCache {
         Self {
             capacity: capacity.max(1),
             entries: VecDeque::new(),
+            scans: HashMap::new(),
         }
     }
 
@@ -203,12 +230,59 @@ impl SearchCache {
         self.entries.truncate(self.capacity);
     }
 
+    /// True if the next search of the group of `anchor` must scan. Counts the
+    /// scan. False if the group has an HNSW, or has paid for one.
+    pub(crate) fn take_scan(&mut self, anchor: usize) -> bool {
+        if self
+            .entries
+            .iter()
+            .any(|(k, _)| *k == CacheKey::Anchor(anchor))
+        {
+            return false;
+        }
+        let scans = self.scans.entry(anchor).or_insert(0);
+        if *scans >= SCANS_PER_BUILD {
+            return false;
+        }
+        *scans += 1;
+        true
+    }
+
+    /// How to run the next search of the group of `anchor`.
+    ///
+    /// `Build` goes to one caller, which must build. The count then starts
+    /// again, so the searches that come during the build scan, and an HNSW
+    /// that left the cache is paid for again.
+    pub(crate) fn next_large_search(&mut self, anchor: usize) -> LargeSearch {
+        if self.take_scan(anchor) {
+            return LargeSearch::Scan;
+        }
+        self.anchor_or_build(anchor)
+    }
+
+    /// The anchor HNSW of the group of `anchor`, or `Build`.
+    pub(crate) fn anchor_or_build(&mut self, anchor: usize) -> LargeSearch {
+        match self.get(CacheKey::Anchor(anchor)) {
+            Some(CacheValue::Anchor(hnsw)) => LargeSearch::Anchor(hnsw),
+            _ => {
+                self.scans.remove(&anchor);
+                LargeSearch::Build
+            }
+        }
+    }
+
     /// Remove the entries of snapshots before the snapshot with id `oldest`.
     /// Snapshot ids only go up, so an id is never used again.
     pub(crate) fn retain_from(&mut self, oldest: Option<usize>) {
         match oldest {
-            Some(oldest) => self.entries.retain(|(k, _)| k.id() >= oldest),
-            None => self.entries.clear(),
+            Some(oldest) => {
+                self.entries.retain(|(k, _)| k.id() >= oldest);
+                self.scans.retain(|anchor, _| *anchor >= oldest);
+            }
+            None => {
+                self.entries.clear();
+                self.scans.clear();
+            }
         }
     }
 }
