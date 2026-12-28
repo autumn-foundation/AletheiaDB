@@ -669,6 +669,110 @@ fn crash_after_ledger_resumes_wal_and_index() {
     }
 }
 
+/// Writes a ledger of a rotation to `new_key` that has cold work to do.
+fn plant_pending_cold_rotation(db: &AletheiaDB, new_key: &Path) {
+    let manager = db.persistence_manager.as_ref().unwrap();
+    let source = KeyProviderConfig::File {
+        path: new_key.to_path_buf(),
+    };
+    let ledger = super::RotationLedger::forward_scope(2, source, true, true, false);
+    super::write_ledger(manager, &ledger).unwrap();
+}
+
+/// The `rev` value of each version of `node`, oldest first.
+fn revisions(db: &AletheiaDB, node: crate::core::NodeId) -> Vec<i64> {
+    let history = db.get_node_history(node).unwrap();
+    let rev = |p: &crate::PropertyMap| p.get("rev").and_then(|v| v.as_int()).unwrap();
+    let mut revisions: Vec<i64> = history
+        .versions
+        .iter()
+        .map(|v| rev(&v.properties))
+        .collect();
+    revisions.sort_unstable();
+    revisions.dedup();
+    revisions
+}
+
+/// Creates a node with revisions 0 to 4 and moves the old ones to disk.
+fn node_with_cold_history(db: &AletheiaDB) -> crate::core::NodeId {
+    let rev = |rev: i64| PropertyMapBuilder::new().insert("rev", rev).build();
+    let node = db.create_node("File", rev(0)).unwrap();
+    for number in 1..5 {
+        db.update_node_with_valid_time(node, rev(number), None)
+            .unwrap();
+    }
+    assert!(db.flush_history().unwrap().versions_moved() >= 4);
+    node
+}
+
+/// A crash can come after the cold values have the new key and before the
+/// ledger says so. The next open, with the old key, must read values of both
+/// generations and then finish the rotation.
+#[test]
+fn an_open_finishes_a_rotation_that_stopped_in_the_cold_tier() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let old_key = root.join("old.key");
+    let new_key = root.join("new.key");
+    crate::encryption::FileKeyProvider::generate_key_file(&old_key).unwrap();
+    crate::encryption::FileKeyProvider::generate_key_file(&new_key).unwrap();
+
+    let node = {
+        let db = build_db_with_cold(root, &old_key);
+        let node = node_with_cold_history(&db);
+        db.persist_indexes().unwrap();
+        plant_pending_cold_rotation(&db, &new_key);
+        let enc_cfg = db.encryption_config.clone().unwrap();
+        let tiered = db.historical.read().tiered_storage_arc().unwrap();
+        let cold = tiered.cold_storage();
+        let manager = db.persistence_manager.as_ref().unwrap();
+        super::install_pending_cold_generation(manager, &enc_cfg, cold).unwrap();
+        cold.reencrypt_cold_values(2).unwrap();
+        node
+    };
+    {
+        let db = build_db_with_cold(root, &old_key);
+        assert!(!root.join("data").join("rotation.state").exists());
+        assert_eq!(revisions(&db, node), [0, 1, 2, 3, 4]);
+    }
+    let db = build_db_with_cold(root, &new_key);
+    assert_eq!(revisions(&db, node), [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn a_running_database_finishes_a_pending_cold_rotation() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let old_key = root.join("old.key");
+    let new_key = root.join("new.key");
+    crate::encryption::FileKeyProvider::generate_key_file(&old_key).unwrap();
+    crate::encryption::FileKeyProvider::generate_key_file(&new_key).unwrap();
+
+    let node = {
+        let db = build_db_with_cold(root, &old_key);
+        let node = node_with_cold_history(&db);
+        db.persist_indexes().unwrap();
+        plant_pending_cold_rotation(&db, &new_key);
+        assert!(db.resume_pending_index_rotation().unwrap().is_some());
+        assert!(!root.join("data").join("rotation.state").exists());
+        let tiered = db.historical.read().tiered_storage_arc().unwrap();
+        let version = tiered.cold_storage().cold_value_format_version().unwrap();
+        assert_eq!(version, Some(2));
+        // The pause ends with the rotation, and a flush uses the new key.
+        db.update_node_with_valid_time(
+            node,
+            PropertyMapBuilder::new().insert("rev", 5i64).build(),
+            None,
+        )
+        .unwrap();
+        assert!(db.flush_history().unwrap().versions_moved() >= 1);
+        db.persist_indexes().unwrap();
+        node
+    };
+    let db = build_db_with_cold(root, &new_key);
+    assert_eq!(revisions(&db, node), [0, 1, 2, 3, 4, 5]);
+}
+
 // ── Issue #488 version-provisioning fast-follow ──────────────────────
 //
 // At `open()` the keyring's `current_version` was hard-coded to 1, because
