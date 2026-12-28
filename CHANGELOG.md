@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the erasure first.
 ### Added
 
+- Loose ends (experimental, `semantic-temporal`):
+  `AletheiaDB::loose_ends(&LooseEndsQuery)` answers "this fact changed, so which
+  others should have changed with it?". It learns from the history of a label or
+  edge type which properties change together, and lists the ones left behind: the
+  work email still on record after the employer changed. Read-only.
 - Volatility shift (experimental, `semantic-temporal`):
   `AletheiaDB::volatility_shift(&VolatilityShiftQuery)` answers "is this kind of
   fact changing faster than it used to?". It cuts valid time at a date you give,
