@@ -101,6 +101,8 @@ pub(crate) mod texts;
 pub mod tracker;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod vector;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod vector_deltas;
 /// Background persistence worker thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod worker;

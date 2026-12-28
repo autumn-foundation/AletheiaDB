@@ -49,7 +49,6 @@ use crate::core::error::{Result, StorageError};
 use crate::core::graph::{Edge, Node};
 use crate::core::id::{EdgeId, NodeId, VersionId, strip_structural_tag};
 use crate::core::interning::InternedString;
-use crate::core::version::VersionData;
 use crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
@@ -78,120 +77,6 @@ fn persistence_err(e: IndexPersistenceError) -> crate::core::error::Error {
         reason: e.to_string(),
     }
     .into()
-}
-
-/// Reconstruct the full property state of the version PRECEDING `version`,
-/// using only versions captured in the checkpoint snapshot (Issue #3387).
-///
-/// Used to materialize sparse vector deltas at checkpoint-extract time:
-/// walks `prev_version` links back to the nearest anchor, then re-applies
-/// the intervening deltas oldest-first. Fails (rather than persisting a
-/// silently-lossy entry) if the chain leaves the snapshot (e.g. the base
-/// was cold-migrated) or carries no anchor.
-fn reconstruct_node_base_properties(
-    by_id: &std::collections::HashMap<VersionId, Arc<crate::core::version::NodeVersion>>,
-    version: &crate::core::version::NodeVersion,
-) -> Result<crate::core::property::PropertyMap> {
-    let chain_err = |reason: String| StorageError::CheckpointError { reason };
-
-    let mut chain: Vec<&Arc<crate::core::version::NodeVersion>> = Vec::new();
-    let mut cur = version.prev_version;
-    while let Some(vid) = cur {
-        if chain.len() >= crate::storage::historical::MAX_RECONSTRUCTION_DEPTH {
-            return Err(chain_err(format!(
-                "Version chain for node {} exceeds max reconstruction depth \
-                 while materializing sparse vector deltas",
-                version.node_id
-            ))
-            .into());
-        }
-        let v = by_id.get(&vid).ok_or_else(|| {
-            chain_err(format!(
-                "Cannot materialize sparse vector delta for node version {}: \
-                 base version {} is not in the checkpoint snapshot (cold-migrated?)",
-                version.id, vid
-            ))
-        })?;
-        chain.push(v);
-        if v.is_anchor() {
-            break;
-        }
-        cur = v.prev_version;
-    }
-
-    let anchor_props = match chain.last().map(|v| &v.data) {
-        Some(VersionData::Anchor { properties, .. }) => properties.clone(),
-        _ => {
-            return Err(chain_err(format!(
-                "Cannot materialize sparse vector delta for node version {}: \
-                 no anchor found in its version chain",
-                version.id
-            ))
-            .into());
-        }
-    };
-
-    // Re-apply the deltas between the anchor and `version` oldest-first.
-    let mut props = anchor_props;
-    for v in chain.iter().rev().skip(1) {
-        if let VersionData::Delta { delta } = &v.data {
-            delta.apply_in_place(&mut props);
-        }
-    }
-    Ok(props)
-}
-
-/// Edge mirror of [`reconstruct_node_base_properties`].
-fn reconstruct_edge_base_properties(
-    by_id: &std::collections::HashMap<VersionId, Arc<crate::core::version::EdgeVersion>>,
-    version: &crate::core::version::EdgeVersion,
-) -> Result<crate::core::property::PropertyMap> {
-    let chain_err = |reason: String| StorageError::CheckpointError { reason };
-
-    let mut chain: Vec<&Arc<crate::core::version::EdgeVersion>> = Vec::new();
-    let mut cur = version.prev_version;
-    while let Some(vid) = cur {
-        if chain.len() >= crate::storage::historical::MAX_RECONSTRUCTION_DEPTH {
-            return Err(chain_err(format!(
-                "Version chain for edge {} exceeds max reconstruction depth \
-                 while materializing sparse vector deltas",
-                version.edge_id
-            ))
-            .into());
-        }
-        let v = by_id.get(&vid).ok_or_else(|| {
-            chain_err(format!(
-                "Cannot materialize sparse vector delta for edge version {}: \
-                 base version {} is not in the checkpoint snapshot (cold-migrated?)",
-                version.id, vid
-            ))
-        })?;
-        chain.push(v);
-        if v.is_anchor() {
-            break;
-        }
-        cur = v.prev_version;
-    }
-
-    let anchor_props = match chain.last().map(|v| &v.data) {
-        Some(VersionData::Anchor { properties, .. }) => properties.clone(),
-        _ => {
-            return Err(chain_err(format!(
-                "Cannot materialize sparse vector delta for edge version {}: \
-                 no anchor found in its version chain",
-                version.id
-            ))
-            .into());
-        }
-    };
-
-    let mut props = anchor_props;
-    for v in chain.iter().rev().skip(1) {
-        if let VersionData::Delta { delta } = &v.data {
-            delta.apply_in_place(&mut props);
-        }
-    }
-    Ok(props)
 }
 
 /// Configuration for checkpoint behavior.
@@ -886,41 +771,14 @@ impl CheckpointManager {
         };
         use crate::storage::index_persistence::temporal::{
             convert_edge_version_in, convert_node_version_in,
-            materialize_version_data_for_persistence, needs_sparse_vector_materialization,
         };
+        use crate::storage::index_persistence::vector_deltas::with_full_vectors;
 
         let mut texts = crate::storage::index_persistence::texts::TextTable::default();
         let mut node_versions = Vec::with_capacity(snapshot.node_version_count());
         let mut node_anchors = Vec::with_capacity(snapshot.node_version_count());
         let mut edge_versions = Vec::with_capacity(snapshot.edge_version_count());
         let mut edge_anchors = Vec::with_capacity(snapshot.edge_version_count());
-
-        // Sparse vector deltas cannot be persisted as-is (Issue #3387
-        // availability fix): materialize them against the base state
-        // reconstructed WITHIN the snapshot, in the persisted copy only.
-        // The common case (no sparse deltas) pays only this detection scan.
-        let node_by_id: std::collections::HashMap<
-            VersionId,
-            Arc<crate::core::version::NodeVersion>,
-        > = if snapshot
-            .iter_node_versions()
-            .any(|v| needs_sparse_vector_materialization(&v.data))
-        {
-            snapshot.iter_node_versions().map(|v| (v.id, v)).collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-        let edge_by_id: std::collections::HashMap<
-            VersionId,
-            Arc<crate::core::version::EdgeVersion>,
-        > = if snapshot
-            .iter_edge_versions()
-            .any(|v| needs_sparse_vector_materialization(&v.data))
-        {
-            snapshot.iter_edge_versions().map(|v| (v.id, v)).collect()
-        } else {
-            std::collections::HashMap::new()
-        };
 
         // Extract node versions from snapshot (isolated from concurrent
         // writes). Entry conversion is delegated to the canonical
@@ -929,15 +787,9 @@ impl CheckpointManager {
         // Issue #3387 tx-time closures and version chain links.
         for version_arc in snapshot.iter_node_versions() {
             let version = &*version_arc;
-            let entry = if needs_sparse_vector_materialization(&version.data) {
-                let base = reconstruct_node_base_properties(&node_by_id, version)?;
-                let mut persisted = version.clone();
-                persisted.data = materialize_version_data_for_persistence(&version.data, &base)
-                    .map_err(persistence_err)?;
-                convert_node_version_in(&persisted, &mut texts).map_err(persistence_err)?
-            } else {
-                convert_node_version_in(version, &mut texts).map_err(persistence_err)?
-            };
+            let entry = with_full_vectors(version, |id| snapshot.find_node_version(id))
+                .and_then(|v| convert_node_version_in(&v, &mut texts))
+                .map_err(persistence_err)?;
             if matches!(entry.version_type, PersistedVersionType::Anchor) {
                 node_anchors.push(NodeAnchorEntry {
                     node_id: entry.node_id,
@@ -952,15 +804,9 @@ impl CheckpointManager {
         // Extract edge versions from snapshot (isolated from concurrent writes)
         for version_arc in snapshot.iter_edge_versions() {
             let version = &*version_arc;
-            let entry = if needs_sparse_vector_materialization(&version.data) {
-                let base = reconstruct_edge_base_properties(&edge_by_id, version)?;
-                let mut persisted = version.clone();
-                persisted.data = materialize_version_data_for_persistence(&version.data, &base)
-                    .map_err(persistence_err)?;
-                convert_edge_version_in(&persisted, &mut texts).map_err(persistence_err)?
-            } else {
-                convert_edge_version_in(version, &mut texts).map_err(persistence_err)?
-            };
+            let entry = with_full_vectors(version, |id| snapshot.find_edge_version(id))
+                .and_then(|v| convert_edge_version_in(&v, &mut texts))
+                .map_err(persistence_err)?;
             if matches!(entry.version_type, PersistedVersionType::Anchor) {
                 edge_anchors.push(EdgeAnchorEntry {
                     edge_id: entry.edge_id,

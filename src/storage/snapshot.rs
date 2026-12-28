@@ -33,10 +33,18 @@
 //! }
 //! ```
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::error::Result;
 use crate::core::graph::{Edge, Node};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::id::VersionId;
 use crate::core::version::{EdgeVersion, NodeVersion};
 use crate::storage::wal::LSN;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 
 /// Snapshot of CurrentStorage at a specific LSN.
 ///
@@ -195,6 +203,17 @@ pub struct HistoricalStorageSnapshot {
     node_versions: Vec<Arc<NodeVersion>>,
     /// Arc references to edge versions
     edge_versions: Vec<Arc<EdgeVersion>>,
+    /// The versions by id, made at the first lookup.
+    #[cfg(not(target_arch = "wasm32"))]
+    by_id: VersionsById,
+}
+
+/// See [`HistoricalStorageSnapshot::find_node_version`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Default)]
+struct VersionsById {
+    nodes: OnceLock<HashMap<VersionId, Arc<NodeVersion>>>,
+    edges: OnceLock<HashMap<VersionId, Arc<EdgeVersion>>>,
 }
 
 impl HistoricalStorageSnapshot {
@@ -208,7 +227,35 @@ impl HistoricalStorageSnapshot {
             lsn,
             node_versions,
             edge_versions,
+            #[cfg(not(target_arch = "wasm32"))]
+            by_id: VersionsById::default(),
         }
+    }
+
+    /// The node version `id`, if the snapshot has it.
+    ///
+    /// # Errors
+    ///
+    /// Does not fail.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn find_node_version(&self, id: VersionId) -> Result<Option<Arc<NodeVersion>>> {
+        let versions = self.node_versions.iter();
+        let by_id = self
+            .by_id
+            .nodes
+            .get_or_init(|| versions.map(|v| (v.id, Arc::clone(v))).collect());
+        Ok(by_id.get(&id).cloned())
+    }
+
+    /// Edge form of [`find_node_version`](Self::find_node_version).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn find_edge_version(&self, id: VersionId) -> Result<Option<Arc<EdgeVersion>>> {
+        let versions = self.edge_versions.iter();
+        let by_id = self
+            .by_id
+            .edges
+            .get_or_init(|| versions.map(|v| (v.id, Arc::clone(v))).collect());
+        Ok(by_id.get(&id).cloned())
     }
 
     /// Get LSN at which snapshot was taken

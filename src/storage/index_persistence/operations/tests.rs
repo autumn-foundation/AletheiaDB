@@ -1007,59 +1007,6 @@ fn an_index_save_follows_the_save_rules_for_sparse_vector_deltas() {
     );
 }
 
-/// A sparse delta whose base version is not in the snapshot (for example,
-/// migrated to cold storage) fails the persist rather than writing an entry
-/// that cannot be reconstructed.
-#[test]
-fn test_reconstruct_base_from_snapshot_refuses_a_chain_that_leaves_the_snapshot() {
-    let (historical, node_id, edge_id, _) = sparse_delta_history();
-    let hist = historical.read();
-    let node_head = hist.get_current_node_version(node_id).unwrap();
-    let node = hist.get_node_version(node_head).unwrap();
-    let edge_head = hist.get_current_edge_version(edge_id).unwrap();
-    let edge = hist.get_edge_version(edge_head).unwrap();
-
-    let err = reconstruct_node_base_from_snapshot(&std::collections::HashMap::new(), node)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("is not in the persistence snapshot"), "{err}");
-    let err = reconstruct_edge_base_from_snapshot(&std::collections::HashMap::new(), edge)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("is not in the persistence snapshot"), "{err}");
-}
-
-/// A chain that ends without an anchor has no base state to apply the delta
-/// to, so reconstruction fails instead of guessing.
-#[test]
-fn test_reconstruct_base_from_snapshot_refuses_a_chain_without_an_anchor() {
-    let (historical, node_id, edge_id, _) = sparse_delta_history();
-    let hist = historical.read();
-    let node_head = hist.get_current_node_version(node_id).unwrap();
-    let node = hist.get_node_version(node_head).unwrap();
-    let edge_head = hist.get_current_edge_version(edge_id).unwrap();
-    let edge = hist.get_edge_version(edge_head).unwrap();
-
-    // Stand a delta with no predecessor in for the anchor the head points at.
-    let mut orphan_node = node.clone();
-    orphan_node.prev_version = None;
-    let node_map =
-        std::collections::HashMap::from([(node.prev_version.unwrap(), Arc::new(orphan_node))]);
-    let err = reconstruct_node_base_from_snapshot(&node_map, node)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("no anchor in chain"), "{err}");
-
-    let mut orphan_edge = edge.clone();
-    orphan_edge.prev_version = None;
-    let edge_map =
-        std::collections::HashMap::from([(edge.prev_version.unwrap(), Arc::new(orphan_edge))]);
-    let err = reconstruct_edge_base_from_snapshot(&edge_map, edge)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("no anchor in chain"), "{err}");
-}
-
 // ============================================================================
 // Issue #3490: cross-process reload must not lose multi-property nodes to a
 // "String interner mismatch". See src/storage/index_persistence/strings.rs.

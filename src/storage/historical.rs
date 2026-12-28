@@ -55,6 +55,8 @@ use chain::{ChainSlot, ChainTables};
 use cold_tier::{ColdEdge, ColdSummary};
 use hooks::{AnchorHookContext, HookMetrics};
 pub use hooks::{HookMetricsSnapshot, PreAnchorHook};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use reconstruct::ChainVersion;
 pub(crate) use slices::{UpdatePlan, is_open_slice, plan_update};
 pub use snapshot_policy::SnapshotPolicy;
 use snapshot_policy::SnapshotPolicyRegistry;
