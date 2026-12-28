@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Volatility shift (experimental, `semantic-temporal`):
+  `AletheiaDB::volatility_shift(&VolatilityShiftQuery)` answers "is this kind of
+  fact changing faster than it used to?". It cuts valid time at a date you give,
+  compares facts of equal age on the two sides (log-rank test), and says
+  `Faster`, `Slower`, `NotShown` or `InsufficientData`, with the rate ratio and
+  the half-life on each side. Read-only.
 ### Fixed
 
 - MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
