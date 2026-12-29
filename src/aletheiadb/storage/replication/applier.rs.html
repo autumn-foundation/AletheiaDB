@@ -393,102 +393,103 @@
 <a href=#393 id=393 data-nosnippet>393</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>((manager, tracker)) = handles.persistence.as_ref()
 <a href=#394 id=394 data-nosnippet>394</a>            &amp;&amp; persist.is_due(opts, Instant::now())
 <a href=#395 id=395 data-nosnippet>395</a>        {
-<a href=#396 id=396 data-nosnippet>396</a>            <span class="kw">let </span>applied_lsn = progress.last_applied_lsn();
-<a href=#397 id=397 data-nosnippet>397</a>            <span class="comment">// The constraint set goes first: once an LSN is recorded, a restart
-<a href=#398 id=398 data-nosnippet>398</a>            // does not see the declares and drops below it again (Issue #4160).
-<a href=#399 id=399 data-nosnippet>399</a>            </span><span class="kw">let </span>result = save_constraints(handles, manager).and_then(|()| {
-<a href=#400 id=400 data-nosnippet>400</a>                <span class="kw">crate</span>::storage::index_persistence::operations::persist_all_indexes_at_lsn(
-<a href=#401 id=401 data-nosnippet>401</a>                    <span class="kw-2">&amp;</span>handles.current,
-<a href=#402 id=402 data-nosnippet>402</a>                    <span class="kw-2">&amp;</span>handles.historical,
-<a href=#403 id=403 data-nosnippet>403</a>                    <span class="kw-2">&amp;</span>handles.temporal_indexes,
-<a href=#404 id=404 data-nosnippet>404</a>                    manager,
-<a href=#405 id=405 data-nosnippet>405</a>                    tracker,
-<a href=#406 id=406 data-nosnippet>406</a>                    applied_lsn,
-<a href=#407 id=407 data-nosnippet>407</a>                )
-<a href=#408 id=408 data-nosnippet>408</a>            });
-<a href=#409 id=409 data-nosnippet>409</a>            persist.settle(result, applied_lsn, opts, progress, Instant::now());
-<a href=#410 id=410 data-nosnippet>410</a>        }
-<a href=#411 id=411 data-nosnippet>411</a>
-<a href=#412 id=412 data-nosnippet>412</a>        park_for(shutdown, opts.poll_interval);
-<a href=#413 id=413 data-nosnippet>413</a>    }
-<a href=#414 id=414 data-nosnippet>414</a>
-<a href=#415 id=415 data-nosnippet>415</a>    progress.state.store(STATE_STOPPED, Ordering::Release);
-<a href=#416 id=416 data-nosnippet>416</a>}
-<a href=#417 id=417 data-nosnippet>417</a>
-<a href=#418 id=418 data-nosnippet>418</a><span class="doccomment">/// Record the constraint set of this replica (Issue #4160).
-<a href=#419 id=419 data-nosnippet>419</a></span><span class="kw">fn </span>save_constraints(
-<a href=#420 id=420 data-nosnippet>420</a>    handles: <span class="kw-2">&amp;</span>ReplicaStorageHandles,
-<a href=#421 id=421 data-nosnippet>421</a>    manager: <span class="kw-2">&amp;</span>IndexPersistenceManager,
-<a href=#422 id=422 data-nosnippet>422</a>) -&gt; <span class="kw">crate</span>::core::error::Result&lt;()&gt; {
-<a href=#423 id=423 data-nosnippet>423</a>    <span class="comment">// Under the DDL lock, so that a local DDL call that started before the
-<a href=#424 id=424 data-nosnippet>424</a>    // node became a replica is in the set, or has a later LSN.
-<a href=#425 id=425 data-nosnippet>425</a>    </span><span class="kw">let </span>set = {
-<a href=#426 id=426 data-nosnippet>426</a>        <span class="kw">let </span>_ddl = handles.constraint_registry.lock_unique_ddl();
-<a href=#427 id=427 data-nosnippet>427</a>        ReplicatedConstraints::new(
-<a href=#428 id=428 data-nosnippet>428</a>            handles.wal.current_lsn().<span class="number">0</span>,
-<a href=#429 id=429 data-nosnippet>429</a>            handles.constraint_registry.export_unique_constraints(),
-<a href=#430 id=430 data-nosnippet>430</a>        )
-<a href=#431 id=431 data-nosnippet>431</a>    };
-<a href=#432 id=432 data-nosnippet>432</a>    manager.save_replicated_constraints(<span class="kw-2">&amp;</span>set).map_err(|e| {
-<a href=#433 id=433 data-nosnippet>433</a>        StorageError::PersistenceError(<span class="macro">format!</span>(<span class="string">"failed to save the replicated constraints: {e}"</span>))
-<a href=#434 id=434 data-nosnippet>434</a>            .into()
-<a href=#435 id=435 data-nosnippet>435</a>    })
-<a href=#436 id=436 data-nosnippet>436</a>}
-<a href=#437 id=437 data-nosnippet>437</a>
-<a href=#438 id=438 data-nosnippet>438</a><span class="doccomment">/// `None` if `entries` is a dense LSN run starting exactly at `expected_lsn`,
-<a href=#439 id=439 data-nosnippet>439</a>/// with only the gaps that `skipped` declares (an empty batch is trivially
-<a href=#440 id=440 data-nosnippet>440</a>/// conforming); otherwise a description of the first violation. Each skip
-<a href=#441 id=441 data-nosnippet>441</a>/// must be non-empty, in order, and end at an entry of the batch
-<a href=#442 id=442 data-nosnippet>442</a>/// (Issue #3897). See the call site for why this is enforced.
-<a href=#443 id=443 data-nosnippet>443</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>batch_continuity_error(
-<a href=#444 id=444 data-nosnippet>444</a>    entries: <span class="kw-2">&amp;</span>[WalEntry],
-<a href=#445 id=445 data-nosnippet>445</a>    skipped: <span class="kw-2">&amp;</span>[LsnRange],
-<a href=#446 id=446 data-nosnippet>446</a>    expected_lsn: u64,
-<a href=#447 id=447 data-nosnippet>447</a>) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
-<a href=#448 id=448 data-nosnippet>448</a>    <span class="kw">let </span><span class="kw-2">mut </span>expected = expected_lsn;
-<a href=#449 id=449 data-nosnippet>449</a>    <span class="kw">let </span><span class="kw-2">mut </span>skips = skipped.iter().peekable();
-<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
-<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(skip) = skips.next_if(|s| s.start == expected) {
-<a href=#452 id=452 data-nosnippet>452</a>            <span class="kw">if </span>skip.end &lt;= skip.start || entry.lsn.<span class="number">0 </span>!= skip.end {
-<a href=#453 id=453 data-nosnippet>453</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(
-<a href=#454 id=454 data-nosnippet>454</a>                    <span class="string">"replication source returned a bad skip [{}, {}) before LSN {}; \
-<a href=#455 id=455 data-nosnippet>455</a>                     dropping batch and re-requesting"</span>,
-<a href=#456 id=456 data-nosnippet>456</a>                    skip.start, skip.end, entry.lsn.<span class="number">0
-<a href=#457 id=457 data-nosnippet>457</a>                </span>));
-<a href=#458 id=458 data-nosnippet>458</a>            }
-<a href=#459 id=459 data-nosnippet>459</a>            expected = skip.end;
-<a href=#460 id=460 data-nosnippet>460</a>        }
-<a href=#461 id=461 data-nosnippet>461</a>        <span class="kw">if </span>entry.lsn.<span class="number">0 </span>!= expected {
-<a href=#462 id=462 data-nosnippet>462</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(
-<a href=#463 id=463 data-nosnippet>463</a>                <span class="string">"replication source returned a non-contiguous batch: expected LSN \
-<a href=#464 id=464 data-nosnippet>464</a>                 {expected}, got {}; dropping batch and re-requesting"</span>,
-<a href=#465 id=465 data-nosnippet>465</a>                entry.lsn.<span class="number">0
-<a href=#466 id=466 data-nosnippet>466</a>            </span>));
-<a href=#467 id=467 data-nosnippet>467</a>        }
-<a href=#468 id=468 data-nosnippet>468</a>        expected = expected.wrapping_add(<span class="number">1</span>);
-<a href=#469 id=469 data-nosnippet>469</a>    }
-<a href=#470 id=470 data-nosnippet>470</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(skip) = skips.next() {
-<a href=#471 id=471 data-nosnippet>471</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(
-<a href=#472 id=472 data-nosnippet>472</a>            <span class="string">"replication source returned a skip [{}, {}) that ends at no entry of the \
-<a href=#473 id=473 data-nosnippet>473</a>             batch; dropping batch and re-requesting"</span>,
-<a href=#474 id=474 data-nosnippet>474</a>            skip.start, skip.end
-<a href=#475 id=475 data-nosnippet>475</a>        ));
-<a href=#476 id=476 data-nosnippet>476</a>    }
-<a href=#477 id=477 data-nosnippet>477</a>    <span class="prelude-val">None
-<a href=#478 id=478 data-nosnippet>478</a></span>}
-<a href=#479 id=479 data-nosnippet>479</a>
-<a href=#480 id=480 data-nosnippet>480</a><span class="doccomment">/// Sleep for up to `dur`, checking `shutdown` in small increments so a
-<a href=#481 id=481 data-nosnippet>481</a>/// shutdown request is picked up promptly rather than after the full
-<a href=#482 id=482 data-nosnippet>482</a>/// interval.
-<a href=#483 id=483 data-nosnippet>483</a></span><span class="kw">fn </span>park_for(shutdown: <span class="kw-2">&amp;</span>AtomicBool, dur: Duration) {
-<a href=#484 id=484 data-nosnippet>484</a>    <span class="kw">let </span>step = Duration::from_millis(<span class="number">10</span>).min(dur.max(Duration::from_millis(<span class="number">1</span>)));
-<a href=#485 id=485 data-nosnippet>485</a>    <span class="kw">let </span><span class="kw-2">mut </span>waited = Duration::ZERO;
-<a href=#486 id=486 data-nosnippet>486</a>    <span class="kw">while </span>waited &lt; dur &amp;&amp; !shutdown.load(Ordering::Acquire) {
-<a href=#487 id=487 data-nosnippet>487</a>        thread::sleep(step);
-<a href=#488 id=488 data-nosnippet>488</a>        waited += step;
-<a href=#489 id=489 data-nosnippet>489</a>    }
-<a href=#490 id=490 data-nosnippet>490</a>}
-<a href=#491 id=491 data-nosnippet>491</a>
-<a href=#492 id=492 data-nosnippet>492</a><span class="attr">#[cfg(test)]
-<a href=#493 id=493 data-nosnippet>493</a></span><span class="kw">mod </span>tests;
+<a href=#396 id=396 data-nosnippet>396</a>            <span class="kw">let </span>_saves = manager.lock_saves();
+<a href=#397 id=397 data-nosnippet>397</a>            <span class="kw">let </span>applied_lsn = progress.last_applied_lsn();
+<a href=#398 id=398 data-nosnippet>398</a>            <span class="comment">// The constraint set goes first: once an LSN is recorded, a restart
+<a href=#399 id=399 data-nosnippet>399</a>            // does not see the declares and drops below it again (Issue #4160).
+<a href=#400 id=400 data-nosnippet>400</a>            </span><span class="kw">let </span>result = save_constraints(handles, manager).and_then(|()| {
+<a href=#401 id=401 data-nosnippet>401</a>                <span class="kw">crate</span>::storage::index_persistence::operations::persist_all_indexes_at_lsn(
+<a href=#402 id=402 data-nosnippet>402</a>                    <span class="kw-2">&amp;</span>handles.current,
+<a href=#403 id=403 data-nosnippet>403</a>                    <span class="kw-2">&amp;</span>handles.historical,
+<a href=#404 id=404 data-nosnippet>404</a>                    <span class="kw-2">&amp;</span>handles.temporal_indexes,
+<a href=#405 id=405 data-nosnippet>405</a>                    manager,
+<a href=#406 id=406 data-nosnippet>406</a>                    tracker,
+<a href=#407 id=407 data-nosnippet>407</a>                    applied_lsn,
+<a href=#408 id=408 data-nosnippet>408</a>                )
+<a href=#409 id=409 data-nosnippet>409</a>            });
+<a href=#410 id=410 data-nosnippet>410</a>            persist.settle(result, applied_lsn, opts, progress, Instant::now());
+<a href=#411 id=411 data-nosnippet>411</a>        }
+<a href=#412 id=412 data-nosnippet>412</a>
+<a href=#413 id=413 data-nosnippet>413</a>        park_for(shutdown, opts.poll_interval);
+<a href=#414 id=414 data-nosnippet>414</a>    }
+<a href=#415 id=415 data-nosnippet>415</a>
+<a href=#416 id=416 data-nosnippet>416</a>    progress.state.store(STATE_STOPPED, Ordering::Release);
+<a href=#417 id=417 data-nosnippet>417</a>}
+<a href=#418 id=418 data-nosnippet>418</a>
+<a href=#419 id=419 data-nosnippet>419</a><span class="doccomment">/// Record the constraint set of this replica (Issue #4160).
+<a href=#420 id=420 data-nosnippet>420</a></span><span class="kw">fn </span>save_constraints(
+<a href=#421 id=421 data-nosnippet>421</a>    handles: <span class="kw-2">&amp;</span>ReplicaStorageHandles,
+<a href=#422 id=422 data-nosnippet>422</a>    manager: <span class="kw-2">&amp;</span>IndexPersistenceManager,
+<a href=#423 id=423 data-nosnippet>423</a>) -&gt; <span class="kw">crate</span>::core::error::Result&lt;()&gt; {
+<a href=#424 id=424 data-nosnippet>424</a>    <span class="comment">// Under the DDL lock, so that a local DDL call that started before the
+<a href=#425 id=425 data-nosnippet>425</a>    // node became a replica is in the set, or has a later LSN.
+<a href=#426 id=426 data-nosnippet>426</a>    </span><span class="kw">let </span>set = {
+<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">let </span>_ddl = handles.constraint_registry.lock_unique_ddl();
+<a href=#428 id=428 data-nosnippet>428</a>        ReplicatedConstraints::new(
+<a href=#429 id=429 data-nosnippet>429</a>            handles.wal.current_lsn().<span class="number">0</span>,
+<a href=#430 id=430 data-nosnippet>430</a>            handles.constraint_registry.export_unique_constraints(),
+<a href=#431 id=431 data-nosnippet>431</a>        )
+<a href=#432 id=432 data-nosnippet>432</a>    };
+<a href=#433 id=433 data-nosnippet>433</a>    manager.save_replicated_constraints(<span class="kw-2">&amp;</span>set).map_err(|e| {
+<a href=#434 id=434 data-nosnippet>434</a>        StorageError::PersistenceError(<span class="macro">format!</span>(<span class="string">"failed to save the replicated constraints: {e}"</span>))
+<a href=#435 id=435 data-nosnippet>435</a>            .into()
+<a href=#436 id=436 data-nosnippet>436</a>    })
+<a href=#437 id=437 data-nosnippet>437</a>}
+<a href=#438 id=438 data-nosnippet>438</a>
+<a href=#439 id=439 data-nosnippet>439</a><span class="doccomment">/// `None` if `entries` is a dense LSN run starting exactly at `expected_lsn`,
+<a href=#440 id=440 data-nosnippet>440</a>/// with only the gaps that `skipped` declares (an empty batch is trivially
+<a href=#441 id=441 data-nosnippet>441</a>/// conforming); otherwise a description of the first violation. Each skip
+<a href=#442 id=442 data-nosnippet>442</a>/// must be non-empty, in order, and end at an entry of the batch
+<a href=#443 id=443 data-nosnippet>443</a>/// (Issue #3897). See the call site for why this is enforced.
+<a href=#444 id=444 data-nosnippet>444</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>batch_continuity_error(
+<a href=#445 id=445 data-nosnippet>445</a>    entries: <span class="kw-2">&amp;</span>[WalEntry],
+<a href=#446 id=446 data-nosnippet>446</a>    skipped: <span class="kw-2">&amp;</span>[LsnRange],
+<a href=#447 id=447 data-nosnippet>447</a>    expected_lsn: u64,
+<a href=#448 id=448 data-nosnippet>448</a>) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
+<a href=#449 id=449 data-nosnippet>449</a>    <span class="kw">let </span><span class="kw-2">mut </span>expected = expected_lsn;
+<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">let </span><span class="kw-2">mut </span>skips = skipped.iter().peekable();
+<a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">for </span>entry <span class="kw">in </span>entries {
+<a href=#452 id=452 data-nosnippet>452</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(skip) = skips.next_if(|s| s.start == expected) {
+<a href=#453 id=453 data-nosnippet>453</a>            <span class="kw">if </span>skip.end &lt;= skip.start || entry.lsn.<span class="number">0 </span>!= skip.end {
+<a href=#454 id=454 data-nosnippet>454</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(
+<a href=#455 id=455 data-nosnippet>455</a>                    <span class="string">"replication source returned a bad skip [{}, {}) before LSN {}; \
+<a href=#456 id=456 data-nosnippet>456</a>                     dropping batch and re-requesting"</span>,
+<a href=#457 id=457 data-nosnippet>457</a>                    skip.start, skip.end, entry.lsn.<span class="number">0
+<a href=#458 id=458 data-nosnippet>458</a>                </span>));
+<a href=#459 id=459 data-nosnippet>459</a>            }
+<a href=#460 id=460 data-nosnippet>460</a>            expected = skip.end;
+<a href=#461 id=461 data-nosnippet>461</a>        }
+<a href=#462 id=462 data-nosnippet>462</a>        <span class="kw">if </span>entry.lsn.<span class="number">0 </span>!= expected {
+<a href=#463 id=463 data-nosnippet>463</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(
+<a href=#464 id=464 data-nosnippet>464</a>                <span class="string">"replication source returned a non-contiguous batch: expected LSN \
+<a href=#465 id=465 data-nosnippet>465</a>                 {expected}, got {}; dropping batch and re-requesting"</span>,
+<a href=#466 id=466 data-nosnippet>466</a>                entry.lsn.<span class="number">0
+<a href=#467 id=467 data-nosnippet>467</a>            </span>));
+<a href=#468 id=468 data-nosnippet>468</a>        }
+<a href=#469 id=469 data-nosnippet>469</a>        expected = expected.wrapping_add(<span class="number">1</span>);
+<a href=#470 id=470 data-nosnippet>470</a>    }
+<a href=#471 id=471 data-nosnippet>471</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(skip) = skips.next() {
+<a href=#472 id=472 data-nosnippet>472</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(
+<a href=#473 id=473 data-nosnippet>473</a>            <span class="string">"replication source returned a skip [{}, {}) that ends at no entry of the \
+<a href=#474 id=474 data-nosnippet>474</a>             batch; dropping batch and re-requesting"</span>,
+<a href=#475 id=475 data-nosnippet>475</a>            skip.start, skip.end
+<a href=#476 id=476 data-nosnippet>476</a>        ));
+<a href=#477 id=477 data-nosnippet>477</a>    }
+<a href=#478 id=478 data-nosnippet>478</a>    <span class="prelude-val">None
+<a href=#479 id=479 data-nosnippet>479</a></span>}
+<a href=#480 id=480 data-nosnippet>480</a>
+<a href=#481 id=481 data-nosnippet>481</a><span class="doccomment">/// Sleep for up to `dur`, checking `shutdown` in small increments so a
+<a href=#482 id=482 data-nosnippet>482</a>/// shutdown request is picked up promptly rather than after the full
+<a href=#483 id=483 data-nosnippet>483</a>/// interval.
+<a href=#484 id=484 data-nosnippet>484</a></span><span class="kw">fn </span>park_for(shutdown: <span class="kw-2">&amp;</span>AtomicBool, dur: Duration) {
+<a href=#485 id=485 data-nosnippet>485</a>    <span class="kw">let </span>step = Duration::from_millis(<span class="number">10</span>).min(dur.max(Duration::from_millis(<span class="number">1</span>)));
+<a href=#486 id=486 data-nosnippet>486</a>    <span class="kw">let </span><span class="kw-2">mut </span>waited = Duration::ZERO;
+<a href=#487 id=487 data-nosnippet>487</a>    <span class="kw">while </span>waited &lt; dur &amp;&amp; !shutdown.load(Ordering::Acquire) {
+<a href=#488 id=488 data-nosnippet>488</a>        thread::sleep(step);
+<a href=#489 id=489 data-nosnippet>489</a>        waited += step;
+<a href=#490 id=490 data-nosnippet>490</a>    }
+<a href=#491 id=491 data-nosnippet>491</a>}
+<a href=#492 id=492 data-nosnippet>492</a>
+<a href=#493 id=493 data-nosnippet>493</a><span class="attr">#[cfg(test)]
+<a href=#494 id=494 data-nosnippet>494</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
