@@ -5,7 +5,7 @@
  * sandbox, so these tests inject a mock `fetch` that returns canned responses
  * whose shapes match `tests/parity/inventory.json` and the autumn-server
  * `*_tools.rs` handlers. This is the record-replay approach the issue permits
- * for the unit layer; integration against a live binary is wired separately.
+ * for the unit layer; `test-live/` calls a real daemon.
  */
 
 import type { FetchLike, FetchResponseLike } from '../src/index.js';

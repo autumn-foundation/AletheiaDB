@@ -50,7 +50,7 @@ describe('priority_properties is comma-joined onto the nine budgetable GET reads
     ['traverse', (db) => db.traverse({ startNodeId: 1, edgeLabel: 'KNOWS', ...budget }), traverseBody],
     ['getOutgoingEdges', (db) => db.getOutgoingEdges(1, budget), edgeList],
     ['getIncomingEdges', (db) => db.getIncomingEdges(1, budget), edgeList],
-    ['getNodeHistory', (db) => db.getNodeHistory(1, budget), { node_id: 1, results: [] }],
+    ['getNodeHistory', (db) => db.getNodeHistory(1, budget), { node_id: 1, version_count: 0, versions: [] }],
     // `GET /schema` is budgetable too (#3353 `BUDGETABLE_READ_TOOLS`) and its
     // `GetSchemaQuery` carries the same `de_priority_properties` comma-split
     // (crates/aletheia-server/src/schema_batch_tools.rs).
