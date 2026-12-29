@@ -783,7 +783,7 @@ impl AletheiaDB {
             complete_from,
         } = entries;
         #[cfg(not(target_arch = "wasm32"))]
-        let loaded_lsn = crate::storage::index_persistence::operations::load_indexes_startup(
+        let loaded = crate::storage::index_persistence::operations::load_indexes_startup(
             manager,
             &self.current,
             &self.historical,
@@ -791,6 +791,8 @@ impl AletheiaDB {
             &self.edge_id_gen,
             &self.version_id_gen,
         )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let loaded_lsn = loaded.map(|snapshot| snapshot.lsn);
         // The ephemeral wasm profile has no persisted indexes.
         #[cfg(target_arch = "wasm32")]
         let loaded_lsn: Option<u64> = {
@@ -800,6 +802,18 @@ impl AletheiaDB {
 
         if let Some(lsn) = loaded_lsn {
             self.apply_manifest_lsn(lsn, tracker);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(snapshot), Some(tracker)) = (loaded, tracker)
+            && snapshot.complete
+        {
+            // With no write after this, a save has nothing to do.
+            let history = self.historical.read();
+            tracker.set_saved_versions(
+                history.get_node_versions().len(),
+                history.get_edge_versions().len(),
+            );
+            tracker.loaded_all_at(snapshot.lsn);
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.historical

@@ -290,6 +290,12 @@ feature.
   saved manifest LSN, and keeps the last record of each unique constraint
   (ADR-0090). State that recovery reads only from the log needs the same care. A
   manifest LSN comes from `InFlightLsns::applied_watermark`, not `current_lsn()`.
+- **A save copies, then converts.** `copy_state` holds the locks; nothing that
+  converts or writes an index file does. Every save holds
+  `IndexPersistenceManager::lock_saves` from before it reads the watermark; it
+  comes before every lock in the list. A change that writes no WAL record and is
+  in an index file must call `PersistenceTracker::record_mutation`, or the next
+  save can skip it.
 - **One live handle per directory.** Every open takes `writer.lock`
   (`src/storage/dir_lock.rs`, ADR-0077). Code that writes to a data directory
   before it opens the database takes the lock first. A crash test calls

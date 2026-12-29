@@ -918,3 +918,44 @@ fn a_replica_flushes_while_it_follows_its_primary() {
     follow(&replica);
     caught_up(&replica, 70);
 }
+
+/// A small change of an embedding is stored as a change of its base version. A
+/// flush can move the base to disk. A save then reads it from there.
+#[test]
+fn a_save_after_a_flush_keeps_small_embedding_changes() {
+    let dir = TempDir::new().unwrap();
+    let db = open(cold_config(dir.path()));
+    let vector = |step: usize| {
+        let mut vector = vec![0.5f32; 64];
+        vector[0] = step as f32;
+        vector
+    };
+    let properties = |step: usize| {
+        PropertyMapBuilder::new()
+            .insert_vector("embedding", &vector(step))
+            .build()
+    };
+    let node = db.create_node("Doc", properties(0)).unwrap();
+    for step in 1..5 {
+        db.write(|tx| tx.update_node(node, properties(step)))
+            .unwrap();
+    }
+    assert!(db.flush_history().unwrap().versions_moved() > 0);
+    db.persist_indexes().unwrap();
+    db.simulate_crash();
+
+    let db = open(cold_config(dir.path()));
+    let history = db.get_node_history(node).unwrap();
+    let read: Vec<_> = history
+        .versions
+        .iter()
+        .map(|v| {
+            v.properties
+                .get("embedding")
+                .and_then(|v| v.as_vector())
+                .unwrap()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(read, (0..5).map(vector).collect::<Vec<_>>());
+}

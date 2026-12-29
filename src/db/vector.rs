@@ -43,7 +43,13 @@ impl AletheiaDB {
             crate::observability::vector_index_span("enable_vector_index", property_name).entered();
         self.current
             .enable_vector_index(property_name, config)
-            .record_error_metric()
+            .record_error_metric()?;
+        // No log record shows this change, so count it. A save would
+        // otherwise find nothing new and skip the index.
+        if let Some(tracker) = &self.persistence_tracker {
+            tracker.record_mutation(crate::storage::index_persistence::tracker::IndexPart::Vector);
+        }
+        Ok(())
     }
 
     /// Rebuild a vector index from the vector properties of current nodes.
@@ -104,7 +110,7 @@ impl AletheiaDB {
         // saves the rebuilt index (otherwise it would only be persisted after
         // the next vector write or on shutdown/persist_indexes).
         if let Some(ref tracker) = self.persistence_tracker {
-            tracker.record_vector_mutation();
+            tracker.record_mutation(crate::storage::index_persistence::tracker::IndexPart::Vector);
         }
         Ok(indexed)
     }
@@ -294,7 +300,7 @@ impl AletheiaDB {
             }
         };
         if created_vector_index && let Some(ref tracker) = self.persistence_tracker {
-            tracker.record_vector_mutation();
+            tracker.record_mutation(crate::storage::index_persistence::tracker::IndexPart::Vector);
         }
         spill_backlog_in_background(&temporal_index);
 

@@ -393,6 +393,7 @@ fn run_applier_loop(
         if let Some((manager, tracker)) = handles.persistence.as_ref()
             && persist.is_due(opts, Instant::now())
         {
+            let _saves = manager.lock_saves();
             let applied_lsn = progress.last_applied_lsn();
             // The constraint set goes first: once an LSN is recorded, a restart
             // does not see the declares and drops below it again (Issue #4160).

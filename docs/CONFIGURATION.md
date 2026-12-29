@@ -244,7 +244,7 @@ file holds plain vectors. See
 | `data_dir` | PathBuf | "data" | Directory for index files (cwd-relative placeholder; always set explicitly when enabling) |
 | `load_on_startup` | bool | true | Load indexes on startup (only applies when enabled) |
 | `use_mmap` | bool | true | Use memory-mapped loading |
-| `persist_on_shutdown` | bool | true | Persist every index one last time when the database closes. Turn it off for a handle that only reads, such as one over a throwaway copy: the next open replays from the WAL whatever the index files lack |
+| `persist_on_shutdown` | bool | true | Persist every index one last time when the database closes, if something changed since the last save. Turn it off for a handle that only reads, such as one over a throwaway copy: the next open replays from the WAL whatever the index files lack |
 | `max_interned_strings` | usize | 4294967295 | Max unique interned strings. The default is the size of the ID space, so it is no limit; read at `open()`, so changing it requires a restart |
 | `policies` | PersistencePolicies | Default | Automatic persistence policies |
 
