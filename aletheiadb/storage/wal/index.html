@@ -36,7 +36,7 @@ high-throughput write operations while maintaining ACID compliance.</p>
 </ol>
 <h2 id="durability-modes"><a class="doc-anchor" href="#durability-modes">§</a>Durability Modes</h2><div class="table"><table><thead><tr><th>Mode</th><th>Latency</th><th>Throughput</th><th>ACID</th></tr></thead><tbody>
 <tr><td>Synchronous</td><td>~1.5ms</td><td>~600/sec</td><td>✅ Full</td></tr>
-<tr><td>GroupCommit</td><td>~10-50ms</td><td>~100K+/sec</td><td>✅ Full</td></tr>
+<tr><td>GroupCommit</td><td>~1ms + fsync</td><td>up to ~40K/sec</td><td>✅ Full</td></tr>
 <tr><td>Async</td><td>&lt;100ns</td><td>~500K+/sec</td><td>❌ Eventual</td></tr>
 </tbody></table>
 </div>

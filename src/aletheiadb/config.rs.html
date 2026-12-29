@@ -95,7 +95,7 @@
 <a href=#95 id=95 data-nosnippet>95</a>
 <a href=#96 id=96 data-nosnippet>96</a>    <span class="doccomment">/// Durability mode controlling when data is synced to disk.
 <a href=#97 id=97 data-nosnippet>97</a>    /// This determines the tradeoff between durability guarantees and performance.
-<a href=#98 id=98 data-nosnippet>98</a>    /// Default: GroupCommit (10ms delay, 200 batch size)
+<a href=#98 id=98 data-nosnippet>98</a>    /// Default: [`DurabilityMode::group_commit_default`](crate::storage::wal::DurabilityMode::group_commit_default)
 <a href=#99 id=99 data-nosnippet>99</a>    </span><span class="kw">pub </span>durability_mode: <span class="kw">crate</span>::storage::wal::DurabilityMode,
 <a href=#100 id=100 data-nosnippet>100</a>
 <a href=#101 id=101 data-nosnippet>101</a>    <span class="doccomment">/// Recovery policy for a crash-torn trailing entry (Issue #3433).
@@ -1536,21 +1536,18 @@
 <a href=#1536 id=1536 data-nosnippet>1536</a>        .wal(
 <a href=#1537 id=1537 data-nosnippet>1537</a>            WalConfigBuilder::new()
 <a href=#1538 id=1538 data-nosnippet>1538</a>                .wal_dir(data_dir.join(<span class="string">"wal"</span>))
-<a href=#1539 id=1539 data-nosnippet>1539</a>                .durability_mode(DurabilityMode::GroupCommit {
-<a href=#1540 id=1540 data-nosnippet>1540</a>                    max_delay_ms: <span class="number">10</span>,
-<a href=#1541 id=1541 data-nosnippet>1541</a>                    max_batch_size: <span class="number">200</span>,
-<a href=#1542 id=1542 data-nosnippet>1542</a>                })
-<a href=#1543 id=1543 data-nosnippet>1543</a>                .build(),
-<a href=#1544 id=1544 data-nosnippet>1544</a>        )
-<a href=#1545 id=1545 data-nosnippet>1545</a>        .persistence(PersistenceConfig {
-<a href=#1546 id=1546 data-nosnippet>1546</a>            enabled: <span class="bool-val">true</span>,
-<a href=#1547 id=1547 data-nosnippet>1547</a>            data_dir: data_dir.join(<span class="string">"indexes"</span>),
-<a href=#1548 id=1548 data-nosnippet>1548</a>            load_on_startup: <span class="bool-val">true</span>,
-<a href=#1549 id=1549 data-nosnippet>1549</a>            ..Default::default()
-<a href=#1550 id=1550 data-nosnippet>1550</a>        })
-<a href=#1551 id=1551 data-nosnippet>1551</a>        .build()
-<a href=#1552 id=1552 data-nosnippet>1552</a>}
-<a href=#1553 id=1553 data-nosnippet>1553</a>
-<a href=#1554 id=1554 data-nosnippet>1554</a><span class="attr">#[cfg(test)]
-<a href=#1555 id=1555 data-nosnippet>1555</a></span><span class="kw">mod </span>tests;
+<a href=#1539 id=1539 data-nosnippet>1539</a>                .durability_mode(DurabilityMode::group_commit_default())
+<a href=#1540 id=1540 data-nosnippet>1540</a>                .build(),
+<a href=#1541 id=1541 data-nosnippet>1541</a>        )
+<a href=#1542 id=1542 data-nosnippet>1542</a>        .persistence(PersistenceConfig {
+<a href=#1543 id=1543 data-nosnippet>1543</a>            enabled: <span class="bool-val">true</span>,
+<a href=#1544 id=1544 data-nosnippet>1544</a>            data_dir: data_dir.join(<span class="string">"indexes"</span>),
+<a href=#1545 id=1545 data-nosnippet>1545</a>            load_on_startup: <span class="bool-val">true</span>,
+<a href=#1546 id=1546 data-nosnippet>1546</a>            ..Default::default()
+<a href=#1547 id=1547 data-nosnippet>1547</a>        })
+<a href=#1548 id=1548 data-nosnippet>1548</a>        .build()
+<a href=#1549 id=1549 data-nosnippet>1549</a>}
+<a href=#1550 id=1550 data-nosnippet>1550</a>
+<a href=#1551 id=1551 data-nosnippet>1551</a><span class="attr">#[cfg(test)]
+<a href=#1552 id=1552 data-nosnippet>1552</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

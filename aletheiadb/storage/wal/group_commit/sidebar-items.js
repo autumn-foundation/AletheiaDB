@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["DEFAULT_ACQUIRE_TIMEOUT_MS"],"struct":["GroupCommitConfig","GroupCommitCoordinator"]};
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_ACQUIRE_TIMEOUT_MS","DEFAULT_GROUP_COMMIT_MAX_BATCH_SIZE","DEFAULT_GROUP_COMMIT_MAX_DELAY_MS"],"struct":["GroupCommitConfig","GroupCommitCoordinator"]};

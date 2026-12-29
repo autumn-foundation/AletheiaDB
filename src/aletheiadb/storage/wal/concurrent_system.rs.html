@@ -271,8 +271,8 @@
 <a href=#271 id=271 data-nosnippet>271</a>/// short flush interval gets at least this much slack before the flush thread
 <a href=#272 id=272 data-nosnippet>272</a>/// is judged stalled, so a scheduling hiccup never reads as a dead flusher.
 <a href=#273 id=273 data-nosnippet>273</a>///
-<a href=#274 id=274 data-nosnippet>274</a>/// Five seconds, not one: at the default 10ms interval the floor IS the
-<a href=#275 id=275 data-nosnippet>275</a>/// threshold, and a single slow fsync, a heavily oversubscribed CI runner, or
+<a href=#274 id=274 data-nosnippet>274</a>/// Five seconds, not one: at the default intervals (1ms for GroupCommit, 10ms
+<a href=#275 id=275 data-nosnippet>275</a>/// otherwise) the floor IS the threshold, and a single slow fsync, a heavily oversubscribed CI runner, or
 <a href=#276 id=276 data-nosnippet>276</a>/// a `cargo llvm-cov` run can starve a background thread for well over a
 <a href=#277 id=277 data-nosnippet>277</a>/// second. A stalled flusher stays stalled, so waiting a few seconds longer to
 <a href=#278 id=278 data-nosnippet>278</a>/// say so costs nothing, while a false "unhealthy" costs an operator a page.

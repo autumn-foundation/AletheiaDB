@@ -38,7 +38,7 @@ Default: “aletheiadb/wal”</p>
 Default: 10</p>
 </div><span id="structfield.durability_mode" class="structfield section-header"><a href="#structfield.durability_mode" class="anchor field">§</a><code>durability_mode: <a class="enum" href="../storage/wal/durability/enum.DurabilityMode.html" title="enum aletheiadb::storage::wal::durability::DurabilityMode">DurabilityMode</a></code></span><div class="docblock"><p>Durability mode controlling when data is synced to disk.
 This determines the tradeoff between durability guarantees and performance.
-Default: GroupCommit (10ms delay, 200 batch size)</p>
+Default: <a href="../storage/wal/durability/enum.DurabilityMode.html#method.group_commit_default" title="associated function aletheiadb::storage::wal::durability::DurabilityMode::group_commit_default"><code>DurabilityMode::group_commit_default</code></a></p>
 </div><span id="structfield.tolerate_torn_tail" class="structfield section-header"><a href="#structfield.tolerate_torn_tail" class="anchor field">§</a><code>tolerate_torn_tail: <a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.bool.html">bool</a></code></span><div class="docblock"><p>Recovery policy for a crash-torn trailing entry (Issue #3433).</p>
 <p>When <code>true</code> (the default), WAL replay stops at a crash-torn trailing
 entry in the FINAL segment — the shapes a crash during append leaves: a
