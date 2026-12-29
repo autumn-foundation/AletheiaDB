@@ -16,6 +16,10 @@ use super::OUTCOME_FILES;
 /// points at the uploaded artifact for the rest.
 pub const MAX_MISSED_LINES: usize = 200;
 
+/// The file of a `mutants.out` directory that lists the mutants the run plans
+/// to test. cargo-mutants writes it before it tests the first one.
+pub const MUTANTS_LIST: &str = "mutants.json";
+
 /// The gate configuration, `.github/mutants-gate.toml`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
@@ -132,6 +136,12 @@ impl Counts {
         (self.detected() * 100) as f64 >= threshold * self.viable() as f64
     }
 
+    /// Every mutant with an outcome.
+    #[must_use]
+    pub const fn tested(&self) -> u64 {
+        self.viable() + self.unviable
+    }
+
     /// Add `other` into `self`.
     pub fn add(&mut self, other: Self) {
         self.caught += other.caught;
@@ -190,6 +200,14 @@ pub fn read_counts(dir: &Path) -> Result<Counts> {
         unviable: count("unviable.txt")?,
         missed_lines,
     })
+}
+
+/// How many mutants the run in `dir` planned to test. `None` when its
+/// [`MUTANTS_LIST`] is missing or is not a list.
+fn planned_mutants(dir: &Path) -> Option<u64> {
+    let bytes = std::fs::read(dir.join(MUTANTS_LIST)).ok()?;
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
+    Some(list.len() as u64)
 }
 
 /// Shard artifacts under `dir`: `(found, skipped)`. `found` maps each
@@ -439,7 +457,8 @@ pub struct Summary {
 }
 
 /// Aggregate the weekly shard artifacts under `dir`. Fewer usable shards
-/// than `expected`, or a skipped one, marks the result partial.
+/// than `expected`, a skipped one, or one that stopped before it tested its
+/// whole list, marks the result partial.
 ///
 /// # Errors
 ///
@@ -453,8 +472,16 @@ pub fn summarize(
     let (found, skipped) = find_shard_outputs(dir)?;
     let mut total = Counts::default();
     let mut rows = Vec::new();
+    let mut unfinished = Vec::new();
+    let mut unfinished_notes = Vec::new();
     for (name, out) in &found {
         let c = read_counts(out)?;
+        let planned = planned_mutants(out);
+        if planned.is_none_or(|p| c.tested() < p) {
+            let of = planned.map_or_else(|| "unknown".to_owned(), |p| p.to_string());
+            unfinished_notes.push(format!("{name} ({} of {of} mutants tested)", c.tested()));
+            unfinished.push(name);
+        }
         rows.push(format!(
             "| {name} | {} | {} | {} | {} | {} |",
             c.caught,
@@ -466,13 +493,15 @@ pub fn summarize(
         total.add(c);
     }
     let score = total.score();
-    let partial = !skipped.is_empty() || expected.is_some_and(|e| found.len() < e);
+    let partial =
+        !skipped.is_empty() || !unfinished.is_empty() || expected.is_some_and(|e| found.len() < e);
     let score_json = serde_json::json!({
         "week": week,
         "shards": found.len(),
         "expected_shards": expected,
         "partial": partial,
         "skipped_shards": skipped,
+        "unfinished_shards": unfinished,
         "caught": total.caught,
         "timeout": total.timeout,
         "missed": total.missed,
@@ -503,8 +532,9 @@ pub fn summarize(
         let of = expected.map_or_else(String::new, |e| format!(" of {e} expected"));
         let _ = writeln!(
             md,
-            "> **:warning: PARTIAL result** — only {}{of} shard artifacts held usable output; the score below underestimates the sample and must not be treated as the weekly estimate.",
-            found.len()
+            "> **:warning: PARTIAL result** — {}{of} shard artifacts held usable output and {} finished; the score below covers part of the sample and must not be treated as the weekly estimate.",
+            found.len(),
+            found.len() - unfinished.len()
         );
     }
     if !skipped.is_empty() {
@@ -514,7 +544,14 @@ pub fn summarize(
             skipped.join(", ")
         );
     }
-    if partial || !skipped.is_empty() {
+    if !unfinished_notes.is_empty() {
+        let _ = writeln!(
+            md,
+            "> Unfinished shards: {}. If they ran out of time, raise `TOTAL_SHARDS` in `crates/xtask/src/mutants.rs`.",
+            unfinished_notes.join(", ")
+        );
+    }
+    if partial {
         md.push('\n');
     }
     let total_score = fmt_score(score, Some(threshold));

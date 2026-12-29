@@ -197,7 +197,7 @@ enum MutantsCmd {
     WeeklySetup,
     /// Run one weekly job of the rotating sample.
     WeeklyShard {
-        /// The window's first shard (from weekly-setup).
+        /// The week's first shard (from weekly-setup).
         #[arg(long)]
         start: u64,
         /// This job's index in the window.

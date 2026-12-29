@@ -45,6 +45,13 @@ fn write_out(
     }
 }
 
+/// The `mutants.json` cargo-mutants writes when it starts: the shard's list.
+fn write_planned(dir: &Path, planned: usize) {
+    let list = vec![serde_json::json!({"name": "m"}); planned];
+    let body = serde_json::to_string(&list).expect("json");
+    std::fs::write(dir.join(MUTANTS_LIST), body).expect("write");
+}
+
 fn single(dir: &Path) -> Input {
     Input::Single {
         dir: dir.to_path_buf(),
@@ -236,6 +243,9 @@ fn make_weekly(root: &Path) -> PathBuf {
         false,
     );
     write_out(&s.join("mutants-weekly-shard-2"), 30, 10, 0, 0, true);
+    write_planned(&s.join("mutants-weekly-shard-0"), 15);
+    write_planned(&s.join("mutants-weekly-shard-1/mutants.out"), 33);
+    write_planned(&s.join("mutants-weekly-shard-2"), 40);
     s
 }
 
@@ -302,6 +312,48 @@ fn summarize_marks_partial_and_skipped() {
         serde_json::json!(["mutants-weekly-shard-3"])
     );
     assert_eq!(skipped.score_json["shards"], 3);
+}
+
+/// A job cancelled at its time limit still uploads outcome files.
+#[test]
+fn summarize_marks_a_shard_that_did_not_finish_as_partial() {
+    let (_t, p) = tmp();
+    let s = p.join("s");
+    for (name, planned) in [("done", 10), ("stopped", 24)] {
+        write_out(&s.join(name), 6, 2, 1, 1, false);
+        write_planned(&s.join(name), planned);
+    }
+    let sum = summarize(&s, GOOD, None, Some(2)).expect("summarize");
+    assert_eq!(sum.score_json["partial"], true);
+    assert_eq!(
+        sum.score_json["unfinished_shards"],
+        serde_json::json!(["stopped"])
+    );
+    assert!(sum.markdown.contains("PARTIAL"), "{}", sum.markdown);
+    assert!(sum.markdown.contains("stopped (10 of 24 mutants tested)"));
+    assert!(!sum.markdown.contains("done ("));
+
+    write_planned(&s.join("stopped"), 10);
+    let sum = summarize(&s, GOOD, None, Some(2)).expect("summarize");
+    assert_eq!(sum.score_json["partial"], false);
+    assert_eq!(sum.score_json["unfinished_shards"], serde_json::json!([]));
+    assert!(!sum.markdown.contains("PARTIAL"));
+}
+
+/// Without a readable list nothing shows that the shard finished.
+#[test]
+fn summarize_marks_a_shard_with_no_readable_list_as_partial() {
+    let (_t, p) = tmp();
+    let s = p.join("s");
+    write_out(&s.join("s0"), 6, 2, 1, 1, false);
+    for list in [None, Some("[{"), Some("{}")] {
+        if let Some(text) = list {
+            std::fs::write(s.join("s0").join(MUTANTS_LIST), text).expect("write");
+        }
+        let sum = summarize(&s, GOOD, None, Some(1)).expect("summarize");
+        assert_eq!(sum.score_json["partial"], true, "{list:?}");
+        assert!(sum.markdown.contains("s0 (10 of unknown mutants tested)"));
+    }
 }
 
 fn make_pr(root: &Path) -> PathBuf {

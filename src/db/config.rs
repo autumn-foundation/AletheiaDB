@@ -719,7 +719,7 @@ impl AletheiaDB {
         // durable authority applied, and before anything uses a key (ADR-0073).
         config.crypto_profile.check_config(&config).into_result()?;
         let resume = startup::resolve_resume_ciphers(&mut config)?;
-        let keys = startup::AtRestKeys::build(&config)?;
+        let keys = startup::AtRestKeys::build(&mut config)?;
 
         let persistence = startup::PersistenceParts::build(&config, &resume, &keys);
         let (wal, entries) = startup::open_wal(&config, &resume, &keys, &persistence, &dir_lock)?;

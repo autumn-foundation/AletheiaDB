@@ -20,6 +20,7 @@ use crate::db::AletheiaDB;
 use crate::encryption::EncryptionManager;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::config::EncryptionConfig;
+use crate::encryption::factory::Algorithm;
 use crate::index::temporal::{TemporalIndexConfig, TemporalIndexes};
 use crate::query::planner::Statistics;
 use crate::storage::current::CurrentStorage;
@@ -234,19 +235,57 @@ pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<Re
     }
 }
 
+/// Where the index files are, when index persistence is on.
+#[cfg(not(target_arch = "wasm32"))]
+fn indexes_dir(config: &AletheiaDBConfig) -> Option<PathBuf> {
+    config
+        .persistence
+        .enabled
+        .then(|| config.persistence.data_dir.join("indexes"))
+}
+
+/// The algorithm that the files of `config` were written with, when the
+/// configured one is `Auto` (Issue #4272).
+fn algorithm_for_files(
+    config: &AletheiaDBConfig,
+    wal_cipher: &dyn Fn(Algorithm) -> Arc<dyn Cipher>,
+) -> Algorithm {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::db::encryption_probe::choose_algorithm(
+        config.encryption.algorithm,
+        &config.wal.wal_dir,
+        indexes_dir(config).as_deref(),
+        wal_cipher,
+    );
+    // The ephemeral wasm profile has no files.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = wal_cipher;
+        config.encryption.algorithm
+    }
+}
+
 impl AtRestKeys {
     /// Builds the encryption manager and the at-rest key settings.
     ///
     /// The key version comes from durable state (index `AEIX` headers, WAL
     /// segment headers, a pending rotation ledger) before the WAL is built, so
     /// that all keyrings start at the same version (Issue #488).
-    pub(super) fn build(config: &AletheiaDBConfig) -> Result<Self> {
+    ///
+    /// This also puts a concrete algorithm in `config` in place of `Auto`, and
+    /// refuses a key that cannot read the files (Issue #4272).
+    pub(super) fn build(config: &mut AletheiaDBConfig) -> Result<Self> {
         let manager = if config.encryption.enabled {
-            let manager = EncryptionManager::from_config(&config.encryption).map_err(
-                |e| -> crate::core::error::Error {
-                    crate::core::error::StorageError::KeyProvider(e.to_string()).into()
-                },
-            )?;
+            let mut algorithm = config.encryption.algorithm;
+            let manager =
+                EncryptionManager::from_config_choosing(&config.encryption, |wal_cipher| {
+                    algorithm = algorithm_for_files(config, wal_cipher);
+                    algorithm
+                })
+                .map_err(|e| -> crate::core::error::Error {
+                    StorageError::KeyProvider(e.to_string()).into()
+                })?;
+            config.encryption.algorithm = algorithm;
             Some(Arc::new(manager))
         } else {
             None
@@ -255,15 +294,24 @@ impl AtRestKeys {
         let wal_cipher = manager.as_ref().map(|mgr| Arc::clone(mgr.wal_cipher()));
 
         #[cfg(not(target_arch = "wasm32"))]
-        let provisioned_key_version = if config.encryption.enabled && config.persistence.enabled {
-            Some(crate::db::rotation::resolve_provisioned_key_version(
-                &config.persistence.data_dir.join("indexes"),
-                &config.wal.wal_dir,
-                &config.persistence.data_dir,
-            )?)
-        } else {
-            None
-        };
+        let provisioned_key_version =
+            if let (Some(manager), Some(indexes_dir)) = (&manager, indexes_dir(config)) {
+                let key_version = crate::db::rotation::resolve_provisioned_key_version(
+                    &indexes_dir,
+                    &config.wal.wal_dir,
+                    &config.persistence.data_dir,
+                )?;
+                crate::db::encryption_probe::check_key(
+                    &config.wal.wal_dir,
+                    &indexes_dir,
+                    key_version,
+                    manager.wal_cipher(),
+                    manager.index_cipher(),
+                )?;
+                Some(key_version)
+            } else {
+                None
+            };
         // The ephemeral wasm profile has no durable key-version state.
         #[cfg(target_arch = "wasm32")]
         let provisioned_key_version: Option<u32> = None;

@@ -59,6 +59,9 @@ pub mod encryption_disable;
 /// absent on the wasm32 ephemeral profile.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod encryption_enable;
+/// What the encrypted files say about the cipher and the key (Issue #4272).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod encryption_probe;
 /// Durable encryption-state authority — `{data_dir}/encryption.state` (Issue #3616).
 pub(crate) mod encryption_state;
 /// Queryable bi-temporal extent of the dataset (Issue #3238).

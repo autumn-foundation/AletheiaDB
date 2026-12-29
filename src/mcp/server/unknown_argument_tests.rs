@@ -1,4 +1,4 @@
-//! A create or update that gets an argument it does not take refuses it.
+//! A write that gets an argument it does not take refuses it.
 //! Before, it dropped the key and committed: a `valid_from` for `valid_time`
 //! recorded the fact as true from now on.
 
@@ -61,6 +61,32 @@ fn a_write_refuses_an_argument_it_does_not_take_and_writes_nothing() {
         (
             "apply_batch",
             json!({"operations": [{"op": "create_node", "label": "P"}]}),
+            "valid_time",
+            json!(T),
+        ),
+        // The answer calls the end `valid_to`. The argument is `valid_time`.
+        (
+            "retract_node",
+            json!({"node_id": 0, "detach": true}),
+            "valid_to",
+            json!(T),
+        ),
+        ("retract_edge", json!({"edge_id": 0}), "valid_to", json!(T)),
+        (
+            "delete_node",
+            json!({"node_id": 0, "detach": true}),
+            "provenance",
+            json!({"source": "hr"}),
+        ),
+        (
+            "delete_edge",
+            json!({"edge_id": 0}),
+            "provenance",
+            json!({"source": "hr"}),
+        ),
+        (
+            "delete_node_cascade",
+            json!({"node_id": 0}),
             "valid_time",
             json!(T),
         ),
@@ -139,6 +165,18 @@ fn a_batch_operation_reports_its_index_and_the_batch_writes_nothing() {
     let message = error["message"].as_str().unwrap_or_default();
     assert!(message.starts_with("Operation 1:"), "{message}");
     assert!(message.contains("create_edge"), "{message}");
+
+    for (op, id) in [("delete_node", "node_id"), ("delete_edge", "edge_id")] {
+        let (value, is_error) = call(
+            &server,
+            "apply_batch",
+            json!({"operations": [{"op": op, id: 0, "provenance": {"source": "hr"}}]}),
+        );
+        assert!(is_error, "{op}: {value}");
+        let details = &value["error"]["details"];
+        assert_eq!(details["field"], "operations[0].provenance", "{value}");
+        assert_eq!(details["failed_op_index"], 0, "{value}");
+    }
     assert_eq!(state(&db, &server), before);
 }
 
@@ -188,8 +226,20 @@ fn valid_writes_are_not_refused() {
                  "valid_time": T, "provenance": provenance},
                 {"op": "create_edge", "source_id": "$a", "target_id": 0, "label": "R"},
                 {"op": "update_node", "node_id": 1, "properties": props},
+                {"op": "delete_edge", "edge_id": 0, "valid_time": null},
             ]}),
         ),
+        (
+            "retract_edge",
+            json!({"edge_id": 1, "valid_time": null, "provenance": provenance}),
+        ),
+        (
+            "retract_node",
+            json!({"node_id": 1, "valid_time": null, "detach": true, "provenance": provenance,
+                   "valid_to": null}),
+        ),
+        ("delete_node", json!({"node_id": 2, "detach": true})),
+        ("delete_node_cascade", json!({"node_id": 0})),
     ] {
         let (value, is_error) = call(&server, tool, args);
         assert!(!is_error, "{tool}: {value}");

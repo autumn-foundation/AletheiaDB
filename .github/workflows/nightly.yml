@@ -14,6 +14,13 @@ jobs:
   test-nightly:
     name: Test on Nightly Rust
     runs-on: ubuntu-latest
+    # The all-features build does not fit on the runner disk with debug info:
+    # it filled the disk every night before one test ran. Nothing reuses the
+    # incremental cache.
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -21,13 +28,11 @@ jobs:
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@nightly
 
-      - name: Cache cargo build
-        uses: actions/cache@v6
-        with:
-          path: target
-          key: ${{ runner.os }}-v3-cargo-build-nightly-test-${{ hashFiles('**/Cargo.lock') }}
+      - name: Free disk space
+        run: cargo xtask free-disk --aggressive
 
-      # Informational: both steps report a failure as a warning.
+      # No `target` cache: the archive does not fit on the disk next to the
+      # target (as in ci.yml), so it was never saved.
       - name: Run tests and check on nightly
         run: cargo xtask ci nightly
 
@@ -43,8 +48,9 @@ jobs:
         with:
           components: miri
 
-      # Setup, then miri over the library and the integration tests. Both
-      # test runs are informational (integration tests hit FFI miri cannot run).
+      # Miri over the modules in MIRI_MODULES (crates/xtask/src/lanes.rs). An
+      # operation Miri does not support aborts the whole run, so the lane names
+      # the modules it can run instead of the whole test suite.
       - name: Run miri
         run: cargo xtask ci miri
         env:

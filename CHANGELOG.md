@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI: the nightly workflow runs its tests. The nightly-Rust job filled the
+  runner disk while it compiled, and the Miri job stopped at its first test but
+  reported success. Miri now checks the WAL ring buffer and the vector
+  serialization, and fails when it finds a problem.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in
@@ -47,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edge stays in memory, and every query gives the same answer before and after a
   flush. See [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) and the
   [tiered-storage guide](docs/guides/tiered-storage-guide.md).
+- `retract_node` and `retract_edge` take an optional `provenance` over MCP, the
+  daemon and the TypeScript client (Issue #4265). It records who said that the
+  fact ended, on the retraction and on each co-retracted edge. In Rust,
+  `RetractNodeRequest` and `RetractEdgeRequest` have a new field, `provenance`.
 ### Fixed
 
 - MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
@@ -54,17 +62,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the walk first reached at the depth limit was not followed again from a
   shorter path. On a dense graph most reads lost nodes. This affected current,
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+- **An encrypted database no longer opens empty with the wrong key or cipher**
+  (Issue #4272). With `algorithm = "auto"`, a data directory that moved between
+  x86_64 and ARM was read with the wrong cipher, and open could return an empty
+  database with no error. `auto` now uses the cipher that the files were written
+  with. If the key or a named cipher cannot read the files, open fails with an
+  encryption error and changes no index file.
+- `find_similar` and `find_similar_in` accept any `k` (Issue #4260).
+  `usize::MAX` panicked in a debug build. It now returns every match, up to the
+  cap of 100,000. The same fault is fixed in as-of vector search,
+  `traverse_and_rank`, `collect_node_id_page`, `GestaltMatcher::find_matches`
+  and `Hindsight::find_similar`.
 - **A power loss no longer undoes a finished write by dropping its directory
   entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
   checkpoint and a saved sparse vector index fsynced the file but not the
   directory after the rename. A new WAL segment, a new shard commit log and a
   new chain log had the same gap, so on some file systems a power loss could
   drop the whole file, with acknowledged commits in it.
-- `find_similar` and `find_similar_in` accept any `k` (Issue #4260).
-  `usize::MAX` panicked in a debug build. It now returns every match, up to the
-  cap of 100,000. The same fault is fixed in as-of vector search,
-  `traverse_and_rank`, `collect_node_id_page`, `GestaltMatcher::find_matches`
-  and `Hindsight::find_similar`.
+- **HTTP `execute_query` and `bulk_execute_query` say when they drop rows**
+  (Issue #4262). Both stopped at 10,000 rows without `truncated: true`, and
+  ignored a higher `max_result_rows`. A cut result now has the flag, or is a
+  `413` under the `Reject` policy, and an override up to the operator ceiling
+  works. In `bulk_execute_query` the cap now applies to the rows of each
+  statement, and a cut statement has its own `truncated: true`; before, a low cap
+  dropped whole statements. A cap above 20,000 also raises the total row budget
+  of the request. With `QueryLimitsConfig::disabled()` both return every row.
 ### Changed
 
 - **MCP and daemon: a create or update refuses an argument it does not take.**
@@ -73,8 +95,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument and reported success. A `valid_from` in place of `valid_time` recorded
   the fact as true from now on. They now answer `INVALID_ARGUMENT` with
   `details.reason: "unknown_argument"` and the accepted names, and write nothing.
-  A client that sends extra keys on these calls must drop them. The Rust API,
-  reads, deletes and retractions are unchanged.
+  A client that sends extra keys on these calls must drop them. The Rust API and
+  reads are unchanged.
+- **MCP and daemon: the retract and delete tools refuse an argument they do not
+  take** (Issue #4265). `retract_node` with `valid_to` in place of `valid_time`
+  ended the fact now, and a second call could not correct the date.
+  `retract_node`, `retract_edge`, `delete_node`, `delete_edge`,
+  `delete_node_cascade` and the delete operations of `apply_batch` now answer
+  `INVALID_ARGUMENT` with `details.reason: "unknown_argument"`, and write
+  nothing. A client that sends extra keys on these calls must drop them.
 - **A question about the past no longer builds an index to answer once.** On a
   store with more than 4,096 vectors, the first as-of vector search near a past
   time built an HNSW of that time. The search now scans the snapshot, with exact
@@ -110,6 +139,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next open.
 - Many distinct string values no longer fill the string table and stop the
   background save of the indexes.
+- **SQL `FROM edges` honours its time clause** (Issue #4261). `FOR SYSTEM_TIME`
+  and `FOR VALID_TIME` had no effect on `edges`: the query returned the edges of
+  now, without an error. It now returns the edges of that time, and `WHERE` and
+  `ORDER BY` read the properties they had then. A `SYSTEM_TIME BETWEEN` range is
+  refused, as on `nodes`. `PhysicalOp` has a new variant, `TemporalEdgeScan`.
 - An open with cold storage no longer decodes every version on disk, and the
   cache of the cold tier is 64 MB. It could grow to 1 GB.
 - **Listing a rare label in a namespace no longer reads the whole namespace.**

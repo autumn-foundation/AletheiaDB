@@ -523,7 +523,17 @@ fn result_count_counts_lists_and_bulk_reads() {
             .collect()
     };
     assert_eq!(result_count(&QueryData::Nodes(nodes(3))), 3);
-    assert_eq!(result_count(&QueryData::Rows(Vec::new())), 0);
+    let no_rows = || CappedRows {
+        rows: Vec::new(),
+        truncated: false,
+    };
+    assert_eq!(result_count(&QueryData::Rows(no_rows())), 0);
+    let statement = |_| StatementRows {
+        query: String::new(),
+        result: no_rows(),
+    };
+    let statements = QueryData::Statements((0..2).map(statement).collect());
+    assert_eq!(result_count(&statements), 2);
     let found = QueryData::FoundNodes {
         nodes: nodes(2),
         missing_node_ids: vec![9],
