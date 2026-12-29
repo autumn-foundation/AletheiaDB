@@ -19,6 +19,7 @@ fn vinput(id: u64, vid: u64) -> VersionHashInput {
         entity_id: id,
         version_id: vid,
         prev_version_id: None,
+        restated_prev: None,
         label: "Person".to_string(),
         source: None,
         target: None,

@@ -6,7 +6,8 @@
 //! - **Structural versions** (ADR-0061). An update keeps the old value for the
 //!   valid time before it in a carry-forward version, and a backfill
 //!   re-asserts the head. Their ids are not logged, so replay mints them
-//!   again and they cannot be sealed.
+//!   again and they cannot be sealed. The leaf of the next write binds only
+//!   which kind of structural version it links to (`RestatedLink`).
 //! - **Current storage** and its adjacency lists, which answer `get_node`,
 //!   listings, traversals and queries.
 //!

@@ -101,6 +101,7 @@ What other options were evaluated?
 | [ADR-0088](0088-ordered-property-indexes.md) | Ordered Property Indexes, and Index Definitions That Survive a Restart | 2026-12-26 | index, query-engine, performance, api |
 | [ADR-0089](0089-history-flush-to-cold-tier.md) | Old History Moves From Memory to the Cold Tier | 2026-12-28 | storage, memory, durability, api |
 | [ADR-0090](0090-the-log-keeps-what-no-snapshot-holds.md) | The Log Keeps What No Snapshot Holds | 2026-12-29 | storage, durability, wal |
+| [ADR-0092](0092-the-chain-does-not-bind-structural-ids.md) | The Provenance Chain Does Not Bind the Ids of Structural Versions | 2026-12-29 | storage, security, durability |
 
 ### Proposed
 

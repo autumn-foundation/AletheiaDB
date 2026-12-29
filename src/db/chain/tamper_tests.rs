@@ -291,3 +291,44 @@ fn a_version_forged_behind_the_head_is_reported() {
     assert!(!entity(old));
     assert!(entity(late) && entity(alice), "other entities still verify");
 }
+
+/// A write that links past its carry-forward version looks like an update from
+/// before ADR-0061, so only the leaf can tell that the version is gone.
+#[test]
+fn skipping_a_carry_forward_version_is_detected() {
+    use crate::db::chain::coverage;
+    use crate::provenance_chain::EntityKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = enabled_db(dir.path());
+    let alice = db.create_node("Person", props("Alice")).unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    db.update_node_with_valid_time(alice, props("Alicia"), None)
+        .unwrap();
+    wait_seq(&db, 2);
+    let verify = || {
+        db.verify_entity_chain(EntityKind::Node, alice.as_u64())
+            .unwrap()
+    };
+    assert!(verify().passed);
+
+    {
+        let mut hist = db.historical.write();
+        let head = hist.get_current_node_version(alice).unwrap();
+        let mut version = hist.get_node_version(head).unwrap().clone();
+        let carry = version.prev_version.unwrap();
+        assert!(carry.is_structural());
+        version.prev_version = hist.get_node_version(carry).unwrap().prev_version;
+        hist.tamper_node_version(version);
+    }
+
+    let scope = Some((EntityKind::Node, alice.as_u64()));
+    assert!(
+        coverage::check(&db.historical.read(), &db.current, scope).is_none(),
+        "control: nothing but the leaf finds it"
+    );
+    let verdict = verify();
+    assert!(!verdict.passed);
+    assert_eq!(verdict.earliest_broken_seq, Some(2));
+    assert!(!db.verify_chain().unwrap().passed);
+}
