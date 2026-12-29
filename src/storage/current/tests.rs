@@ -676,6 +676,52 @@ fn test_find_similar() {
     assert_eq!(results[0].0, node2); // Most similar
 }
 
+/// A `k` at the top of the range returns every match (Issue #4260).
+#[test]
+fn test_find_similar_accepts_max_k() {
+    use crate::index::vector::DistanceMetric;
+    let storage = CurrentStorage::new();
+    let config = HnswConfig::new(2, DistanceMetric::Cosine).with_capacity(100);
+    storage.enable_vector_index("embedding", config).unwrap();
+
+    let ids: Vec<NodeId> = [[1.0f32, 0.0], [0.9, 0.1], [0.0, 1.0]]
+        .iter()
+        .map(|v| {
+            let props = PropertyMapBuilder::new()
+                .insert_vector("embedding", v)
+                .build();
+            storage.create_node("Doc", props).unwrap()
+        })
+        .collect();
+
+    for k in [usize::MAX - 1, usize::MAX] {
+        let searches = [
+            storage.find_similar(ids[0], k),
+            storage.find_similar_in("embedding", ids[0], k),
+            storage.find_similar_with_label(ids[0], "Doc", k),
+        ];
+        for hits in searches {
+            let found: Vec<NodeId> = hits.unwrap().iter().map(|(id, _)| *id).collect();
+            assert_eq!(found, ids[1..], "k = {k}");
+        }
+    }
+}
+
+/// The page buffer is sized by the nodes, not by the caller's limit.
+#[test]
+fn test_collect_node_id_page_accepts_max_limit() {
+    let storage = CurrentStorage::new();
+    let ids: Vec<NodeId> = (0..3)
+        .map(|_| {
+            storage
+                .create_node("Doc", PropertyMapBuilder::new().build())
+                .unwrap()
+        })
+        .collect();
+
+    assert_eq!(storage.collect_node_id_page(None, usize::MAX, None), ids);
+}
+
 /// Test for Issue #323: delete_node() should remove vectors from HNSW index
 ///
 /// This test verifies that CurrentStorage::delete_node() properly removes

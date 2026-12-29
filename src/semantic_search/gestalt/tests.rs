@@ -76,6 +76,10 @@ fn test_gestalt_simple_match() {
     // Expect 2 matches (A->B, C->D)
     assert_eq!(matches.len(), 2);
 
+    // A limit at the top of the range finds the same matches.
+    let unlimited = matcher.find_matches(&pattern, usize::MAX).unwrap();
+    assert_eq!(unlimited.len(), 2);
+
     // Verify content
     let found_pairs: Vec<(NodeId, NodeId)> =
         matches.iter().map(|m| (m.nodes[&0], m.nodes[&1])).collect();

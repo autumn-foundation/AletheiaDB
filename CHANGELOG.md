@@ -74,6 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory after the rename. A new WAL segment, a new shard commit log and a
   new chain log had the same gap, so on some file systems a power loss could
   drop the whole file, with acknowledged commits in it.
+- `find_similar` and `find_similar_in` accept any `k` (Issue #4260).
+  `usize::MAX` panicked in a debug build. It now returns every match, up to the
+  cap of 100,000. The same fault is fixed in as-of vector search,
+  `traverse_and_rank`, `collect_node_id_page`, `GestaltMatcher::find_matches`
+  and `Hindsight::find_similar`.
 - **HTTP `execute_query` and `bulk_execute_query` say when they drop rows**
   (Issue #4262). Both stopped at 10,000 rows without `truncated: true`, and
   ignored a higher `max_result_rows`. A cut result now has the flag, or is a

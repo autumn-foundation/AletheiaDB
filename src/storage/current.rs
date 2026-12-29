@@ -2893,12 +2893,11 @@ impl CurrentStorage {
         // Bounded max-heap keeping the `limit` smallest ids seen so far that are
         // strictly greater than `after`. The heap's max is the current page
         // boundary; a smaller candidate evicts it. The heap never exceeds
-        // `limit` (it pops before pushing once full), so `with_capacity(limit)`
-        // is exact and avoids the `limit + 1` overflow risk when `limit` is at
-        // the top of `usize`'s range.
+        // `limit` (it pops before pushing once full). The node count bounds the
+        // allocation, because `limit` can be at the top of `usize`'s range.
         let mut examined: u64 = 0;
         let mut heap: std::collections::BinaryHeap<u64> =
-            std::collections::BinaryHeap::with_capacity(limit);
+            std::collections::BinaryHeap::with_capacity(limit.min(self.node_count()));
         let mut consider = |id: NodeId| {
             // Count every candidate the enumeration inspected: this is the
             // per-page scan cost the paged strategy pays.
@@ -3696,7 +3695,11 @@ impl CurrentStorage {
             results
         } else {
             // If we need to exclude a node, we might need one more result
-            let search_k = if exclude_node.is_some() { k + 1 } else { k };
+            let search_k = if exclude_node.is_some() {
+                k.saturating_add(1)
+            } else {
+                k
+            };
             let mut results = index.search(query, search_k)?;
 
             if let Some(exclude_id) = exclude_node {
