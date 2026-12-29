@@ -1126,6 +1126,13 @@ changed with it?". It learns which properties of a label or edge type change tog
 and lists those left behind when their companion moved. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#loose-ends-which-facts-should-have-changed-with-this-one).
 
+**Knock-ons (experimental, `semantic-temporal`):**
+`knock_ons(&KnockOnQuery)` answers "this node changed, so which linked ones should have
+changed too?": the company moved, and these people still have the old office. It learns
+which properties follow each other across an edge type, and lists the nodes that were
+linked at the time, still are, and did not follow. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#knock-ons-which-linked-records-should-have-changed-too).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`
