@@ -417,6 +417,10 @@ impl CostModel {
                 self.estimate_temporal_lookup(stats.node_count().max(1), true, stats)
             }
 
+            PhysicalOp::TemporalEdgeScan { .. } => {
+                self.estimate_temporal_lookup(stats.edge_count().max(1), false, stats)
+            }
+
             PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
                 self.estimate_temporal_lookup(node_ids.len(), true, stats)
             }
@@ -537,6 +541,7 @@ impl CostModel {
             // Temporal label scans reconstruct historical candidates; a range
             // scan can emit several rows per node, so nudge its estimate up.
             PhysicalOp::TemporalNodeScan { .. } => stats.node_count(),
+            PhysicalOp::TemporalEdgeScan { .. } => stats.edge_count(),
             PhysicalOp::TemporalNodeRangeScan { .. } => stats.node_count().saturating_mul(2),
             PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
                 node_ids.len().saturating_mul(2)

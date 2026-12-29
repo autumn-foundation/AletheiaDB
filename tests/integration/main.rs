@@ -36,6 +36,7 @@ mod replica_restart_constraints;
 mod scoped_label_listing;
 mod scoped_traverse_deleted_edge;
 mod single_writer_lock;
+mod sql_edges_time_travel;
 mod sql_guide;
 mod sql_match_aliases;
 mod sql_table_labels;

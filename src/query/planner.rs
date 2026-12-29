@@ -963,9 +963,15 @@ impl QueryPlanner {
             ScanOp::EdgeScan {
                 edge_type,
                 estimated_rows,
-            } => Ok(PhysicalOp::EdgeScan {
-                edge_type: edge_type.clone(),
-                estimated_rows: estimated_rows.unwrap_or(DEFAULT_SCAN_ESTIMATED_ROWS),
+            } => Ok(match read_time(temporal.as_ref())? {
+                None => PhysicalOp::EdgeScan {
+                    edge_type: edge_type.clone(),
+                    estimated_rows: estimated_rows.unwrap_or(DEFAULT_SCAN_ESTIMATED_ROWS),
+                },
+                Some(read_time) => PhysicalOp::TemporalEdgeScan {
+                    edge_type: edge_type.clone(),
+                    read_time,
+                },
             }),
 
             ScanOp::VectorSearch {
