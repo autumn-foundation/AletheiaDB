@@ -614,265 +614,266 @@
 <a href=#614 id=614 data-nosnippet>614</a>            <span class="self">self</span>.persistence_config.policies.clone(),
 <a href=#615 id=615 data-nosnippet>615</a>            std::sync::Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.persistence_thread_stopped),
 <a href=#616 id=616 data-nosnippet>616</a>            std::sync::Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.in_flight),
-<a href=#617 id=617 data-nosnippet>617</a>        );
-<a href=#618 id=618 data-nosnippet>618</a>        <span class="self">self</span>.persistence_thread_handle = <span class="prelude-val">Some</span>(handle);
-<a href=#619 id=619 data-nosnippet>619</a>    }
-<a href=#620 id=620 data-nosnippet>620</a>
-<a href=#621 id=621 data-nosnippet>621</a>    <span class="doccomment">/// Resume an interrupted plaintext → encrypted enable migration at `open()`
-<a href=#622 id=622 data-nosnippet>622</a>    /// time, if one is pending (Issue #3616 PR3).
-<a href=#623 id=623 data-nosnippet>623</a>    ///
-<a href=#624 id=624 data-nosnippet>624</a>    /// Wired into [`with_unified_config`](crate::AletheiaDB::with_unified_config)
-<a href=#625 id=625 data-nosnippet>625</a>    /// alongside the rotation resume paths, but distinct from them: an interrupted
-<a href=#626 id=626 data-nosnippet>626</a>    /// enable has NOT yet flipped the [`encryption.state`](crate::db::encryption_state)
-<a href=#627 id=627 data-nosnippet>627</a>    /// authority, so `config.encryption.enabled` is still `false` and
-<a href=#628 id=628 data-nosnippet>628</a>    /// [`resume_pending_rotation`](crate::db::rotation) never fires (and skips a
-<a href=#629 id=629 data-nosnippet>629</a>    /// `direction=enable` ledger anyway). This reconciler recognizes the
-<a href=#630 id=630 data-nosnippet>630</a>    /// enable-scope ledger and completes the migration idempotently, driving off
-<a href=#631 id=631 data-nosnippet>631</a>    /// each layer's per-field `LayerStatus`.
-<a href=#632 id=632 data-nosnippet>632</a>    ///
-<a href=#633 id=633 data-nosnippet>633</a>    /// By the time this runs at startup the pre-replay
-<a href=#634 id=634 data-nosnippet>634</a>    /// [`install_pending_enable_wal_keyring`](crate::db::rotation::install_pending_enable_wal_keyring)
-<a href=#635 id=635 data-nosnippet>635</a>    /// hook has already installed the WAL keyring when the on-disk WAL was
-<a href=#636 id=636 data-nosnippet>636</a>    /// encrypted, so the replay read decrypted correctly; here we finish any
-<a href=#637 id=637 data-nosnippet>637</a>    /// still-`Pending` WAL work, then flip the authority and clear the ledger.
-<a href=#638 id=638 data-nosnippet>638</a>    ///
-<a href=#639 id=639 data-nosnippet>639</a>    /// **Guarded no-op:** returns `Ok(())` immediately when no durable
-<a href=#640 id=640 data-nosnippet>640</a>    /// pending-enable ledger exists (the overwhelmingly common startup path), so
-<a href=#641 id=641 data-nosnippet>641</a>    /// wiring it unconditionally into `open()` costs at most one ledger probe.
-<a href=#642 id=642 data-nosnippet>642</a>    ///
-<a href=#643 id=643 data-nosnippet>643</a>    /// # Errors
-<a href=#644 id=644 data-nosnippet>644</a>    ///
-<a href=#645 id=645 data-nosnippet>645</a>    /// Propagates a fail-closed error if a present ledger is corrupt, a WAL
-<a href=#646 id=646 data-nosnippet>646</a>    /// keyring cannot be built/installed, or a not-yet-implemented layer
-<a href=#647 id=647 data-nosnippet>647</a>    /// (index/checkpoint/cold) is `Pending` — a corrupt/undecryptable state must
-<a href=#648 id=648 data-nosnippet>648</a>    /// abort startup loudly rather than be treated as "no migration pending".
-<a href=#649 id=649 data-nosnippet>649</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resume_pending_enable(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#650 id=650 data-nosnippet>650</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(manager) = <span class="self">self</span>.persistence_manager.as_ref() <span class="kw">else </span>{
-<a href=#651 id=651 data-nosnippet>651</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#652 id=652 data-nosnippet>652</a>        };
-<a href=#653 id=653 data-nosnippet>653</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(view) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#654 id=654 data-nosnippet>654</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#655 id=655 data-nosnippet>655</a>        };
-<a href=#656 id=656 data-nosnippet>656</a>
-<a href=#657 id=657 data-nosnippet>657</a>        <span class="comment">// Fail-closed ALGORITHM check (Issue #3708): BEFORE any wrap pass, verify the
-<a href=#658 id=658 data-nosnippet>658</a>        // algorithm this open() resolves matches the CONCRETE algorithm the enable
-<a href=#659 id=659 data-nosnippet>659</a>        // pinned in the ledger, and adopt the pinned algorithm for every wrap +
-<a href=#660 id=660 data-nosnippet>660</a>        // authority flip below. The MEK-only KCV cannot detect an algorithm change,
-<a href=#661 id=661 data-nosnippet>661</a>        // so a cross-CPU-class or config-edited resume that re-wrapped the remaining
-<a href=#662 id=662 data-nosnippet>662</a>        // files under a different algorithm than the already-wrapped ones would be a
-<a href=#663 id=663 data-nosnippet>663</a>        // silent split-algorithm brick. On mismatch (or a legacy `None` pin) this
-<a href=#664 id=664 data-nosnippet>664</a>        // RETAINS the ledger and refuses, mirroring the KCV contract.
-<a href=#665 id=665 data-nosnippet>665</a>        </span><span class="kw">let </span>algorithm = verify_resumed_enable_algorithm(view.algorithm, <span class="self">self</span>.enable_algorithm())<span class="question-mark">?</span>;
-<a href=#666 id=666 data-nosnippet>666</a>
-<a href=#667 id=667 data-nosnippet>667</a>        <span class="comment">// Fail-closed KCV check (Issue #3620): BEFORE any wrap pass, verify the MEK
-<a href=#668 id=668 data-nosnippet>668</a>        // re-derived from the recorded source matches the KCV the enable stamped.
-<a href=#669 id=669 data-nosnippet>669</a>        // Without this, a source secret changed out-of-band between the enable's
-<a href=#670 id=670 data-nosnippet>670</a>        // start and this resume would leave the already-wrapped (key-A) index/cold
-<a href=#671 id=671 data-nosnippet>671</a>        // files untouched while wrapping the still-plaintext ones under the new
-<a href=#672 id=672 data-nosnippet>672</a>        // key-B and flipping key-B in as authority — permanently orphaning the
-<a href=#673 id=673 data-nosnippet>673</a>        // key-A files with NO error. On mismatch the ledger is RETAINED (no clear,
-<a href=#674 id=674 data-nosnippet>674</a>        // no wrap), so a later open() with the correct secret resumes losslessly.
-<a href=#675 id=675 data-nosnippet>675</a>        // A no-op for a legacy ledger without a KCV (preserves prior behavior).
-<a href=#676 id=676 data-nosnippet>676</a>        </span>verify_resumed_source_kcv(
-<a href=#677 id=677 data-nosnippet>677</a>            <span class="kw-2">&amp;</span>view.new_source,
-<a href=#678 id=678 data-nosnippet>678</a>            view.mek_kcv.as_deref(),
-<a href=#679 id=679 data-nosnippet>679</a>            <span class="self">self</span>.key_derivation,
-<a href=#680 id=680 data-nosnippet>680</a>        )<span class="question-mark">?</span>;
-<a href=#681 id=681 data-nosnippet>681</a>
-<a href=#682 id=682 data-nosnippet>682</a>        <span class="comment">// WAL: ensure the keyring is installed + rolled, then record completion.
-<a href=#683 id=683 data-nosnippet>683</a>        // At startup the pre-read hook installs it when the WAL is already
-<a href=#684 id=684 data-nosnippet>684</a>        // encrypted on disk; if it is still plaintext (crash before the roll),
-<a href=#685 id=685 data-nosnippet>685</a>        // install now to seal -&gt; roll -&gt; encrypt.
-<a href=#686 id=686 data-nosnippet>686</a>        </span><span class="kw">if </span>view.wal_pending {
-<a href=#687 id=687 data-nosnippet>687</a>            <span class="kw">if </span>!<span class="self">self</span>.wal.is_encrypted() {
-<a href=#688 id=688 data-nosnippet>688</a>                <span class="kw">let </span>keyring =
-<a href=#689 id=689 data-nosnippet>689</a>                    build_enable_wal_keyring(<span class="kw-2">&amp;</span>view.new_source, algorithm, <span class="self">self</span>.key_derivation)<span class="question-mark">?</span>;
-<a href=#690 id=690 data-nosnippet>690</a>                <span class="self">self</span>.wal
-<a href=#691 id=691 data-nosnippet>691</a>                    .install_wal_keyring(keyring)
-<a href=#692 id=692 data-nosnippet>692</a>                    .map_err(map_wal_install_err)<span class="question-mark">?</span>;
-<a href=#693 id=693 data-nosnippet>693</a>            }
-<a href=#694 id=694 data-nosnippet>694</a>            mark_wal_complete(manager)<span class="question-mark">?</span>;
-<a href=#695 id=695 data-nosnippet>695</a>        }
-<a href=#696 id=696 data-nosnippet>696</a>
-<a href=#697 id=697 data-nosnippet>697</a>        <span class="comment">// Index + checkpoint: complete the plaintext -&gt; `AEIX` wrap pass INLINE,
-<a href=#698 id=698 data-nosnippet>698</a>        // BEFORE the caller reads the index directory back (`open()` runs this
-<a href=#699 id=699 data-nosnippet>699</a>        // before `load_indexes`). The pass is idempotent — a crash mid-pass left a
-<a href=#700 id=700 data-nosnippet>700</a>        // mix of plaintext + `AEIX` files, and re-running wraps only the remaining
-<a href=#701 id=701 data-nosnippet>701</a>        // plaintext ones. The manager was built under the enable index DEK on this
-<a href=#702 id=702 data-nosnippet>702</a>        // startup (see `enable_resume_ciphers`), so both the wrap writes and the
-<a href=#703 id=703 data-nosnippet>703</a>        // subsequent index load read the encrypted bytes correctly.
-<a href=#704 id=704 data-nosnippet>704</a>        </span><span class="kw">if </span>view.index_pending || view.checkpoint_pending {
-<a href=#705 id=705 data-nosnippet>705</a>            wrap_enable_index_files(manager, <span class="kw-2">&amp;</span>view.new_source, algorithm, <span class="self">self</span>.key_derivation)<span class="question-mark">?</span>;
-<a href=#706 id=706 data-nosnippet>706</a>            mark_index_complete(manager)<span class="question-mark">?</span>;
-<a href=#707 id=707 data-nosnippet>707</a>        }
-<a href=#708 id=708 data-nosnippet>708</a>
-<a href=#709 id=709 data-nosnippet>709</a>        <span class="comment">// WAL plaintext retire (resume): retire the pre-enable PLAINTEXT (v13) WAL
-<a href=#710 id=710 data-nosnippet>710</a>        // segments once the ENCRYPTED (`AEIX`) index snapshot holds the pre-enable
-<a href=#711 id=711 data-nosnippet>711</a>        // state (index Complete). Lossless on resume: (a) the original enable ran a
-<a href=#712 id=712 data-nosnippet>712</a>        // synchronous persist BEFORE writing this ledger, so the encrypted snapshot
-<a href=#713 id=713 data-nosnippet>713</a>        // durably holds every pre-enable record, and (b) startup already read every
-<a href=#714 id=714 data-nosnippet>714</a>        // WAL segment into memory (`startup_wal_entries`, before this runs), so the
-<a href=#715 id=715 data-nosnippet>715</a>        // subsequent differential replay re-covers them regardless — deleting the
-<a href=#716 id=716 data-nosnippet>716</a>        // segment FILES here cannot lose an in-memory entry. Gated on `index_complete`
-<a href=#717 id=717 data-nosnippet>717</a>        // so a (synthetic) no-index-snapshot enable never deletes plaintext WAL.
-<a href=#718 id=718 data-nosnippet>718</a>        // Idempotent: re-runs after a crash mid-retire. Re-read to observe the index
-<a href=#719 id=719 data-nosnippet>719</a>        // completion just recorded.
-<a href=#720 id=720 data-nosnippet>720</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(mid) = read_enable_ledger(manager)<span class="question-mark">?
-<a href=#721 id=721 data-nosnippet>721</a>            </span>&amp;&amp; mid.wal_retire_pending
-<a href=#722 id=722 data-nosnippet>722</a>            &amp;&amp; mid.index_complete
-<a href=#723 id=723 data-nosnippet>723</a>        {
-<a href=#724 id=724 data-nosnippet>724</a>            retire_enable_plaintext_wal(<span class="kw-2">&amp;</span><span class="self">self</span>.wal)<span class="question-mark">?</span>;
-<a href=#725 id=725 data-nosnippet>725</a>            mark_wal_retire_complete(manager)<span class="question-mark">?</span>;
-<a href=#726 id=726 data-nosnippet>726</a>        }
-<a href=#727 id=727 data-nosnippet>727</a>
-<a href=#728 id=728 data-nosnippet>728</a>        <span class="comment">// Re-read the ledger to reflect the index/checkpoint completions just
-<a href=#729 id=729 data-nosnippet>729</a>        // recorded, then decide on the flip from the FRESH per-field state (never a
-<a href=#730 id=730 data-nosnippet>730</a>        // stale in-memory view). If any non-WAL layer is still `Pending` it can only
-<a href=#731 id=731 data-nosnippet>731</a>        // be cold, which has its own step in `open()`, so DEFER the cold wrap +
-<a href=#732 id=732 data-nosnippet>732</a>        // the authority flip + the ledger clear to `resume_pending_enable_cold`. Leaving the ledger present is the
-<a href=#733 id=733 data-nosnippet>733</a>        // binding-order guarantee: the authority is not flipped until every layer,
-<a href=#734 id=734 data-nosnippet>734</a>        // cold included, is settled.
-<a href=#735 id=735 data-nosnippet>735</a>        </span><span class="kw">let </span><span class="prelude-val">Some</span>(fresh) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#736 id=736 data-nosnippet>736</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#737 id=737 data-nosnippet>737</a>        };
-<a href=#738 id=738 data-nosnippet>738</a>        <span class="kw">if </span>!fresh.non_wal_layers_settled() {
-<a href=#739 id=739 data-nosnippet>739</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#740 id=740 data-nosnippet>740</a>        }
-<a href=#741 id=741 data-nosnippet>741</a>
-<a href=#742 id=742 data-nosnippet>742</a>        <span class="comment">// Every non-WAL layer is settled and there is no cold work to defer: flip
-<a href=#743 id=743 data-nosnippet>743</a>        // the authority BEFORE clearing the ledger (idempotent if already flipped —
-<a href=#744 id=744 data-nosnippet>744</a>        // the flip-&gt;clear-gap resume case).
-<a href=#745 id=745 data-nosnippet>745</a>        </span>write_encryption_state_durable(
-<a href=#746 id=746 data-nosnippet>746</a>            manager.base_path(),
-<a href=#747 id=747 data-nosnippet>747</a>            <span class="kw-2">&amp;</span>EncryptionState::enabled_with_algorithm(fresh.new_source, algorithm),
-<a href=#748 id=748 data-nosnippet>748</a>        )<span class="question-mark">?</span>;
-<a href=#749 id=749 data-nosnippet>749</a>        clear_rotation_state(manager);
-<a href=#750 id=750 data-nosnippet>750</a>        <span class="prelude-val">Ok</span>(())
-<a href=#751 id=751 data-nosnippet>751</a>    }
-<a href=#752 id=752 data-nosnippet>752</a>
-<a href=#753 id=753 data-nosnippet>753</a>    <span class="doccomment">/// Finish an interrupted enable migration's COLD layer at `open()` time, once
-<a href=#754 id=754 data-nosnippet>754</a>    /// the cold store has been wired onto `self.historical` (Issue #3616 PR3).
-<a href=#755 id=755 data-nosnippet>755</a>    ///
-<a href=#756 id=756 data-nosnippet>756</a>    /// [`resume_pending_enable`] runs before the cold tier is constructed, so it
-<a href=#757 id=757 data-nosnippet>757</a>    /// cannot wrap cold values; it therefore DEFERS the cold wrap, the authority
-<a href=#758 id=758 data-nosnippet>758</a>    /// flip, and the ledger clear to this method, which `open()` calls after the
-<a href=#759 id=759 data-nosnippet>759</a>    /// cold store is set. This preserves the binding order — the authority is
-<a href=#760 id=760 data-nosnippet>760</a>    /// flipped only after **every** layer (cold included) is settled.
-<a href=#761 id=761 data-nosnippet>761</a>    ///
-<a href=#762 id=762 data-nosnippet>762</a>    /// The cold store is built under the enable cold DEK on this startup (see
-<a href=#763 id=763 data-nosnippet>763</a>    /// [`enable_resume_ciphers`](crate::db::rotation::enable_resume_ciphers)), so
-<a href=#764 id=764 data-nosnippet>764</a>    /// the wrap-only pass rewrites each bare value to `ACV1` and the resumed
-<a href=#765 id=765 data-nosnippet>765</a>    /// session reads its own wrapped values. Idempotent / resumable: a value
-<a href=#766 id=766 data-nosnippet>766</a>    /// already wrapped at the enable version is skipped, and the pass advances a
-<a href=#767 id=767 data-nosnippet>767</a>    /// durable redb cursor so a crash mid-pass resumes with no double-encrypt.
-<a href=#768 id=768 data-nosnippet>768</a>    ///
-<a href=#769 id=769 data-nosnippet>769</a>    /// **Guarded no-op:** returns `Ok(())` when no pending-enable ledger exists or
-<a href=#770 id=770 data-nosnippet>770</a>    /// its cold layer is not `Pending`.
-<a href=#771 id=771 data-nosnippet>771</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resume_pending_enable_cold(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#772 id=772 data-nosnippet>772</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(manager) = <span class="self">self</span>.persistence_manager.as_ref() <span class="kw">else </span>{
-<a href=#773 id=773 data-nosnippet>773</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#774 id=774 data-nosnippet>774</a>        };
-<a href=#775 id=775 data-nosnippet>775</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(view) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#776 id=776 data-nosnippet>776</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#777 id=777 data-nosnippet>777</a>        };
-<a href=#778 id=778 data-nosnippet>778</a>        <span class="kw">if </span>!view.cold_pending {
-<a href=#779 id=779 data-nosnippet>779</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#780 id=780 data-nosnippet>780</a>        }
-<a href=#781 id=781 data-nosnippet>781</a>
-<a href=#782 id=782 data-nosnippet>782</a>        <span class="comment">// Defense-in-depth (Issue #3708 LOW): re-verify the pinned algorithm AND the
-<a href=#783 id=783 data-nosnippet>783</a>        // source-secret KCV here too, BEFORE any cold wrap. `resume_pending_enable`
-<a href=#784 id=784 data-nosnippet>784</a>        // (which runs earlier in the same open()) already checks both, so this is
-<a href=#785 id=785 data-nosnippet>785</a>        // ordering-independent hardening — a future reorder that reached the cold
-<a href=#786 id=786 data-nosnippet>786</a>        // resume without the earlier one would still refuse a mismatched
-<a href=#787 id=787 data-nosnippet>787</a>        // algorithm/secret rather than wrapping cold values under the wrong cipher.
-<a href=#788 id=788 data-nosnippet>788</a>        // On mismatch (or a legacy `None` pin / changed secret) the ledger is
-<a href=#789 id=789 data-nosnippet>789</a>        // RETAINED and the resume refused.
-<a href=#790 id=790 data-nosnippet>790</a>        </span><span class="kw">let </span>algorithm = verify_resumed_enable_algorithm(view.algorithm, <span class="self">self</span>.enable_algorithm())<span class="question-mark">?</span>;
-<a href=#791 id=791 data-nosnippet>791</a>        verify_resumed_source_kcv(
-<a href=#792 id=792 data-nosnippet>792</a>            <span class="kw-2">&amp;</span>view.new_source,
-<a href=#793 id=793 data-nosnippet>793</a>            view.mek_kcv.as_deref(),
-<a href=#794 id=794 data-nosnippet>794</a>            <span class="self">self</span>.key_derivation,
-<a href=#795 id=795 data-nosnippet>795</a>        )<span class="question-mark">?</span>;
-<a href=#796 id=796 data-nosnippet>796</a>
-<a href=#797 id=797 data-nosnippet>797</a>        <span class="comment">// Cold is Pending but the store is not wired: the ledger claims a cold tier
-<a href=#798 id=798 data-nosnippet>798</a>        // that this open() did not construct. Fail closed rather than flip the
-<a href=#799 id=799 data-nosnippet>799</a>        // authority while cold values remain bare under it.
-<a href=#800 id=800 data-nosnippet>800</a>        </span><span class="kw">let </span>tiered = <span class="self">self</span>.historical.read().tiered_storage_arc().ok_or_else(|| {
-<a href=#801 id=801 data-nosnippet>801</a>            Error::FailedPrecondition(
-<a href=#802 id=802 data-nosnippet>802</a>                <span class="string">"pending enable ledger records a cold layer, but no cold tier is configured on \
-<a href=#803 id=803 data-nosnippet>803</a>                 this open(); reopen with the cold tier enabled so the migration can complete"
-<a href=#804 id=804 data-nosnippet>804</a>                    </span>.to_string(),
-<a href=#805 id=805 data-nosnippet>805</a>            )
-<a href=#806 id=806 data-nosnippet>806</a>        })<span class="question-mark">?</span>;
-<a href=#807 id=807 data-nosnippet>807</a>        <span class="kw">let </span>cold_cipher =
-<a href=#808 id=808 data-nosnippet>808</a>            build_enable_cold_cipher(<span class="kw-2">&amp;</span>view.new_source, algorithm, <span class="self">self</span>.key_derivation)<span class="question-mark">?</span>;
-<a href=#809 id=809 data-nosnippet>809</a>        tiered
-<a href=#810 id=810 data-nosnippet>810</a>            .cold_storage()
-<a href=#811 id=811 data-nosnippet>811</a>            .wrap_plaintext_cold_values(<span class="kw-2">&amp;</span>cold_cipher, ENABLE_KEY_VERSION)<span class="question-mark">?</span>;
-<a href=#812 id=812 data-nosnippet>812</a>        mark_cold_complete(manager)<span class="question-mark">?</span>;
-<a href=#813 id=813 data-nosnippet>813</a>
-<a href=#814 id=814 data-nosnippet>814</a>        <span class="comment">// Every layer is now settled: binding order — flip the authority BEFORE
-<a href=#815 id=815 data-nosnippet>815</a>        // clearing the ledger (idempotent if already flipped).
-<a href=#816 id=816 data-nosnippet>816</a>        </span>write_encryption_state_durable(
-<a href=#817 id=817 data-nosnippet>817</a>            manager.base_path(),
-<a href=#818 id=818 data-nosnippet>818</a>            <span class="kw-2">&amp;</span>EncryptionState::enabled_with_algorithm(view.new_source.clone(), algorithm),
-<a href=#819 id=819 data-nosnippet>819</a>        )<span class="question-mark">?</span>;
-<a href=#820 id=820 data-nosnippet>820</a>        clear_rotation_state(manager);
-<a href=#821 id=821 data-nosnippet>821</a>        <span class="prelude-val">Ok</span>(())
-<a href=#822 id=822 data-nosnippet>822</a>    }
-<a href=#823 id=823 data-nosnippet>823</a>
-<a href=#824 id=824 data-nosnippet>824</a>    <span class="doccomment">/// Fail LOUDLY at startup when an interrupted enable recorded a cold layer as
-<a href=#825 id=825 data-nosnippet>825</a>    /// `Pending` but this `open()` will NOT construct a cold tier (Issue #3616 PR3).
-<a href=#826 id=826 data-nosnippet>826</a>    ///
-<a href=#827 id=827 data-nosnippet>827</a>    /// [`resume_pending_enable_cold`](Self::resume_pending_enable_cold)'s own
-<a href=#828 id=828 data-nosnippet>828</a>    /// fail-closed guard only runs when the cold-init block is entered. If the
-<a href=#829 id=829 data-nosnippet>829</a>    /// operator reopens with the cold tier disabled or dropped (a trimmed config, a
-<a href=#830 id=830 data-nosnippet>830</a>    /// moved cold path), that block is skipped and the guard is **unreachable**, so
-<a href=#831 id=831 data-nosnippet>831</a>    /// the enable ledger would otherwise wedge forever — `resume_pending_enable`
-<a href=#832 id=832 data-nosnippet>832</a>    /// defers (cold still `Pending` → `non_wal_layers_settled() == false`), the
-<a href=#833 id=833 data-nosnippet>833</a>    /// authority is never flipped, and nothing tells the operator the enable is
-<a href=#834 id=834 data-nosnippet>834</a>    /// stuck. This converts that silent limbo into the same actionable
-<a href=#835 id=835 data-nosnippet>835</a>    /// `FailedPrecondition` the in-block guard emits. Called on the startup branch
-<a href=#836 id=836 data-nosnippet>836</a>    /// that does NOT build a cold tier. A guarded no-op when no pending-enable
-<a href=#837 id=837 data-nosnippet>837</a>    /// ledger exists or its cold layer is not `Pending`.
-<a href=#838 id=838 data-nosnippet>838</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>fail_if_pending_enable_cold_without_tier(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#839 id=839 data-nosnippet>839</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(manager) = <span class="self">self</span>.persistence_manager.as_ref() <span class="kw">else </span>{
-<a href=#840 id=840 data-nosnippet>840</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#841 id=841 data-nosnippet>841</a>        };
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(view) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#843 id=843 data-nosnippet>843</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#844 id=844 data-nosnippet>844</a>        };
-<a href=#845 id=845 data-nosnippet>845</a>        <span class="kw">if </span>view.cold_pending {
-<a href=#846 id=846 data-nosnippet>846</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::FailedPrecondition(
-<a href=#847 id=847 data-nosnippet>847</a>                <span class="string">"pending enable ledger records a cold layer, but no cold tier is configured on \
-<a href=#848 id=848 data-nosnippet>848</a>                 this open(); reopen with the cold tier enabled so the migration can complete"
-<a href=#849 id=849 data-nosnippet>849</a>                    </span>.to_string(),
-<a href=#850 id=850 data-nosnippet>850</a>            ));
-<a href=#851 id=851 data-nosnippet>851</a>        }
-<a href=#852 id=852 data-nosnippet>852</a>        <span class="prelude-val">Ok</span>(())
-<a href=#853 id=853 data-nosnippet>853</a>    }
-<a href=#854 id=854 data-nosnippet>854</a>}
-<a href=#855 id=855 data-nosnippet>855</a>
-<a href=#856 id=856 data-nosnippet>856</a><span class="doccomment">/// Test-only crash-injection seam for the hot-live enable driver (Issue #3708
-<a href=#857 id=857 data-nosnippet>857</a>/// GAP-1), mirroring the `#[cfg(test)]` hook style of
-<a href=#858 id=858 data-nosnippet>858</a>/// [`commit_test_hooks`](crate::api::transaction::write::commit_test_hooks) and
-<a href=#859 id=859 data-nosnippet>859</a>/// `backup_test_hooks`.
-<a href=#860 id=860 data-nosnippet>860</a>///
-<a href=#861 id=861 data-nosnippet>861</a>/// The one seam it exposes fires inside
-<a href=#862 id=862 data-nosnippet>862</a>/// [`enable_encryption_migrate`](AletheiaDB::enable_encryption_migrate) in the
-<a href=#863 id=863 data-nosnippet>863</a>/// exact window between the durable `encryption.state` authority flip and the
-<a href=#864 id=864 data-nosnippet>864</a>/// rotation-ledger clear, so a test can catch the LIVE driver mid-Option-A and
-<a href=#865 id=865 data-nosnippet>865</a>/// prove the flip is durably ordered *before* the clear.
-<a href=#866 id=866 data-nosnippet>866</a>///
-<a href=#867 id=867 data-nosnippet>867</a>/// The armed flag is **thread-local**, not a global static: `enable_encryption`
-<a href=#868 id=868 data-nosnippet>868</a>/// runs synchronously on its caller's thread, so a test arms the injection for
-<a href=#869 id=869 data-nosnippet>869</a>/// its own thread only and never perturbs enable calls on other test threads
-<a href=#870 id=870 data-nosnippet>870</a>/// running in parallel (no serialization lock required). Firing is one-shot — it
-<a href=#871 id=871 data-nosnippet>871</a>/// disarms itself — and it is a pure no-op on unarmed threads. Production builds
-<a href=#872 id=872 data-nosnippet>872</a>/// compile the call site away entirely.
-<a href=#873 id=873 data-nosnippet>873</a></span><span class="attr">#[cfg(test)]
-<a href=#874 id=874 data-nosnippet>874</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">mod </span>enable_test_hooks;
-<a href=#875 id=875 data-nosnippet>875</a>
-<a href=#876 id=876 data-nosnippet>876</a><span class="attr">#[cfg(test)]
-<a href=#877 id=877 data-nosnippet>877</a></span><span class="kw">mod </span>tests;
+<a href=#617 id=617 data-nosnippet>617</a>            std::sync::Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current_timestamp),
+<a href=#618 id=618 data-nosnippet>618</a>        );
+<a href=#619 id=619 data-nosnippet>619</a>        <span class="self">self</span>.persistence_thread_handle = <span class="prelude-val">Some</span>(handle);
+<a href=#620 id=620 data-nosnippet>620</a>    }
+<a href=#621 id=621 data-nosnippet>621</a>
+<a href=#622 id=622 data-nosnippet>622</a>    <span class="doccomment">/// Resume an interrupted plaintext → encrypted enable migration at `open()`
+<a href=#623 id=623 data-nosnippet>623</a>    /// time, if one is pending (Issue #3616 PR3).
+<a href=#624 id=624 data-nosnippet>624</a>    ///
+<a href=#625 id=625 data-nosnippet>625</a>    /// Wired into [`with_unified_config`](crate::AletheiaDB::with_unified_config)
+<a href=#626 id=626 data-nosnippet>626</a>    /// alongside the rotation resume paths, but distinct from them: an interrupted
+<a href=#627 id=627 data-nosnippet>627</a>    /// enable has NOT yet flipped the [`encryption.state`](crate::db::encryption_state)
+<a href=#628 id=628 data-nosnippet>628</a>    /// authority, so `config.encryption.enabled` is still `false` and
+<a href=#629 id=629 data-nosnippet>629</a>    /// [`resume_pending_rotation`](crate::db::rotation) never fires (and skips a
+<a href=#630 id=630 data-nosnippet>630</a>    /// `direction=enable` ledger anyway). This reconciler recognizes the
+<a href=#631 id=631 data-nosnippet>631</a>    /// enable-scope ledger and completes the migration idempotently, driving off
+<a href=#632 id=632 data-nosnippet>632</a>    /// each layer's per-field `LayerStatus`.
+<a href=#633 id=633 data-nosnippet>633</a>    ///
+<a href=#634 id=634 data-nosnippet>634</a>    /// By the time this runs at startup the pre-replay
+<a href=#635 id=635 data-nosnippet>635</a>    /// [`install_pending_enable_wal_keyring`](crate::db::rotation::install_pending_enable_wal_keyring)
+<a href=#636 id=636 data-nosnippet>636</a>    /// hook has already installed the WAL keyring when the on-disk WAL was
+<a href=#637 id=637 data-nosnippet>637</a>    /// encrypted, so the replay read decrypted correctly; here we finish any
+<a href=#638 id=638 data-nosnippet>638</a>    /// still-`Pending` WAL work, then flip the authority and clear the ledger.
+<a href=#639 id=639 data-nosnippet>639</a>    ///
+<a href=#640 id=640 data-nosnippet>640</a>    /// **Guarded no-op:** returns `Ok(())` immediately when no durable
+<a href=#641 id=641 data-nosnippet>641</a>    /// pending-enable ledger exists (the overwhelmingly common startup path), so
+<a href=#642 id=642 data-nosnippet>642</a>    /// wiring it unconditionally into `open()` costs at most one ledger probe.
+<a href=#643 id=643 data-nosnippet>643</a>    ///
+<a href=#644 id=644 data-nosnippet>644</a>    /// # Errors
+<a href=#645 id=645 data-nosnippet>645</a>    ///
+<a href=#646 id=646 data-nosnippet>646</a>    /// Propagates a fail-closed error if a present ledger is corrupt, a WAL
+<a href=#647 id=647 data-nosnippet>647</a>    /// keyring cannot be built/installed, or a not-yet-implemented layer
+<a href=#648 id=648 data-nosnippet>648</a>    /// (index/checkpoint/cold) is `Pending` — a corrupt/undecryptable state must
+<a href=#649 id=649 data-nosnippet>649</a>    /// abort startup loudly rather than be treated as "no migration pending".
+<a href=#650 id=650 data-nosnippet>650</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resume_pending_enable(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(manager) = <span class="self">self</span>.persistence_manager.as_ref() <span class="kw">else </span>{
+<a href=#652 id=652 data-nosnippet>652</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#653 id=653 data-nosnippet>653</a>        };
+<a href=#654 id=654 data-nosnippet>654</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(view) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#655 id=655 data-nosnippet>655</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#656 id=656 data-nosnippet>656</a>        };
+<a href=#657 id=657 data-nosnippet>657</a>
+<a href=#658 id=658 data-nosnippet>658</a>        <span class="comment">// Fail-closed ALGORITHM check (Issue #3708): BEFORE any wrap pass, verify the
+<a href=#659 id=659 data-nosnippet>659</a>        // algorithm this open() resolves matches the CONCRETE algorithm the enable
+<a href=#660 id=660 data-nosnippet>660</a>        // pinned in the ledger, and adopt the pinned algorithm for every wrap +
+<a href=#661 id=661 data-nosnippet>661</a>        // authority flip below. The MEK-only KCV cannot detect an algorithm change,
+<a href=#662 id=662 data-nosnippet>662</a>        // so a cross-CPU-class or config-edited resume that re-wrapped the remaining
+<a href=#663 id=663 data-nosnippet>663</a>        // files under a different algorithm than the already-wrapped ones would be a
+<a href=#664 id=664 data-nosnippet>664</a>        // silent split-algorithm brick. On mismatch (or a legacy `None` pin) this
+<a href=#665 id=665 data-nosnippet>665</a>        // RETAINS the ledger and refuses, mirroring the KCV contract.
+<a href=#666 id=666 data-nosnippet>666</a>        </span><span class="kw">let </span>algorithm = verify_resumed_enable_algorithm(view.algorithm, <span class="self">self</span>.enable_algorithm())<span class="question-mark">?</span>;
+<a href=#667 id=667 data-nosnippet>667</a>
+<a href=#668 id=668 data-nosnippet>668</a>        <span class="comment">// Fail-closed KCV check (Issue #3620): BEFORE any wrap pass, verify the MEK
+<a href=#669 id=669 data-nosnippet>669</a>        // re-derived from the recorded source matches the KCV the enable stamped.
+<a href=#670 id=670 data-nosnippet>670</a>        // Without this, a source secret changed out-of-band between the enable's
+<a href=#671 id=671 data-nosnippet>671</a>        // start and this resume would leave the already-wrapped (key-A) index/cold
+<a href=#672 id=672 data-nosnippet>672</a>        // files untouched while wrapping the still-plaintext ones under the new
+<a href=#673 id=673 data-nosnippet>673</a>        // key-B and flipping key-B in as authority — permanently orphaning the
+<a href=#674 id=674 data-nosnippet>674</a>        // key-A files with NO error. On mismatch the ledger is RETAINED (no clear,
+<a href=#675 id=675 data-nosnippet>675</a>        // no wrap), so a later open() with the correct secret resumes losslessly.
+<a href=#676 id=676 data-nosnippet>676</a>        // A no-op for a legacy ledger without a KCV (preserves prior behavior).
+<a href=#677 id=677 data-nosnippet>677</a>        </span>verify_resumed_source_kcv(
+<a href=#678 id=678 data-nosnippet>678</a>            <span class="kw-2">&amp;</span>view.new_source,
+<a href=#679 id=679 data-nosnippet>679</a>            view.mek_kcv.as_deref(),
+<a href=#680 id=680 data-nosnippet>680</a>            <span class="self">self</span>.key_derivation,
+<a href=#681 id=681 data-nosnippet>681</a>        )<span class="question-mark">?</span>;
+<a href=#682 id=682 data-nosnippet>682</a>
+<a href=#683 id=683 data-nosnippet>683</a>        <span class="comment">// WAL: ensure the keyring is installed + rolled, then record completion.
+<a href=#684 id=684 data-nosnippet>684</a>        // At startup the pre-read hook installs it when the WAL is already
+<a href=#685 id=685 data-nosnippet>685</a>        // encrypted on disk; if it is still plaintext (crash before the roll),
+<a href=#686 id=686 data-nosnippet>686</a>        // install now to seal -&gt; roll -&gt; encrypt.
+<a href=#687 id=687 data-nosnippet>687</a>        </span><span class="kw">if </span>view.wal_pending {
+<a href=#688 id=688 data-nosnippet>688</a>            <span class="kw">if </span>!<span class="self">self</span>.wal.is_encrypted() {
+<a href=#689 id=689 data-nosnippet>689</a>                <span class="kw">let </span>keyring =
+<a href=#690 id=690 data-nosnippet>690</a>                    build_enable_wal_keyring(<span class="kw-2">&amp;</span>view.new_source, algorithm, <span class="self">self</span>.key_derivation)<span class="question-mark">?</span>;
+<a href=#691 id=691 data-nosnippet>691</a>                <span class="self">self</span>.wal
+<a href=#692 id=692 data-nosnippet>692</a>                    .install_wal_keyring(keyring)
+<a href=#693 id=693 data-nosnippet>693</a>                    .map_err(map_wal_install_err)<span class="question-mark">?</span>;
+<a href=#694 id=694 data-nosnippet>694</a>            }
+<a href=#695 id=695 data-nosnippet>695</a>            mark_wal_complete(manager)<span class="question-mark">?</span>;
+<a href=#696 id=696 data-nosnippet>696</a>        }
+<a href=#697 id=697 data-nosnippet>697</a>
+<a href=#698 id=698 data-nosnippet>698</a>        <span class="comment">// Index + checkpoint: complete the plaintext -&gt; `AEIX` wrap pass INLINE,
+<a href=#699 id=699 data-nosnippet>699</a>        // BEFORE the caller reads the index directory back (`open()` runs this
+<a href=#700 id=700 data-nosnippet>700</a>        // before `load_indexes`). The pass is idempotent — a crash mid-pass left a
+<a href=#701 id=701 data-nosnippet>701</a>        // mix of plaintext + `AEIX` files, and re-running wraps only the remaining
+<a href=#702 id=702 data-nosnippet>702</a>        // plaintext ones. The manager was built under the enable index DEK on this
+<a href=#703 id=703 data-nosnippet>703</a>        // startup (see `enable_resume_ciphers`), so both the wrap writes and the
+<a href=#704 id=704 data-nosnippet>704</a>        // subsequent index load read the encrypted bytes correctly.
+<a href=#705 id=705 data-nosnippet>705</a>        </span><span class="kw">if </span>view.index_pending || view.checkpoint_pending {
+<a href=#706 id=706 data-nosnippet>706</a>            wrap_enable_index_files(manager, <span class="kw-2">&amp;</span>view.new_source, algorithm, <span class="self">self</span>.key_derivation)<span class="question-mark">?</span>;
+<a href=#707 id=707 data-nosnippet>707</a>            mark_index_complete(manager)<span class="question-mark">?</span>;
+<a href=#708 id=708 data-nosnippet>708</a>        }
+<a href=#709 id=709 data-nosnippet>709</a>
+<a href=#710 id=710 data-nosnippet>710</a>        <span class="comment">// WAL plaintext retire (resume): retire the pre-enable PLAINTEXT (v13) WAL
+<a href=#711 id=711 data-nosnippet>711</a>        // segments once the ENCRYPTED (`AEIX`) index snapshot holds the pre-enable
+<a href=#712 id=712 data-nosnippet>712</a>        // state (index Complete). Lossless on resume: (a) the original enable ran a
+<a href=#713 id=713 data-nosnippet>713</a>        // synchronous persist BEFORE writing this ledger, so the encrypted snapshot
+<a href=#714 id=714 data-nosnippet>714</a>        // durably holds every pre-enable record, and (b) startup already read every
+<a href=#715 id=715 data-nosnippet>715</a>        // WAL segment into memory (`startup_wal_entries`, before this runs), so the
+<a href=#716 id=716 data-nosnippet>716</a>        // subsequent differential replay re-covers them regardless — deleting the
+<a href=#717 id=717 data-nosnippet>717</a>        // segment FILES here cannot lose an in-memory entry. Gated on `index_complete`
+<a href=#718 id=718 data-nosnippet>718</a>        // so a (synthetic) no-index-snapshot enable never deletes plaintext WAL.
+<a href=#719 id=719 data-nosnippet>719</a>        // Idempotent: re-runs after a crash mid-retire. Re-read to observe the index
+<a href=#720 id=720 data-nosnippet>720</a>        // completion just recorded.
+<a href=#721 id=721 data-nosnippet>721</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(mid) = read_enable_ledger(manager)<span class="question-mark">?
+<a href=#722 id=722 data-nosnippet>722</a>            </span>&amp;&amp; mid.wal_retire_pending
+<a href=#723 id=723 data-nosnippet>723</a>            &amp;&amp; mid.index_complete
+<a href=#724 id=724 data-nosnippet>724</a>        {
+<a href=#725 id=725 data-nosnippet>725</a>            retire_enable_plaintext_wal(<span class="kw-2">&amp;</span><span class="self">self</span>.wal)<span class="question-mark">?</span>;
+<a href=#726 id=726 data-nosnippet>726</a>            mark_wal_retire_complete(manager)<span class="question-mark">?</span>;
+<a href=#727 id=727 data-nosnippet>727</a>        }
+<a href=#728 id=728 data-nosnippet>728</a>
+<a href=#729 id=729 data-nosnippet>729</a>        <span class="comment">// Re-read the ledger to reflect the index/checkpoint completions just
+<a href=#730 id=730 data-nosnippet>730</a>        // recorded, then decide on the flip from the FRESH per-field state (never a
+<a href=#731 id=731 data-nosnippet>731</a>        // stale in-memory view). If any non-WAL layer is still `Pending` it can only
+<a href=#732 id=732 data-nosnippet>732</a>        // be cold, which has its own step in `open()`, so DEFER the cold wrap +
+<a href=#733 id=733 data-nosnippet>733</a>        // the authority flip + the ledger clear to `resume_pending_enable_cold`. Leaving the ledger present is the
+<a href=#734 id=734 data-nosnippet>734</a>        // binding-order guarantee: the authority is not flipped until every layer,
+<a href=#735 id=735 data-nosnippet>735</a>        // cold included, is settled.
+<a href=#736 id=736 data-nosnippet>736</a>        </span><span class="kw">let </span><span class="prelude-val">Some</span>(fresh) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#737 id=737 data-nosnippet>737</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#738 id=738 data-nosnippet>738</a>        };
+<a href=#739 id=739 data-nosnippet>739</a>        <span class="kw">if </span>!fresh.non_wal_layers_settled() {
+<a href=#740 id=740 data-nosnippet>740</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#741 id=741 data-nosnippet>741</a>        }
+<a href=#742 id=742 data-nosnippet>742</a>
+<a href=#743 id=743 data-nosnippet>743</a>        <span class="comment">// Every non-WAL layer is settled and there is no cold work to defer: flip
+<a href=#744 id=744 data-nosnippet>744</a>        // the authority BEFORE clearing the ledger (idempotent if already flipped —
+<a href=#745 id=745 data-nosnippet>745</a>        // the flip-&gt;clear-gap resume case).
+<a href=#746 id=746 data-nosnippet>746</a>        </span>write_encryption_state_durable(
+<a href=#747 id=747 data-nosnippet>747</a>            manager.base_path(),
+<a href=#748 id=748 data-nosnippet>748</a>            <span class="kw-2">&amp;</span>EncryptionState::enabled_with_algorithm(fresh.new_source, algorithm),
+<a href=#749 id=749 data-nosnippet>749</a>        )<span class="question-mark">?</span>;
+<a href=#750 id=750 data-nosnippet>750</a>        clear_rotation_state(manager);
+<a href=#751 id=751 data-nosnippet>751</a>        <span class="prelude-val">Ok</span>(())
+<a href=#752 id=752 data-nosnippet>752</a>    }
+<a href=#753 id=753 data-nosnippet>753</a>
+<a href=#754 id=754 data-nosnippet>754</a>    <span class="doccomment">/// Finish an interrupted enable migration's COLD layer at `open()` time, once
+<a href=#755 id=755 data-nosnippet>755</a>    /// the cold store has been wired onto `self.historical` (Issue #3616 PR3).
+<a href=#756 id=756 data-nosnippet>756</a>    ///
+<a href=#757 id=757 data-nosnippet>757</a>    /// [`resume_pending_enable`] runs before the cold tier is constructed, so it
+<a href=#758 id=758 data-nosnippet>758</a>    /// cannot wrap cold values; it therefore DEFERS the cold wrap, the authority
+<a href=#759 id=759 data-nosnippet>759</a>    /// flip, and the ledger clear to this method, which `open()` calls after the
+<a href=#760 id=760 data-nosnippet>760</a>    /// cold store is set. This preserves the binding order — the authority is
+<a href=#761 id=761 data-nosnippet>761</a>    /// flipped only after **every** layer (cold included) is settled.
+<a href=#762 id=762 data-nosnippet>762</a>    ///
+<a href=#763 id=763 data-nosnippet>763</a>    /// The cold store is built under the enable cold DEK on this startup (see
+<a href=#764 id=764 data-nosnippet>764</a>    /// [`enable_resume_ciphers`](crate::db::rotation::enable_resume_ciphers)), so
+<a href=#765 id=765 data-nosnippet>765</a>    /// the wrap-only pass rewrites each bare value to `ACV1` and the resumed
+<a href=#766 id=766 data-nosnippet>766</a>    /// session reads its own wrapped values. Idempotent / resumable: a value
+<a href=#767 id=767 data-nosnippet>767</a>    /// already wrapped at the enable version is skipped, and the pass advances a
+<a href=#768 id=768 data-nosnippet>768</a>    /// durable redb cursor so a crash mid-pass resumes with no double-encrypt.
+<a href=#769 id=769 data-nosnippet>769</a>    ///
+<a href=#770 id=770 data-nosnippet>770</a>    /// **Guarded no-op:** returns `Ok(())` when no pending-enable ledger exists or
+<a href=#771 id=771 data-nosnippet>771</a>    /// its cold layer is not `Pending`.
+<a href=#772 id=772 data-nosnippet>772</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resume_pending_enable_cold(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#773 id=773 data-nosnippet>773</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(manager) = <span class="self">self</span>.persistence_manager.as_ref() <span class="kw">else </span>{
+<a href=#774 id=774 data-nosnippet>774</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#775 id=775 data-nosnippet>775</a>        };
+<a href=#776 id=776 data-nosnippet>776</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(view) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#777 id=777 data-nosnippet>777</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#778 id=778 data-nosnippet>778</a>        };
+<a href=#779 id=779 data-nosnippet>779</a>        <span class="kw">if </span>!view.cold_pending {
+<a href=#780 id=780 data-nosnippet>780</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#781 id=781 data-nosnippet>781</a>        }
+<a href=#782 id=782 data-nosnippet>782</a>
+<a href=#783 id=783 data-nosnippet>783</a>        <span class="comment">// Defense-in-depth (Issue #3708 LOW): re-verify the pinned algorithm AND the
+<a href=#784 id=784 data-nosnippet>784</a>        // source-secret KCV here too, BEFORE any cold wrap. `resume_pending_enable`
+<a href=#785 id=785 data-nosnippet>785</a>        // (which runs earlier in the same open()) already checks both, so this is
+<a href=#786 id=786 data-nosnippet>786</a>        // ordering-independent hardening — a future reorder that reached the cold
+<a href=#787 id=787 data-nosnippet>787</a>        // resume without the earlier one would still refuse a mismatched
+<a href=#788 id=788 data-nosnippet>788</a>        // algorithm/secret rather than wrapping cold values under the wrong cipher.
+<a href=#789 id=789 data-nosnippet>789</a>        // On mismatch (or a legacy `None` pin / changed secret) the ledger is
+<a href=#790 id=790 data-nosnippet>790</a>        // RETAINED and the resume refused.
+<a href=#791 id=791 data-nosnippet>791</a>        </span><span class="kw">let </span>algorithm = verify_resumed_enable_algorithm(view.algorithm, <span class="self">self</span>.enable_algorithm())<span class="question-mark">?</span>;
+<a href=#792 id=792 data-nosnippet>792</a>        verify_resumed_source_kcv(
+<a href=#793 id=793 data-nosnippet>793</a>            <span class="kw-2">&amp;</span>view.new_source,
+<a href=#794 id=794 data-nosnippet>794</a>            view.mek_kcv.as_deref(),
+<a href=#795 id=795 data-nosnippet>795</a>            <span class="self">self</span>.key_derivation,
+<a href=#796 id=796 data-nosnippet>796</a>        )<span class="question-mark">?</span>;
+<a href=#797 id=797 data-nosnippet>797</a>
+<a href=#798 id=798 data-nosnippet>798</a>        <span class="comment">// Cold is Pending but the store is not wired: the ledger claims a cold tier
+<a href=#799 id=799 data-nosnippet>799</a>        // that this open() did not construct. Fail closed rather than flip the
+<a href=#800 id=800 data-nosnippet>800</a>        // authority while cold values remain bare under it.
+<a href=#801 id=801 data-nosnippet>801</a>        </span><span class="kw">let </span>tiered = <span class="self">self</span>.historical.read().tiered_storage_arc().ok_or_else(|| {
+<a href=#802 id=802 data-nosnippet>802</a>            Error::FailedPrecondition(
+<a href=#803 id=803 data-nosnippet>803</a>                <span class="string">"pending enable ledger records a cold layer, but no cold tier is configured on \
+<a href=#804 id=804 data-nosnippet>804</a>                 this open(); reopen with the cold tier enabled so the migration can complete"
+<a href=#805 id=805 data-nosnippet>805</a>                    </span>.to_string(),
+<a href=#806 id=806 data-nosnippet>806</a>            )
+<a href=#807 id=807 data-nosnippet>807</a>        })<span class="question-mark">?</span>;
+<a href=#808 id=808 data-nosnippet>808</a>        <span class="kw">let </span>cold_cipher =
+<a href=#809 id=809 data-nosnippet>809</a>            build_enable_cold_cipher(<span class="kw-2">&amp;</span>view.new_source, algorithm, <span class="self">self</span>.key_derivation)<span class="question-mark">?</span>;
+<a href=#810 id=810 data-nosnippet>810</a>        tiered
+<a href=#811 id=811 data-nosnippet>811</a>            .cold_storage()
+<a href=#812 id=812 data-nosnippet>812</a>            .wrap_plaintext_cold_values(<span class="kw-2">&amp;</span>cold_cipher, ENABLE_KEY_VERSION)<span class="question-mark">?</span>;
+<a href=#813 id=813 data-nosnippet>813</a>        mark_cold_complete(manager)<span class="question-mark">?</span>;
+<a href=#814 id=814 data-nosnippet>814</a>
+<a href=#815 id=815 data-nosnippet>815</a>        <span class="comment">// Every layer is now settled: binding order — flip the authority BEFORE
+<a href=#816 id=816 data-nosnippet>816</a>        // clearing the ledger (idempotent if already flipped).
+<a href=#817 id=817 data-nosnippet>817</a>        </span>write_encryption_state_durable(
+<a href=#818 id=818 data-nosnippet>818</a>            manager.base_path(),
+<a href=#819 id=819 data-nosnippet>819</a>            <span class="kw-2">&amp;</span>EncryptionState::enabled_with_algorithm(view.new_source.clone(), algorithm),
+<a href=#820 id=820 data-nosnippet>820</a>        )<span class="question-mark">?</span>;
+<a href=#821 id=821 data-nosnippet>821</a>        clear_rotation_state(manager);
+<a href=#822 id=822 data-nosnippet>822</a>        <span class="prelude-val">Ok</span>(())
+<a href=#823 id=823 data-nosnippet>823</a>    }
+<a href=#824 id=824 data-nosnippet>824</a>
+<a href=#825 id=825 data-nosnippet>825</a>    <span class="doccomment">/// Fail LOUDLY at startup when an interrupted enable recorded a cold layer as
+<a href=#826 id=826 data-nosnippet>826</a>    /// `Pending` but this `open()` will NOT construct a cold tier (Issue #3616 PR3).
+<a href=#827 id=827 data-nosnippet>827</a>    ///
+<a href=#828 id=828 data-nosnippet>828</a>    /// [`resume_pending_enable_cold`](Self::resume_pending_enable_cold)'s own
+<a href=#829 id=829 data-nosnippet>829</a>    /// fail-closed guard only runs when the cold-init block is entered. If the
+<a href=#830 id=830 data-nosnippet>830</a>    /// operator reopens with the cold tier disabled or dropped (a trimmed config, a
+<a href=#831 id=831 data-nosnippet>831</a>    /// moved cold path), that block is skipped and the guard is **unreachable**, so
+<a href=#832 id=832 data-nosnippet>832</a>    /// the enable ledger would otherwise wedge forever — `resume_pending_enable`
+<a href=#833 id=833 data-nosnippet>833</a>    /// defers (cold still `Pending` → `non_wal_layers_settled() == false`), the
+<a href=#834 id=834 data-nosnippet>834</a>    /// authority is never flipped, and nothing tells the operator the enable is
+<a href=#835 id=835 data-nosnippet>835</a>    /// stuck. This converts that silent limbo into the same actionable
+<a href=#836 id=836 data-nosnippet>836</a>    /// `FailedPrecondition` the in-block guard emits. Called on the startup branch
+<a href=#837 id=837 data-nosnippet>837</a>    /// that does NOT build a cold tier. A guarded no-op when no pending-enable
+<a href=#838 id=838 data-nosnippet>838</a>    /// ledger exists or its cold layer is not `Pending`.
+<a href=#839 id=839 data-nosnippet>839</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>fail_if_pending_enable_cold_without_tier(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#840 id=840 data-nosnippet>840</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(manager) = <span class="self">self</span>.persistence_manager.as_ref() <span class="kw">else </span>{
+<a href=#841 id=841 data-nosnippet>841</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#842 id=842 data-nosnippet>842</a>        };
+<a href=#843 id=843 data-nosnippet>843</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(view) = read_enable_ledger(manager)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#844 id=844 data-nosnippet>844</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#845 id=845 data-nosnippet>845</a>        };
+<a href=#846 id=846 data-nosnippet>846</a>        <span class="kw">if </span>view.cold_pending {
+<a href=#847 id=847 data-nosnippet>847</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::FailedPrecondition(
+<a href=#848 id=848 data-nosnippet>848</a>                <span class="string">"pending enable ledger records a cold layer, but no cold tier is configured on \
+<a href=#849 id=849 data-nosnippet>849</a>                 this open(); reopen with the cold tier enabled so the migration can complete"
+<a href=#850 id=850 data-nosnippet>850</a>                    </span>.to_string(),
+<a href=#851 id=851 data-nosnippet>851</a>            ));
+<a href=#852 id=852 data-nosnippet>852</a>        }
+<a href=#853 id=853 data-nosnippet>853</a>        <span class="prelude-val">Ok</span>(())
+<a href=#854 id=854 data-nosnippet>854</a>    }
+<a href=#855 id=855 data-nosnippet>855</a>}
+<a href=#856 id=856 data-nosnippet>856</a>
+<a href=#857 id=857 data-nosnippet>857</a><span class="doccomment">/// Test-only crash-injection seam for the hot-live enable driver (Issue #3708
+<a href=#858 id=858 data-nosnippet>858</a>/// GAP-1), mirroring the `#[cfg(test)]` hook style of
+<a href=#859 id=859 data-nosnippet>859</a>/// [`commit_test_hooks`](crate::api::transaction::write::commit_test_hooks) and
+<a href=#860 id=860 data-nosnippet>860</a>/// `backup_test_hooks`.
+<a href=#861 id=861 data-nosnippet>861</a>///
+<a href=#862 id=862 data-nosnippet>862</a>/// The one seam it exposes fires inside
+<a href=#863 id=863 data-nosnippet>863</a>/// [`enable_encryption_migrate`](AletheiaDB::enable_encryption_migrate) in the
+<a href=#864 id=864 data-nosnippet>864</a>/// exact window between the durable `encryption.state` authority flip and the
+<a href=#865 id=865 data-nosnippet>865</a>/// rotation-ledger clear, so a test can catch the LIVE driver mid-Option-A and
+<a href=#866 id=866 data-nosnippet>866</a>/// prove the flip is durably ordered *before* the clear.
+<a href=#867 id=867 data-nosnippet>867</a>///
+<a href=#868 id=868 data-nosnippet>868</a>/// The armed flag is **thread-local**, not a global static: `enable_encryption`
+<a href=#869 id=869 data-nosnippet>869</a>/// runs synchronously on its caller's thread, so a test arms the injection for
+<a href=#870 id=870 data-nosnippet>870</a>/// its own thread only and never perturbs enable calls on other test threads
+<a href=#871 id=871 data-nosnippet>871</a>/// running in parallel (no serialization lock required). Firing is one-shot — it
+<a href=#872 id=872 data-nosnippet>872</a>/// disarms itself — and it is a pure no-op on unarmed threads. Production builds
+<a href=#873 id=873 data-nosnippet>873</a>/// compile the call site away entirely.
+<a href=#874 id=874 data-nosnippet>874</a></span><span class="attr">#[cfg(test)]
+<a href=#875 id=875 data-nosnippet>875</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">mod </span>enable_test_hooks;
+<a href=#876 id=876 data-nosnippet>876</a>
+<a href=#877 id=877 data-nosnippet>877</a><span class="attr">#[cfg(test)]
+<a href=#878 id=878 data-nosnippet>878</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

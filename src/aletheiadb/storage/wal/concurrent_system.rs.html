@@ -2279,71 +2279,85 @@
 <a href=#2279 id=2279 data-nosnippet>2279</a>    ///
 <a href=#2280 id=2280 data-nosnippet>2280</a>    /// Same recovery policy as [`read_from`](Self::read_from). `keep` sees
 <a href=#2281 id=2281 data-nosnippet>2281</a>    /// each entry one time, in file order, and the refused entries are released
-<a href=#2282 id=2282 data-nosnippet>2282</a>    /// segment by segment.
-<a href=#2283 id=2283 data-nosnippet>2283</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>read_kept(
-<a href=#2284 id=2284 data-nosnippet>2284</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#2285 id=2285 data-nosnippet>2285</a>        keep: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span><span class="kw">super</span>::WalEntry) -&gt; bool,
-<a href=#2286 id=2286 data-nosnippet>2286</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">super</span>::WalEntry&gt;&gt; {
-<a href=#2287 id=2287 data-nosnippet>2287</a>        <span class="kw">let </span>keyring_guard = <span class="self">self</span>.wal_keyring.load();
-<a href=#2288 id=2288 data-nosnippet>2288</a>        <span class="kw">crate</span>::storage::wal::segment_reader::read_kept_entries_from_dir(
-<a href=#2289 id=2289 data-nosnippet>2289</a>            <span class="self">self</span>.wal_dir(),
-<a href=#2290 id=2290 data-nosnippet>2290</a>            keyring_guard.as_ref().map(|k| k.as_ref()),
-<a href=#2291 id=2291 data-nosnippet>2291</a>            <span class="self">self</span>.tolerate_torn_tail,
-<a href=#2292 id=2292 data-nosnippet>2292</a>            keep,
-<a href=#2293 id=2293 data-nosnippet>2293</a>        )
-<a href=#2294 id=2294 data-nosnippet>2294</a>    }
-<a href=#2295 id=2295 data-nosnippet>2295</a>
-<a href=#2296 id=2296 data-nosnippet>2296</a>    <span class="doccomment">/// Shutdown the WAL system gracefully.
-<a href=#2297 id=2297 data-nosnippet>2297</a>    ///
-<a href=#2298 id=2298 data-nosnippet>2298</a>    /// This signals the background thread to stop, waits for it to finish,
-<a href=#2299 id=2299 data-nosnippet>2299</a>    /// and performs a final flush of all pending entries.
-<a href=#2300 id=2300 data-nosnippet>2300</a>    </span><span class="kw">pub fn </span>shutdown(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#2301 id=2301 data-nosnippet>2301</a>        <span class="comment">// Gracefully shutdown the WAL.
-<a href=#2302 id=2302 data-nosnippet>2302</a>        // This stops accepting new writes, lets in-flight batches finish while
-<a href=#2303 id=2303 data-nosnippet>2303</a>        // they make progress, closes the ring buffers (unblocking any parked
-<a href=#2304 id=2304 data-nosnippet>2304</a>        // appenders via the `Closed` path), and waits for the rest with a
-<a href=#2305 id=2305 data-nosnippet>2305</a>        // bounded deadline (Issue #3801).
-<a href=#2306 id=2306 data-nosnippet>2306</a>        </span><span class="kw">match </span><span class="self">self</span>.wal.shutdown_graceful() {
-<a href=#2307 id=2307 data-nosnippet>2307</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::Completed =&gt; {}
-<a href=#2308 id=2308 data-nosnippet>2308</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::TimedOut { active_batches } =&gt; {
-<a href=#2309 id=2309 data-nosnippet>2309</a>                <span class="comment">// Buffers are closed; the timed-out appenders will exit via
-<a href=#2310 id=2310 data-nosnippet>2310</a>                // `Closed`. Log and continue — stalling shutdown forever is
-<a href=#2311 id=2311 data-nosnippet>2311</a>                // the bug #3801 fixes.
-<a href=#2312 id=2312 data-nosnippet>2312</a>                </span><span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#2313 id=2313 data-nosnippet>2313</a>                    <span class="string">"WAL shutdown timed out with {active_batches} appenders still \
-<a href=#2314 id=2314 data-nosnippet>2314</a>                     in flight; buffers are closed, they will exit via the \
-<a href=#2315 id=2315 data-nosnippet>2315</a>                     Closed path"
-<a href=#2316 id=2316 data-nosnippet>2316</a>                </span>));
-<a href=#2317 id=2317 data-nosnippet>2317</a>            }
-<a href=#2318 id=2318 data-nosnippet>2318</a>        }
-<a href=#2319 id=2319 data-nosnippet>2319</a>
-<a href=#2320 id=2320 data-nosnippet>2320</a>        <span class="comment">// Signal shutdown
-<a href=#2321 id=2321 data-nosnippet>2321</a>        </span><span class="self">self</span>.shutdown_signal.store(<span class="bool-val">true</span>, Ordering::Relaxed);
-<a href=#2322 id=2322 data-nosnippet>2322</a>
-<a href=#2323 id=2323 data-nosnippet>2323</a>        <span class="comment">// Wake up flush thread so it can see the shutdown signal
-<a href=#2324 id=2324 data-nosnippet>2324</a>        </span><span class="self">self</span>.flush_notifier.notify();
-<a href=#2325 id=2325 data-nosnippet>2325</a>
-<a href=#2326 id=2326 data-nosnippet>2326</a>        <span class="comment">// Wait for flush thread to finish
-<a href=#2327 id=2327 data-nosnippet>2327</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = <span class="self">self</span>.flush_thread.take() {
-<a href=#2328 id=2328 data-nosnippet>2328</a>            <span class="kw">let _ </span>= handle.join();
-<a href=#2329 id=2329 data-nosnippet>2329</a>        } <span class="kw">else if </span><span class="macro">matches!</span>(<span class="self">self</span>.durability_mode, DurabilityMode::Synchronous) {
-<a href=#2330 id=2330 data-nosnippet>2330</a>            <span class="comment">// No flush thread: write what a timed-out caller left in the ring
-<a href=#2331 id=2331 data-nosnippet>2331</a>            // buffer (Issue #3804). The wait is bounded by `acquire_timeout_ms`.
-<a href=#2332 id=2332 data-nosnippet>2332</a>            </span><span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.flush() {
-<a href=#2333 id=2333 data-nosnippet>2333</a>                <span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#2334 id=2334 data-nosnippet>2334</a>                    <span class="string">"WAL shutdown could not flush buffered entries: {e}"
-<a href=#2335 id=2335 data-nosnippet>2335</a>                </span>));
-<a href=#2336 id=2336 data-nosnippet>2336</a>            }
-<a href=#2337 id=2337 data-nosnippet>2337</a>        }
-<a href=#2338 id=2338 data-nosnippet>2338</a>    }
-<a href=#2339 id=2339 data-nosnippet>2339</a>}
-<a href=#2340 id=2340 data-nosnippet>2340</a>
-<a href=#2341 id=2341 data-nosnippet>2341</a><span class="kw">impl </span>Drop <span class="kw">for </span>ConcurrentWalSystem {
-<a href=#2342 id=2342 data-nosnippet>2342</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#2343 id=2343 data-nosnippet>2343</a>        <span class="self">self</span>.shutdown();
-<a href=#2344 id=2344 data-nosnippet>2344</a>    }
-<a href=#2345 id=2345 data-nosnippet>2345</a>}
-<a href=#2346 id=2346 data-nosnippet>2346</a>
-<a href=#2347 id=2347 data-nosnippet>2347</a><span class="attr">#[cfg(test)]
-<a href=#2348 id=2348 data-nosnippet>2348</a></span><span class="kw">mod </span>tests;
+<a href=#2282 id=2282 data-nosnippet>2282</a>    /// segment by segment. Startup calls this once, before the first write: it
+<a href=#2283 id=2283 data-nosnippet>2283</a>    /// also takes over the segments of earlier processes.
+<a href=#2284 id=2284 data-nosnippet>2284</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>read_kept(
+<a href=#2285 id=2285 data-nosnippet>2285</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#2286 id=2286 data-nosnippet>2286</a>        keep: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span><span class="kw">super</span>::WalEntry) -&gt; bool,
+<a href=#2287 id=2287 data-nosnippet>2287</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">super</span>::WalEntry&gt;&gt; {
+<a href=#2288 id=2288 data-nosnippet>2288</a>        <span class="kw">let </span>keyring_guard = <span class="self">self</span>.wal_keyring.load();
+<a href=#2289 id=2289 data-nosnippet>2289</a>        <span class="kw">crate</span>::storage::wal::segment_reader::read_kept_entries_from_dir(
+<a href=#2290 id=2290 data-nosnippet>2290</a>            <span class="self">self</span>.wal_dir(),
+<a href=#2291 id=2291 data-nosnippet>2291</a>            keyring_guard.as_ref().map(|k| k.as_ref()),
+<a href=#2292 id=2292 data-nosnippet>2292</a>            <span class="self">self</span>.tolerate_torn_tail,
+<a href=#2293 id=2293 data-nosnippet>2293</a>            keep,
+<a href=#2294 id=2294 data-nosnippet>2294</a>            |id, entries| <span class="self">self</span>.coordinator.adopt_segment(id, entries),
+<a href=#2295 id=2295 data-nosnippet>2295</a>        )
+<a href=#2296 id=2296 data-nosnippet>2296</a>    }
+<a href=#2297 id=2297 data-nosnippet>2297</a>
+<a href=#2298 id=2298 data-nosnippet>2298</a>    <span class="doccomment">/// The manifest LSN that decides which segments the log can delete.
+<a href=#2299 id=2299 data-nosnippet>2299</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>snapshot_lsn(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>Arc&lt;<span class="kw">super</span>::retention::SnapshotLsn&gt; {
+<a href=#2300 id=2300 data-nosnippet>2300</a>        <span class="self">self</span>.coordinator.snapshot_lsn()
+<a href=#2301 id=2301 data-nosnippet>2301</a>    }
+<a href=#2302 id=2302 data-nosnippet>2302</a>
+<a href=#2303 id=2303 data-nosnippet>2303</a>    <span class="doccomment">/// Let the log delete each sealed segment past `segments_to_retain`.
+<a href=#2304 id=2304 data-nosnippet>2304</a>    ///
+<a href=#2305 id=2305 data-nosnippet>2305</a>    /// For a database in a temporary directory, which nothing opens again.
+<a href=#2306 id=2306 data-nosnippet>2306</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>never_recovered(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#2307 id=2307 data-nosnippet>2307</a>        <span class="self">self</span>.snapshot_lsn().set(LSN(u64::MAX));
+<a href=#2308 id=2308 data-nosnippet>2308</a>    }
+<a href=#2309 id=2309 data-nosnippet>2309</a>
+<a href=#2310 id=2310 data-nosnippet>2310</a>    <span class="doccomment">/// Shutdown the WAL system gracefully.
+<a href=#2311 id=2311 data-nosnippet>2311</a>    ///
+<a href=#2312 id=2312 data-nosnippet>2312</a>    /// This signals the background thread to stop, waits for it to finish,
+<a href=#2313 id=2313 data-nosnippet>2313</a>    /// and performs a final flush of all pending entries.
+<a href=#2314 id=2314 data-nosnippet>2314</a>    </span><span class="kw">pub fn </span>shutdown(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#2315 id=2315 data-nosnippet>2315</a>        <span class="comment">// Gracefully shutdown the WAL.
+<a href=#2316 id=2316 data-nosnippet>2316</a>        // This stops accepting new writes, lets in-flight batches finish while
+<a href=#2317 id=2317 data-nosnippet>2317</a>        // they make progress, closes the ring buffers (unblocking any parked
+<a href=#2318 id=2318 data-nosnippet>2318</a>        // appenders via the `Closed` path), and waits for the rest with a
+<a href=#2319 id=2319 data-nosnippet>2319</a>        // bounded deadline (Issue #3801).
+<a href=#2320 id=2320 data-nosnippet>2320</a>        </span><span class="kw">match </span><span class="self">self</span>.wal.shutdown_graceful() {
+<a href=#2321 id=2321 data-nosnippet>2321</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::Completed =&gt; {}
+<a href=#2322 id=2322 data-nosnippet>2322</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::TimedOut { active_batches } =&gt; {
+<a href=#2323 id=2323 data-nosnippet>2323</a>                <span class="comment">// Buffers are closed; the timed-out appenders will exit via
+<a href=#2324 id=2324 data-nosnippet>2324</a>                // `Closed`. Log and continue — stalling shutdown forever is
+<a href=#2325 id=2325 data-nosnippet>2325</a>                // the bug #3801 fixes.
+<a href=#2326 id=2326 data-nosnippet>2326</a>                </span><span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#2327 id=2327 data-nosnippet>2327</a>                    <span class="string">"WAL shutdown timed out with {active_batches} appenders still \
+<a href=#2328 id=2328 data-nosnippet>2328</a>                     in flight; buffers are closed, they will exit via the \
+<a href=#2329 id=2329 data-nosnippet>2329</a>                     Closed path"
+<a href=#2330 id=2330 data-nosnippet>2330</a>                </span>));
+<a href=#2331 id=2331 data-nosnippet>2331</a>            }
+<a href=#2332 id=2332 data-nosnippet>2332</a>        }
+<a href=#2333 id=2333 data-nosnippet>2333</a>
+<a href=#2334 id=2334 data-nosnippet>2334</a>        <span class="comment">// Signal shutdown
+<a href=#2335 id=2335 data-nosnippet>2335</a>        </span><span class="self">self</span>.shutdown_signal.store(<span class="bool-val">true</span>, Ordering::Relaxed);
+<a href=#2336 id=2336 data-nosnippet>2336</a>
+<a href=#2337 id=2337 data-nosnippet>2337</a>        <span class="comment">// Wake up flush thread so it can see the shutdown signal
+<a href=#2338 id=2338 data-nosnippet>2338</a>        </span><span class="self">self</span>.flush_notifier.notify();
+<a href=#2339 id=2339 data-nosnippet>2339</a>
+<a href=#2340 id=2340 data-nosnippet>2340</a>        <span class="comment">// Wait for flush thread to finish
+<a href=#2341 id=2341 data-nosnippet>2341</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = <span class="self">self</span>.flush_thread.take() {
+<a href=#2342 id=2342 data-nosnippet>2342</a>            <span class="kw">let _ </span>= handle.join();
+<a href=#2343 id=2343 data-nosnippet>2343</a>        } <span class="kw">else if </span><span class="macro">matches!</span>(<span class="self">self</span>.durability_mode, DurabilityMode::Synchronous) {
+<a href=#2344 id=2344 data-nosnippet>2344</a>            <span class="comment">// No flush thread: write what a timed-out caller left in the ring
+<a href=#2345 id=2345 data-nosnippet>2345</a>            // buffer (Issue #3804). The wait is bounded by `acquire_timeout_ms`.
+<a href=#2346 id=2346 data-nosnippet>2346</a>            </span><span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.flush() {
+<a href=#2347 id=2347 data-nosnippet>2347</a>                <span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#2348 id=2348 data-nosnippet>2348</a>                    <span class="string">"WAL shutdown could not flush buffered entries: {e}"
+<a href=#2349 id=2349 data-nosnippet>2349</a>                </span>));
+<a href=#2350 id=2350 data-nosnippet>2350</a>            }
+<a href=#2351 id=2351 data-nosnippet>2351</a>        }
+<a href=#2352 id=2352 data-nosnippet>2352</a>    }
+<a href=#2353 id=2353 data-nosnippet>2353</a>}
+<a href=#2354 id=2354 data-nosnippet>2354</a>
+<a href=#2355 id=2355 data-nosnippet>2355</a><span class="kw">impl </span>Drop <span class="kw">for </span>ConcurrentWalSystem {
+<a href=#2356 id=2356 data-nosnippet>2356</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#2357 id=2357 data-nosnippet>2357</a>        <span class="self">self</span>.shutdown();
+<a href=#2358 id=2358 data-nosnippet>2358</a>    }
+<a href=#2359 id=2359 data-nosnippet>2359</a>}
+<a href=#2360 id=2360 data-nosnippet>2360</a>
+<a href=#2361 id=2361 data-nosnippet>2361</a><span class="attr">#[cfg(test)]
+<a href=#2362 id=2362 data-nosnippet>2362</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
