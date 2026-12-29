@@ -212,7 +212,10 @@ Averages across 30–212 datapoints of continuous CI runs:
 | k-NN search (k=10, 1K vectors) | 55.3 µs | < 10 ms |
 | k-NN search (k=10, 10K vectors) | 127.2 µs | < 10 ms |
 | Graph + vector hybrid (k=10) | 22.5 µs | < 20 ms |
-| WAL throughput (GroupCommit) | ~100K ops/sec | — |
+
+Durable commits with the default settings reach about 800/sec with one writer and
+40,000/sec with 64, on 4 vCPUs and a fast disk
+([measurements](docs/WAL.md#choosing-max_delay_ms)).
 
 ---
 

@@ -429,6 +429,22 @@ where
 | GroupCommit | ~10-50ms | ~15K/sec | ✅ |
 | Async | ~6µs | ~100K+/sec | ❌ |
 
+## Amendment: the default wait is 1 ms (2026-12-28, Issue #4267)
+
+The default `max_delay_ms` was 10 for a database opened by path, and 2 for a
+config file that set no durability mode. Both are now 1, from one constant,
+`DEFAULT_GROUP_COMMIT_MAX_DELAY_MS`. `max_batch_size` stays 200.
+
+A short wait does not stop grouping: commits that arrive during a flush share the
+next one. From 1 to 64 writers, 1 ms gave 1.6 to 8.5 times the commits per second
+of 10 ms, and no measured load lost throughput on a disk with an fsync of up to
+10 ms. The costs are more fsyncs, more idle wakeups, and a higher p99 at 256
+writers. [WAL.md](../WAL.md#choosing-max_delay_ms) has the numbers.
+
+A flusher that wakes on every commit was also measured. It is faster for one
+writer, but slower than the 1 ms wait with several writers on a slow disk, where
+the writers split into two groups that take turns.
+
 ## References
 
 - **Architecture Documentation:** [durability-modes.md](../architecture/durability-modes.md)

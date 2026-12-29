@@ -121,6 +121,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   versions, memory after a restart went from 533 MB without cold storage to
   132 MB with it. Older files load. An older AletheiaDB cannot read the new
   files, but it can restore a new backup.
+- **A durable commit waits up to 1 ms for others, not 10 ms** (Issue #4267). This
+  is the default of `AletheiaDB::open`, `ALETHEIADB_DATA_DIR`, tenants and
+  restore. A config file with no durability setting waited 2 ms, and now also
+  waits 1 ms. A commit is as durable as before. In our test, one writer went from
+  97 to 823 commits per second and 64 writers from 6,107 to 40,309. The costs: up
+  to 8.5 times as many fsyncs under load, more idle CPU with many open databases
+  (50 use 12.6% of a core, before 4.1%), and at 256 writers a p99 up to 1.4 times
+  higher. A config that sets `max_delay_ms` keeps its value; set 10 to get the
+  old wait. See [WAL.md](docs/WAL.md#choosing-max_delay_ms).
 - `GraphIndexData`, `GraphIndexDelta` and `TemporalIndexData` have a new field
   `texts`. To restore a property map from one of them, use
   `restore_property_map_from`.

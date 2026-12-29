@@ -12,7 +12,7 @@ Striped lock-free ring buffer architecture for high-throughput concurrent writes
 
 **Performance:**
 - **Synchronous**: ~1.5ms latency, ~600/sec throughput, Full ACID
-- **GroupCommit**: ~10-50ms latency, ~100K+/sec throughput, Full ACID
+- **GroupCommit**: ~1ms + fsync latency, up to ~40K/sec throughput, Full ACID
 - **Async**: <100ns latency, ~500K+/sec throughput, Eventual durability
 
 **Batch Append API (Issue #219):**
@@ -30,7 +30,7 @@ AletheiaDB provides four persistence layers for different needs:
 **1. WAL (Write-Ahead Log)**
 - Transaction durability and crash recovery
 - Required for data safety
-- ~100K+/sec throughput (GroupCommit mode)
+- Up to ~40K commits/sec (GroupCommit mode)
 
 **2. Index Persistence**
 - Fast cold starts (6-30x faster than WAL replay)
@@ -1486,7 +1486,7 @@ let config = AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir(db_path.join("wal"))
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())

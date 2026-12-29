@@ -728,6 +728,31 @@ fn durable_config_keeps_persistence_enabled() {
     assert!(c.persistence.load_on_startup);
 }
 
+/// Every way to get a group-commit default gives the same one (Issue #4267): a
+/// config file with no durability setting and a database opened by path must
+/// commit at the same speed.
+#[test]
+fn every_group_commit_default_is_the_same() {
+    use crate::storage::wal::DurabilityMode;
+    use crate::storage::wal::group_commit::GroupCommitConfig;
+
+    let expected = DurabilityMode::GroupCommit {
+        max_delay_ms: 1,
+        max_batch_size: 200,
+    };
+    assert_eq!(DurabilityMode::group_commit_default(), expected);
+    assert_eq!(WalConfig::default().durability_mode, expected);
+    assert_eq!(
+        durable_config_for_data_dir("/some/root")
+            .wal
+            .durability_mode,
+        expected
+    );
+    let coordinator = GroupCommitConfig::default();
+    assert_eq!(coordinator.max_delay_ms, 1);
+    assert_eq!(coordinator.max_batch_size, 200);
+}
+
 // Validation error tests
 
 #[test]
