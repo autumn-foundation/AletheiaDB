@@ -58,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the walk first reached at the depth limit was not followed again from a
   shorter path. On a dense graph most reads lost nodes. This affected current,
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+- **An encrypted database no longer opens empty with the wrong key or cipher**
+  (Issue #4272). With `algorithm = "auto"`, a data directory that moved between
+  x86_64 and ARM was read with the wrong cipher, and open could return an empty
+  database with no error. `auto` now uses the cipher that the files were written
+  with. If the key or a named cipher cannot read the files, open fails with an
+  encryption error and changes no index file.
 - **A power loss no longer undoes a finished write by dropping its directory
   entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
   checkpoint and a saved sparse vector index fsynced the file but not the

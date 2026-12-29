@@ -34,7 +34,8 @@ use std::sync::Arc;
 use super::atomic_write;
 use super::common::{
     ENC_HEADER_LEN, IndexKeyring, decrypt_index_bytes, decrypt_index_bytes_with_keyring,
-    encrypt_index_bytes_versioned, index_file_key_version, is_encrypted_index,
+    encrypt_index_bytes_versioned, index_file_algorithm_id, index_file_key_version,
+    is_encrypted_index,
 };
 use crate::encryption::cipher::Cipher;
 
@@ -490,6 +491,11 @@ impl IndexKeyRotation {
 /// Read only the header bytes of `path` and return its `key_version`, or `None`
 /// for a plaintext file or a file too short to carry a header.
 fn peek_key_version(path: &Path) -> Result<Option<u32>, RotationError> {
+    Ok(peek_header(path)?.and_then(|header| index_file_key_version(&header)))
+}
+
+/// Read the header of `path`, or `None` for a file too short to carry one.
+fn peek_header(path: &Path) -> Result<Option<[u8; ENC_HEADER_LEN]>, RotationError> {
     use std::io::Read;
     let mut header = [0u8; ENC_HEADER_LEN];
     let mut file = std::fs::File::open(path)?;
@@ -507,7 +513,7 @@ fn peek_key_version(path: &Path) -> Result<Option<u32>, RotationError> {
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(index_file_key_version(&header[..filled]))
+    Ok((filled == header.len()).then_some(header))
 }
 
 /// The maximum `key_version` stamped across the persisted index files under
@@ -532,6 +538,43 @@ pub(crate) fn max_index_key_version_in_dir(
         }
     }
     Ok(max)
+}
+
+/// An encrypted index file and what its header says.
+pub(crate) struct EncryptedIndexFile {
+    pub(crate) path: PathBuf,
+    pub(crate) algorithm_id: u8,
+    pub(crate) key_version: u32,
+}
+
+/// The encrypted index files under `indexes_dir`, smallest first. Reads only
+/// the headers.
+pub(crate) fn encrypted_index_files(
+    indexes_dir: &Path,
+) -> Result<Vec<EncryptedIndexFile>, RotationError> {
+    let mut paths = Vec::new();
+    if indexes_dir.exists() {
+        collect_index_files(indexes_dir, &mut paths)?;
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        if let Some(header) = peek_header(&path)?
+            && let Some(key_version) = index_file_key_version(&header)
+            && let Some(algorithm_id) = index_file_algorithm_id(&header)
+        {
+            let len = std::fs::metadata(&path)?.len();
+            files.push((
+                len,
+                EncryptedIndexFile {
+                    path,
+                    algorithm_id,
+                    key_version,
+                },
+            ));
+        }
+    }
+    files.sort_by(|(a_len, a), (b_len, b)| (a_len, &a.path).cmp(&(b_len, &b.path)));
+    Ok(files.into_iter().map(|(_, file)| file).collect())
 }
 
 /// Progress of a plaintext → `AEIX` wrap pass (Issue #3616 PR3 enable).

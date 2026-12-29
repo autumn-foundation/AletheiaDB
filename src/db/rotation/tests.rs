@@ -3125,8 +3125,7 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
 /// old-DEK + new-DEK segments both on disk with a PENDING ledger — must have
 /// BOTH WAL key generations installed BEFORE the startup replay read. A fresh
 /// single(old) keyring (the startup state before resume runs) cannot decrypt
-/// the new-DEK frames — they are dropped as an undecodable tail — silently
-/// losing any write whose only durable copy is a new-DEK segment.
+/// the new-DEK frames, so without the install the open fails.
 /// `install_pending_wal_generations`, called before the replay read, recovers
 /// both generations. Asserted at the WAL-replay level so no index backstop
 /// masks the loss.
@@ -3207,29 +3206,31 @@ fn half_rotated_wal_needs_both_generations_installed_before_replay() {
     };
     let lsn0 = crate::storage::wal::LSN::initial();
 
-    // A fresh single(old) keyring — the startup state BEFORE the install —
-    // cannot decrypt Bob's new-DEK (kv=2) frames: they are dropped, so only
-    // Alice's old-DEK (kv=1) entries come back. (A node create emits several
-    // framed WAL entries, so we compare counts rather than assume one each.)
-    let n_single = fresh_wal().read_from(lsn0).map(|v| v.len()).unwrap_or(0);
+    // A fresh single(old) keyring is the startup state before the install. It
+    // cannot decrypt Bob's new-DEK (kv=2) frames, so the read fails. It does not
+    // drop them (Issue #4272).
+    let error = fresh_wal()
+        .read_from(lsn0)
+        .expect_err("the old key alone must not read a half-rotated WAL")
+        .to_string();
+    assert!(error.contains("another key or cipher"), "{error}");
 
-    // Installing BOTH generations before the replay read makes Bob's new-DEK
-    // frames replayable too, so strictly MORE entries are recovered.
+    // With both generations installed before the replay read, both writes come
+    // back.
     let wal = fresh_wal();
     super::install_pending_wal_generations(&wal, &enc_cfg, &data_dir).unwrap();
-    let n_both = wal.read_from(lsn0).unwrap().len();
-    assert!(
-        n_single > 0,
-        "sanity: the old-DEK (Alice) entries must be recoverable ({n_single})"
-    );
-    assert!(
-        n_both > n_single,
-        "installing BOTH WAL generations must recover strictly more entries than a fresh \
-             single(old) keyring: the new-DEK (Bob) frames the old keyring silently drops \
-             become replayable (single={n_single}, both={n_both}). Without the pre-replay \
-             install, a half-rotated WAL loses every write whose only durable copy is a \
-             new-DEK segment."
-    );
+    let creates = wal
+        .read_from(lsn0)
+        .unwrap()
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.operation,
+                crate::storage::wal::WalOperation::CreateNode { .. }
+            )
+        })
+        .count();
+    assert_eq!(creates, 2, "Alice (old DEK) and Bob (new DEK)");
 }
 
 // ── Issue #3620: durable rotation to passphrase/KMS/Vault key sources ──────

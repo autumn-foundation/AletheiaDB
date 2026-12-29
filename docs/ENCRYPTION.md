@@ -290,22 +290,34 @@ path = "/etc/aletheiadb/master.key"
 
 | Algorithm | When to Use |
 |-----------|-------------|
-| `auto` | **Recommended.** Selects AES-256-GCM on x86/x86_64 with AES-NI hardware, ChaCha20-Poly1305 otherwise. |
+| `auto` | **Recommended.** For a new database, selects AES-256-GCM on x86/x86_64 with AES-NI hardware, ChaCha20-Poly1305 otherwise. An existing database keeps its cipher. |
 | `aes-256-gcm` | Force AES-256-GCM. Best performance on CPUs with AES-NI. |
 | `chacha20-poly1305` | Force ChaCha20-Poly1305. Consistent performance without hardware acceleration. |
 
 Both algorithms provide authenticated encryption (AEAD), ensuring both
 confidentiality and integrity of encrypted data.
 
-> **Name the algorithm if the data directory can move to another CPU type.**
-> `auto` is resolved again at each open. A directory written on x86_64 uses
-> AES-256-GCM, but `auto` on ARM (Apple Silicon, Graviton) selects
-> ChaCha20-Poly1305 and cannot read it. When the WAL has one segment, that open
-> does not fail: the database is empty, and it replaces the index snapshot.
-> Close it, do not write to it, and open it again with
-> `algorithm = "aes-256-gcm"`. A database that `encryption enable` encrypted, or
-> that was restored from an encrypted backup, keeps its algorithm in
-> `encryption.state` and is not affected.
+> **`auto` keeps the cipher of an existing database.** The choice for the CPU
+> applies to a new database only. For an existing one, `auto` uses the cipher
+> that decrypts the WAL, or else the one that the index file headers name, so a
+> data directory can move between x86_64 and ARM. In 0.6.0 and earlier, `auto`
+> is resolved from the CPU at each open: name the algorithm there if the
+> directory can move.
+
+### Wrong Key or Cipher
+
+Open fails with an encryption error, and changes no index file, when:
+
+- no index file and no WAL entry decrypts with the key, or
+- a WAL segment has two or more whole entries and none decrypts. Each commit
+  writes three or more, so one unreadable entry alone is taken for a write that
+  a crash cut off.
+
+If a segment fails this check but the rest of the database is readable, the
+segment was written with another key or cipher. That is possible in a directory
+that 0.6.0 or earlier opened and wrote to with the wrong one. Keep a copy of the
+segment: the commits in it are readable only with the key and cipher that wrote
+them.
 
 ### Programmatic Configuration
 
@@ -572,11 +584,12 @@ This can happen after:
 Verify that the current key matches the key used when the data was written.
 
 A single **unreadable index file never bricks startup.** An encrypted index
-file that cannot be decrypted (wrong/missing key, corruption, or a truncated
-crash-during-save) is treated exactly like a corrupt *plaintext* index file:
+file that cannot be decrypted (corruption, or a truncated crash-during-save) is treated exactly like a corrupt *plaintext* index file:
 the loader logs a warning (`index '<name>' load failed, recovering from WAL`)
 and falls back to reconstructing that component from the Write-Ahead Log. The
-warning text never contains key material.
+warning text never contains key material. If no index file and no WAL entry
+decrypts, the key or the cipher is wrong, and open fails (see
+[Wrong Key or Cipher](#wrong-key-or-cipher)).
 
 > **Recovery property (pre-existing, not an encryption regression).** Index
 > recovery is differential: the manifest records the LSN floor from which WAL

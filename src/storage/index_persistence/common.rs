@@ -190,6 +190,13 @@ pub(crate) fn index_file_key_version(bytes: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]))
 }
 
+/// Read the header `algorithm_id` of an encrypted index buffer without
+/// decrypting. Returns `None` if `bytes` is not an encrypted index file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn index_file_algorithm_id(bytes: &[u8]) -> Option<u8> {
+    is_encrypted_index(bytes).then(|| bytes[5])
+}
+
 // ── Encrypted index file header (Issue #481) ─────────────────────────
 //
 // Every encrypted index file is prefixed with a small PLAINTEXT header,

@@ -885,6 +885,45 @@ fn segment_key_version(path: &Path) -> Option<u32> {
     }
 }
 
+/// The first complete frame of each encrypted segment in `wal_dir`, oldest
+/// segment first. The frames are still encrypted. A segment that is plaintext,
+/// has no complete frame, or cannot be read gives nothing.
+///
+/// This reads one frame per segment, when the iterator gets to it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn first_encrypted_frames(wal_dir: &Path) -> impl Iterator<Item = Vec<u8>> {
+    sorted_segment_paths(wal_dir)
+        .into_iter()
+        .filter_map(|(_, path)| {
+            let file = File::open(path).ok()?;
+            // An empty file cannot be mapped on every platform.
+            if file.metadata().ok()?.len() == 0 {
+                return None;
+            }
+            let bytes = read_segment_bytes(&file).ok()?;
+            let buffer = &bytes[..];
+            if buffer.len() < WAL_HEADER_SIZE || buffer[0..4] != WAL_MAGIC {
+                return None;
+            }
+            let version = buffer[4];
+            if !is_supported_segment_version(version) || !is_encrypted_version(version) {
+                return None;
+            }
+            let (offset, _) = decode_header_layout(version, buffer).ok()?;
+            complete_frame_at(buffer, offset).map(<[u8]>::to_vec)
+        })
+}
+
+/// The length-prefixed encrypted frame at `offset`, if the buffer holds all of
+/// it. `None` at a zero length, which marks the end of the data.
+fn complete_frame_at(buffer: &[u8], offset: usize) -> Option<&[u8]> {
+    let len = peek_u32(buffer, offset)? as usize;
+    if len == 0 {
+        return None;
+    }
+    slice_at(buffer, offset.checked_add(4)?, len)
+}
+
 /// Best-effort maximum-LSN scan of a single segment (see [`max_lsn_in_dir`]).
 ///
 /// Never fails on undecodable entry data — returns the maximum LSN of the
@@ -1523,6 +1562,7 @@ fn parse_encrypted_entries(
     tolerate_torn_tail: bool,
 ) -> Result<()> {
     let entry_version = payload_version(container_version);
+    let mut decrypted_any = false;
     while *offset < buffer.len() {
         // Byte offset of this frame's length prefix, for torn-tail warnings.
         let frame_start = *offset;
@@ -1592,14 +1632,34 @@ fn parse_encrypted_entries(
         // segment.
         let decrypted =
             match crate::encryption::wal_encryption::decrypt_wal_payload(encrypted_entry, cipher) {
-                Ok(d) => d,
+                Ok(d) => {
+                    decrypted_any = true;
+                    d
+                }
                 Err(e) => {
                     let err = Error::Storage(StorageError::Encryption(format!(
                         "Failed to decrypt WAL entry in segment {path:?}: {e}"
                     )));
-                    if tolerate_torn_tail
-                        && !encrypted_valid_frame_follows(buffer, *offset, cipher, entry_version)
+                    // No frame of the segment decrypts, and there is more than
+                    // one. A torn write does not look like this: a page that did
+                    // not reach the disk reads as zeros, and a zero length ends
+                    // the frames. A commit has three frames or more, so with the
+                    // wrong key or cipher this stops the replay before it drops
+                    // commits (Issue #4272).
+                    let valid_frame_follows =
+                        encrypted_valid_frame_follows(buffer, *offset, cipher, entry_version);
+                    if !decrypted_any
+                        && !valid_frame_follows
+                        && complete_frame_at(buffer, *offset).is_some()
                     {
+                        return Err(Error::Storage(StorageError::Encryption(format!(
+                            "No entry in WAL segment {path:?} decrypts with {} and the key in use. \
+                             The segment was written with another key or cipher. Open the \
+                             database with the key and the `encryption.algorithm` that wrote it",
+                            cipher.algorithm_name()
+                        ))));
+                    }
+                    if tolerate_torn_tail && !valid_frame_follows {
                         log_torn_tail_warning(path, frame_start, &err);
                         break;
                     }
