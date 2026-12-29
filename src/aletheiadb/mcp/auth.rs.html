@@ -255,133 +255,136 @@
 <a href=#255 id=255 data-nosnippet>255</a>        store: Arc&lt;AuthStore&gt;,
 <a href=#256 id=256 data-nosnippet>256</a>        credential: <span class="prelude-ty">Option</span>&lt;SecretString&gt;,
 <a href=#257 id=257 data-nosnippet>257</a>    },
-<a href=#258 id=258 data-nosnippet>258</a>}
-<a href=#259 id=259 data-nosnippet>259</a>
-<a href=#260 id=260 data-nosnippet>260</a><span class="kw">impl </span>From&lt;McpAuthConfig&gt; <span class="kw">for </span>SessionAuth {
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">fn </span>from(config: McpAuthConfig) -&gt; <span class="self">Self </span>{
-<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">match </span>config.mode {
-<a href=#263 id=263 data-nosnippet>263</a>            AuthMode::Anonymous =&gt; SessionAuth::Anonymous,
-<a href=#264 id=264 data-nosnippet>264</a>            AuthMode::Required =&gt; SessionAuth::Required {
-<a href=#265 id=265 data-nosnippet>265</a>                store: config.store,
-<a href=#266 id=266 data-nosnippet>266</a>                credential: config.credential,
-<a href=#267 id=267 data-nosnippet>267</a>            },
-<a href=#268 id=268 data-nosnippet>268</a>        }
-<a href=#269 id=269 data-nosnippet>269</a>    }
-<a href=#270 id=270 data-nosnippet>270</a>}
-<a href=#271 id=271 data-nosnippet>271</a>
-<a href=#272 id=272 data-nosnippet>272</a><span class="kw">impl </span>SessionAuth {
-<a href=#273 id=273 data-nosnippet>273</a>    <span class="doccomment">/// Authorize one tool call: authenticate the session credential, then
-<a href=#274 id=274 data-nosnippet>274</a>    /// check the tool's [`AccessClass`] against the principal's role.
-<a href=#275 id=275 data-nosnippet>275</a>    ///
-<a href=#276 id=276 data-nosnippet>276</a>    /// Ordering is deliberate: authentication happens before (and
-<a href=#277 id=277 data-nosnippet>277</a>    /// independently of) tool-name resolution, so unauthenticated callers
-<a href=#278 id=278 data-nosnippet>278</a>    /// cannot probe tool existence via error-shape differences (`tools/list`
-<a href=#279 id=279 data-nosnippet>279</a>    /// itself is ungated — the property enforced here is uniform errors,
-<a href=#280 id=280 data-nosnippet>280</a>    /// not inventory secrecy).
-<a href=#281 id=281 data-nosnippet>281</a>    /// For authenticated callers an unknown name returns `Ok(())` here and
-<a href=#282 id=282 data-nosnippet>282</a>    /// falls through to the dispatcher's normal unknown-tool error.
-<a href=#283 id=283 data-nosnippet>283</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>authorize_tool(<span class="kw-2">&amp;</span><span class="self">self</span>, tool_name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), McpError&gt; {
-<a href=#284 id=284 data-nosnippet>284</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(principal) = <span class="self">self</span>.authenticate()<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="comment">// Anonymous mode: fully privileged.
-<a href=#286 id=286 data-nosnippet>286</a>            </span><span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#287 id=287 data-nosnippet>287</a>        };
-<a href=#288 id=288 data-nosnippet>288</a>        <span class="kw">match </span>tool_access_class(tool_name) {
-<a href=#289 id=289 data-nosnippet>289</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(()),
-<a href=#290 id=290 data-nosnippet>290</a>            <span class="prelude-val">Some</span>(class) <span class="kw">if </span>principal.role.allows(class) =&gt; <span class="prelude-val">Ok</span>(()),
-<a href=#291 id=291 data-nosnippet>291</a>            <span class="prelude-val">Some</span>(class) =&gt; <span class="prelude-val">Err</span>(permission_denied_error(principal.role, class)),
-<a href=#292 id=292 data-nosnippet>292</a>        }
-<a href=#293 id=293 data-nosnippet>293</a>    }
-<a href=#294 id=294 data-nosnippet>294</a>
-<a href=#295 id=295 data-nosnippet>295</a>    <span class="doccomment">/// Authenticate the session credential.
-<a href=#296 id=296 data-nosnippet>296</a>    ///
-<a href=#297 id=297 data-nosnippet>297</a>    /// `Ok(None)` = anonymous mode (no principal, full access);
-<a href=#298 id=298 data-nosnippet>298</a>    /// `Ok(Some(p))` = verified principal; `Err` = `UNAUTHENTICATED`.
-<a href=#299 id=299 data-nosnippet>299</a>    </span><span class="kw">fn </span>authenticate(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Principal&gt;, McpError&gt; {
-<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">match </span><span class="self">self </span>{
-<a href=#301 id=301 data-nosnippet>301</a>            SessionAuth::Anonymous =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#302 id=302 data-nosnippet>302</a>            SessionAuth::Required { store, credential } =&gt; credential
-<a href=#303 id=303 data-nosnippet>303</a>                .as_ref()
-<a href=#304 id=304 data-nosnippet>304</a>                .and_then(|c| store.verify(c.expose()))
-<a href=#305 id=305 data-nosnippet>305</a>                .map(<span class="prelude-val">Some</span>)
-<a href=#306 id=306 data-nosnippet>306</a>                .ok_or_else(unauthenticated_error),
-<a href=#307 id=307 data-nosnippet>307</a>        }
-<a href=#308 id=308 data-nosnippet>308</a>    }
-<a href=#309 id=309 data-nosnippet>309</a>
-<a href=#310 id=310 data-nosnippet>310</a>    <span class="doccomment">/// The currently verified session principal, if any (re-verifies the
-<a href=#311 id=311 data-nosnippet>311</a>    /// credential, so a revoked key yields `None`).
-<a href=#312 id=312 data-nosnippet>312</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>principal(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;Principal&gt; {
-<a href=#313 id=313 data-nosnippet>313</a>        <span class="self">self</span>.authenticate().ok().flatten()
-<a href=#314 id=314 data-nosnippet>314</a>    }
-<a href=#315 id=315 data-nosnippet>315</a>}
-<a href=#316 id=316 data-nosnippet>316</a>
-<a href=#317 id=317 data-nosnippet>317</a><span class="doccomment">/// The uniform `UNAUTHENTICATED` error.
-<a href=#318 id=318 data-nosnippet>318</a>///
-<a href=#319 id=319 data-nosnippet>319</a>/// Uniform by construction (a constant message, no details), so it can
-<a href=#320 id=320 data-nosnippet>320</a>/// never reveal whether a presented key exists nor echo the credential.
-<a href=#321 id=321 data-nosnippet>321</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>unauthenticated_error() -&gt; McpError {
-<a href=#322 id=322 data-nosnippet>322</a>    McpError::new(McpErrorCode::Unauthenticated, <span class="string">"authentication required"</span>)
-<a href=#323 id=323 data-nosnippet>323</a>}
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a><span class="doccomment">/// A `PERMISSION_DENIED` error with `{required_class, principal_role}`
-<a href=#326 id=326 data-nosnippet>326</a>/// details, mirroring the HTTP 403 body's message text.
-<a href=#327 id=327 data-nosnippet>327</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>permission_denied_error(role: Role, class: AccessClass) -&gt; McpError {
-<a href=#328 id=328 data-nosnippet>328</a>    McpError::new(
-<a href=#329 id=329 data-nosnippet>329</a>        McpErrorCode::PermissionDenied,
-<a href=#330 id=330 data-nosnippet>330</a>        <span class="macro">format!</span>(<span class="string">"role '{role}' does not permit {class} access"</span>),
-<a href=#331 id=331 data-nosnippet>331</a>    )
-<a href=#332 id=332 data-nosnippet>332</a>    .details(<span class="macro">json!</span>({
-<a href=#333 id=333 data-nosnippet>333</a>        <span class="string">"required_class"</span>: class.to_string(),
-<a href=#334 id=334 data-nosnippet>334</a>        <span class="string">"principal_role"</span>: role.to_string(),
-<a href=#335 id=335 data-nosnippet>335</a>    }))
-<a href=#336 id=336 data-nosnippet>336</a>}
-<a href=#337 id=337 data-nosnippet>337</a>
-<a href=#338 id=338 data-nosnippet>338</a><span class="doccomment">/// A `FAILED_PRECONDITION` error for a write/admin-class tool call rejected
-<a href=#339 id=339 data-nosnippet>339</a>/// because the node is a read-only replica (Issue #3355). Non-retriable: the
-<a href=#340 id=340 data-nosnippet>340</a>/// identical call against this node can never succeed, the caller must
-<a href=#341 id=341 data-nosnippet>341</a>/// redirect to the primary. Carries `{node_role: "replica", reason:
-<a href=#342 id=342 data-nosnippet>342</a>/// "read_only_replica"}` so a caller/LLM can branch on it without parsing
-<a href=#343 id=343 data-nosnippet>343</a>/// `message`.
-<a href=#344 id=344 data-nosnippet>344</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>read_only_replica_error() -&gt; McpError {
-<a href=#345 id=345 data-nosnippet>345</a>    McpError::new(
-<a href=#346 id=346 data-nosnippet>346</a>        McpErrorCode::FailedPrecondition,
-<a href=#347 id=347 data-nosnippet>347</a>        <span class="string">"write rejected: this node is a read-only replica; writes must go to the primary"</span>,
-<a href=#348 id=348 data-nosnippet>348</a>    )
-<a href=#349 id=349 data-nosnippet>349</a>    .retriable(<span class="bool-val">false</span>)
-<a href=#350 id=350 data-nosnippet>350</a>    .details(<span class="macro">json!</span>({
-<a href=#351 id=351 data-nosnippet>351</a>        <span class="string">"node_role"</span>: <span class="string">"replica"</span>,
-<a href=#352 id=352 data-nosnippet>352</a>        <span class="string">"reason"</span>: <span class="string">"read_only_replica"</span>,
-<a href=#353 id=353 data-nosnippet>353</a>    }))
-<a href=#354 id=354 data-nosnippet>354</a>}
-<a href=#355 id=355 data-nosnippet>355</a>
-<a href=#356 id=356 data-nosnippet>356</a><span class="doccomment">/// Startup validation for the MCP server's auth configuration.
-<a href=#357 id=357 data-nosnippet>357</a>///
-<a href=#358 id=358 data-nosnippet>358</a>/// [`AuthMode::Required`] (the conservative default) with zero credentials
-<a href=#359 id=359 data-nosnippet>359</a>/// available means every tool call would be rejected — refuse to start
-<a href=#360 id=360 data-nosnippet>360</a>/// instead so the operator notices immediately. Mirrors the HTTP surface's
-<a href=#361 id=361 data-nosnippet>361</a>/// `validate_auth_startup`.
-<a href=#362 id=362 data-nosnippet>362</a>///
-<a href=#363 id=363 data-nosnippet>363</a>/// # Errors
-<a href=#364 id=364 data-nosnippet>364</a>///
-<a href=#365 id=365 data-nosnippet>365</a>/// Returns a human-readable operator-guidance message when `mode` is
-<a href=#366 id=366 data-nosnippet>366</a>/// `Required` and `store` holds no keys.
-<a href=#367 id=367 data-nosnippet>367</a></span><span class="kw">pub fn </span>validate_mcp_auth_startup(mode: AuthMode, store: <span class="kw-2">&amp;</span>AuthStore) -&gt; <span class="prelude-ty">Result</span>&lt;(), String&gt; {
-<a href=#368 id=368 data-nosnippet>368</a>    <span class="kw">match </span>mode {
-<a href=#369 id=369 data-nosnippet>369</a>        AuthMode::Anonymous =&gt; <span class="prelude-val">Ok</span>(()),
-<a href=#370 id=370 data-nosnippet>370</a>        AuthMode::Required =&gt; {
-<a href=#371 id=371 data-nosnippet>371</a>            <span class="kw">if </span>store.is_empty() {
-<a href=#372 id=372 data-nosnippet>372</a>                <span class="prelude-val">Err</span>(
-<a href=#373 id=373 data-nosnippet>373</a>                    <span class="string">"authentication is required (the default) but no credentials are \
-<a href=#374 id=374 data-nosnippet>374</a>                     available: set a bootstrap admin key (ALETHEIADB_BOOTSTRAP_ADMIN_KEY), \
-<a href=#375 id=375 data-nosnippet>375</a>                     point the server at an existing persisted key store \
-<a href=#376 id=376 data-nosnippet>376</a>                     ({data_dir}/auth/keys.json under ALETHEIADB_DATA_DIR — keys minted \
-<a href=#377 id=377 data-nosnippet>377</a>                     via the HTTP admin endpoints work here), or explicitly opt into \
-<a href=#378 id=378 data-nosnippet>378</a>                     anonymous mode (ALETHEIADB_AUTH_MODE=anonymous)"
-<a href=#379 id=379 data-nosnippet>379</a>                        </span>.to_string(),
-<a href=#380 id=380 data-nosnippet>380</a>                )
-<a href=#381 id=381 data-nosnippet>381</a>            } <span class="kw">else </span>{
-<a href=#382 id=382 data-nosnippet>382</a>                <span class="prelude-val">Ok</span>(())
-<a href=#383 id=383 data-nosnippet>383</a>            }
-<a href=#384 id=384 data-nosnippet>384</a>        }
-<a href=#385 id=385 data-nosnippet>385</a>    }
-<a href=#386 id=386 data-nosnippet>386</a>}
+<a href=#258 id=258 data-nosnippet>258</a>    <span class="doccomment">/// The transport already verified the caller's key for this one request.
+<a href=#259 id=259 data-nosnippet>259</a>    </span>Verified(Principal),
+<a href=#260 id=260 data-nosnippet>260</a>}
+<a href=#261 id=261 data-nosnippet>261</a>
+<a href=#262 id=262 data-nosnippet>262</a><span class="kw">impl </span>From&lt;McpAuthConfig&gt; <span class="kw">for </span>SessionAuth {
+<a href=#263 id=263 data-nosnippet>263</a>    <span class="kw">fn </span>from(config: McpAuthConfig) -&gt; <span class="self">Self </span>{
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">match </span>config.mode {
+<a href=#265 id=265 data-nosnippet>265</a>            AuthMode::Anonymous =&gt; SessionAuth::Anonymous,
+<a href=#266 id=266 data-nosnippet>266</a>            AuthMode::Required =&gt; SessionAuth::Required {
+<a href=#267 id=267 data-nosnippet>267</a>                store: config.store,
+<a href=#268 id=268 data-nosnippet>268</a>                credential: config.credential,
+<a href=#269 id=269 data-nosnippet>269</a>            },
+<a href=#270 id=270 data-nosnippet>270</a>        }
+<a href=#271 id=271 data-nosnippet>271</a>    }
+<a href=#272 id=272 data-nosnippet>272</a>}
+<a href=#273 id=273 data-nosnippet>273</a>
+<a href=#274 id=274 data-nosnippet>274</a><span class="kw">impl </span>SessionAuth {
+<a href=#275 id=275 data-nosnippet>275</a>    <span class="doccomment">/// Authorize one tool call: authenticate the session credential, then
+<a href=#276 id=276 data-nosnippet>276</a>    /// check the tool's [`AccessClass`] against the principal's role.
+<a href=#277 id=277 data-nosnippet>277</a>    ///
+<a href=#278 id=278 data-nosnippet>278</a>    /// Ordering is deliberate: authentication happens before (and
+<a href=#279 id=279 data-nosnippet>279</a>    /// independently of) tool-name resolution, so unauthenticated callers
+<a href=#280 id=280 data-nosnippet>280</a>    /// cannot probe tool existence via error-shape differences (`tools/list`
+<a href=#281 id=281 data-nosnippet>281</a>    /// itself is ungated — the property enforced here is uniform errors,
+<a href=#282 id=282 data-nosnippet>282</a>    /// not inventory secrecy).
+<a href=#283 id=283 data-nosnippet>283</a>    /// For authenticated callers an unknown name returns `Ok(())` here and
+<a href=#284 id=284 data-nosnippet>284</a>    /// falls through to the dispatcher's normal unknown-tool error.
+<a href=#285 id=285 data-nosnippet>285</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>authorize_tool(<span class="kw-2">&amp;</span><span class="self">self</span>, tool_name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), McpError&gt; {
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(principal) = <span class="self">self</span>.authenticate()<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#287 id=287 data-nosnippet>287</a>            <span class="comment">// Anonymous mode: fully privileged.
+<a href=#288 id=288 data-nosnippet>288</a>            </span><span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#289 id=289 data-nosnippet>289</a>        };
+<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">match </span>tool_access_class(tool_name) {
+<a href=#291 id=291 data-nosnippet>291</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#292 id=292 data-nosnippet>292</a>            <span class="prelude-val">Some</span>(class) <span class="kw">if </span>principal.role.allows(class) =&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#293 id=293 data-nosnippet>293</a>            <span class="prelude-val">Some</span>(class) =&gt; <span class="prelude-val">Err</span>(permission_denied_error(principal.role, class)),
+<a href=#294 id=294 data-nosnippet>294</a>        }
+<a href=#295 id=295 data-nosnippet>295</a>    }
+<a href=#296 id=296 data-nosnippet>296</a>
+<a href=#297 id=297 data-nosnippet>297</a>    <span class="doccomment">/// Authenticate the session credential.
+<a href=#298 id=298 data-nosnippet>298</a>    ///
+<a href=#299 id=299 data-nosnippet>299</a>    /// `Ok(None)` = anonymous mode (no principal, full access);
+<a href=#300 id=300 data-nosnippet>300</a>    /// `Ok(Some(p))` = verified principal; `Err` = `UNAUTHENTICATED`.
+<a href=#301 id=301 data-nosnippet>301</a>    </span><span class="kw">fn </span>authenticate(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Principal&gt;, McpError&gt; {
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#303 id=303 data-nosnippet>303</a>            SessionAuth::Anonymous =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#304 id=304 data-nosnippet>304</a>            SessionAuth::Verified(principal) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(principal.clone())),
+<a href=#305 id=305 data-nosnippet>305</a>            SessionAuth::Required { store, credential } =&gt; credential
+<a href=#306 id=306 data-nosnippet>306</a>                .as_ref()
+<a href=#307 id=307 data-nosnippet>307</a>                .and_then(|c| store.verify(c.expose()))
+<a href=#308 id=308 data-nosnippet>308</a>                .map(<span class="prelude-val">Some</span>)
+<a href=#309 id=309 data-nosnippet>309</a>                .ok_or_else(unauthenticated_error),
+<a href=#310 id=310 data-nosnippet>310</a>        }
+<a href=#311 id=311 data-nosnippet>311</a>    }
+<a href=#312 id=312 data-nosnippet>312</a>
+<a href=#313 id=313 data-nosnippet>313</a>    <span class="doccomment">/// The currently verified session principal, if any (re-verifies the
+<a href=#314 id=314 data-nosnippet>314</a>    /// credential, so a revoked key yields `None`).
+<a href=#315 id=315 data-nosnippet>315</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>principal(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;Principal&gt; {
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="self">self</span>.authenticate().ok().flatten()
+<a href=#317 id=317 data-nosnippet>317</a>    }
+<a href=#318 id=318 data-nosnippet>318</a>}
+<a href=#319 id=319 data-nosnippet>319</a>
+<a href=#320 id=320 data-nosnippet>320</a><span class="doccomment">/// The uniform `UNAUTHENTICATED` error.
+<a href=#321 id=321 data-nosnippet>321</a>///
+<a href=#322 id=322 data-nosnippet>322</a>/// Uniform by construction (a constant message, no details), so it can
+<a href=#323 id=323 data-nosnippet>323</a>/// never reveal whether a presented key exists nor echo the credential.
+<a href=#324 id=324 data-nosnippet>324</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>unauthenticated_error() -&gt; McpError {
+<a href=#325 id=325 data-nosnippet>325</a>    McpError::new(McpErrorCode::Unauthenticated, <span class="string">"authentication required"</span>)
+<a href=#326 id=326 data-nosnippet>326</a>}
+<a href=#327 id=327 data-nosnippet>327</a>
+<a href=#328 id=328 data-nosnippet>328</a><span class="doccomment">/// A `PERMISSION_DENIED` error with `{required_class, principal_role}`
+<a href=#329 id=329 data-nosnippet>329</a>/// details, mirroring the HTTP 403 body's message text.
+<a href=#330 id=330 data-nosnippet>330</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>permission_denied_error(role: Role, class: AccessClass) -&gt; McpError {
+<a href=#331 id=331 data-nosnippet>331</a>    McpError::new(
+<a href=#332 id=332 data-nosnippet>332</a>        McpErrorCode::PermissionDenied,
+<a href=#333 id=333 data-nosnippet>333</a>        <span class="macro">format!</span>(<span class="string">"role '{role}' does not permit {class} access"</span>),
+<a href=#334 id=334 data-nosnippet>334</a>    )
+<a href=#335 id=335 data-nosnippet>335</a>    .details(<span class="macro">json!</span>({
+<a href=#336 id=336 data-nosnippet>336</a>        <span class="string">"required_class"</span>: class.to_string(),
+<a href=#337 id=337 data-nosnippet>337</a>        <span class="string">"principal_role"</span>: role.to_string(),
+<a href=#338 id=338 data-nosnippet>338</a>    }))
+<a href=#339 id=339 data-nosnippet>339</a>}
+<a href=#340 id=340 data-nosnippet>340</a>
+<a href=#341 id=341 data-nosnippet>341</a><span class="doccomment">/// A `FAILED_PRECONDITION` error for a write/admin-class tool call rejected
+<a href=#342 id=342 data-nosnippet>342</a>/// because the node is a read-only replica (Issue #3355). Non-retriable: the
+<a href=#343 id=343 data-nosnippet>343</a>/// identical call against this node can never succeed, the caller must
+<a href=#344 id=344 data-nosnippet>344</a>/// redirect to the primary. Carries `{node_role: "replica", reason:
+<a href=#345 id=345 data-nosnippet>345</a>/// "read_only_replica"}` so a caller/LLM can branch on it without parsing
+<a href=#346 id=346 data-nosnippet>346</a>/// `message`.
+<a href=#347 id=347 data-nosnippet>347</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>read_only_replica_error() -&gt; McpError {
+<a href=#348 id=348 data-nosnippet>348</a>    McpError::new(
+<a href=#349 id=349 data-nosnippet>349</a>        McpErrorCode::FailedPrecondition,
+<a href=#350 id=350 data-nosnippet>350</a>        <span class="string">"write rejected: this node is a read-only replica; writes must go to the primary"</span>,
+<a href=#351 id=351 data-nosnippet>351</a>    )
+<a href=#352 id=352 data-nosnippet>352</a>    .retriable(<span class="bool-val">false</span>)
+<a href=#353 id=353 data-nosnippet>353</a>    .details(<span class="macro">json!</span>({
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="string">"node_role"</span>: <span class="string">"replica"</span>,
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="string">"reason"</span>: <span class="string">"read_only_replica"</span>,
+<a href=#356 id=356 data-nosnippet>356</a>    }))
+<a href=#357 id=357 data-nosnippet>357</a>}
+<a href=#358 id=358 data-nosnippet>358</a>
+<a href=#359 id=359 data-nosnippet>359</a><span class="doccomment">/// Startup validation for the MCP server's auth configuration.
+<a href=#360 id=360 data-nosnippet>360</a>///
+<a href=#361 id=361 data-nosnippet>361</a>/// [`AuthMode::Required`] (the conservative default) with zero credentials
+<a href=#362 id=362 data-nosnippet>362</a>/// available means every tool call would be rejected — refuse to start
+<a href=#363 id=363 data-nosnippet>363</a>/// instead so the operator notices immediately. Mirrors the HTTP surface's
+<a href=#364 id=364 data-nosnippet>364</a>/// `validate_auth_startup`.
+<a href=#365 id=365 data-nosnippet>365</a>///
+<a href=#366 id=366 data-nosnippet>366</a>/// # Errors
+<a href=#367 id=367 data-nosnippet>367</a>///
+<a href=#368 id=368 data-nosnippet>368</a>/// Returns a human-readable operator-guidance message when `mode` is
+<a href=#369 id=369 data-nosnippet>369</a>/// `Required` and `store` holds no keys.
+<a href=#370 id=370 data-nosnippet>370</a></span><span class="kw">pub fn </span>validate_mcp_auth_startup(mode: AuthMode, store: <span class="kw-2">&amp;</span>AuthStore) -&gt; <span class="prelude-ty">Result</span>&lt;(), String&gt; {
+<a href=#371 id=371 data-nosnippet>371</a>    <span class="kw">match </span>mode {
+<a href=#372 id=372 data-nosnippet>372</a>        AuthMode::Anonymous =&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#373 id=373 data-nosnippet>373</a>        AuthMode::Required =&gt; {
+<a href=#374 id=374 data-nosnippet>374</a>            <span class="kw">if </span>store.is_empty() {
+<a href=#375 id=375 data-nosnippet>375</a>                <span class="prelude-val">Err</span>(
+<a href=#376 id=376 data-nosnippet>376</a>                    <span class="string">"authentication is required (the default) but no credentials are \
+<a href=#377 id=377 data-nosnippet>377</a>                     available: set a bootstrap admin key (ALETHEIADB_BOOTSTRAP_ADMIN_KEY), \
+<a href=#378 id=378 data-nosnippet>378</a>                     point the server at an existing persisted key store \
+<a href=#379 id=379 data-nosnippet>379</a>                     ({data_dir}/auth/keys.json under ALETHEIADB_DATA_DIR — keys minted \
+<a href=#380 id=380 data-nosnippet>380</a>                     via the HTTP admin endpoints work here), or explicitly opt into \
+<a href=#381 id=381 data-nosnippet>381</a>                     anonymous mode (ALETHEIADB_AUTH_MODE=anonymous)"
+<a href=#382 id=382 data-nosnippet>382</a>                        </span>.to_string(),
+<a href=#383 id=383 data-nosnippet>383</a>                )
+<a href=#384 id=384 data-nosnippet>384</a>            } <span class="kw">else </span>{
+<a href=#385 id=385 data-nosnippet>385</a>                <span class="prelude-val">Ok</span>(())
+<a href=#386 id=386 data-nosnippet>386</a>            }
+<a href=#387 id=387 data-nosnippet>387</a>        }
+<a href=#388 id=388 data-nosnippet>388</a>    }
+<a href=#389 id=389 data-nosnippet>389</a>}
 </code></pre></div></section></main></body></html>
