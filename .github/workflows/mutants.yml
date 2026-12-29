@@ -202,10 +202,10 @@ jobs:
   # mutant list, which follows file order — a biased sample). We pass
   # --sharding round-robin (mutant i runs on shard i % k), so ANY subset of
   # shards is a systematic, project-wide sample. Each weekly run covers
-  # 12 of 96 shards (~12.5% of all mutants) and publishes an unbiased
-  # project-wide score estimate; the rotating start walks through every
-  # shard approximately every TOTAL_SHARDS/JOBS_PER_WEEK (currently 8)
-  # weeks (approximately: skipped/failed weeks miss their window, and code
+  # 12 of 1200 evenly spaced shards (1% of all mutants, about 24 per job) and
+  # publishes an unbiased project-wide score estimate; the rotating start
+  # walks through every shard approximately every
+  # TOTAL_SHARDS/JOBS_PER_WEEK (currently 100) weeks (approximately: skipped/failed weeks miss their window, and code
   # churn reassigns round-robin positions between weeks).
   #
   # WEEK and START are computed ONCE in this setup job and consumed by the
@@ -236,6 +236,7 @@ jobs:
     needs: mutants-weekly-setup
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')
     runs-on: ubuntu-latest
+    # A shard must finish in this time. TOTAL_SHARDS sets its size.
     timeout-minutes: 350
     strategy:
       fail-fast: false
@@ -268,7 +269,7 @@ jobs:
       - name: Install cargo-mutants and cargo-nextest
         run: cargo binstall --no-confirm "cargo-mutants@${CARGO_MUTANTS_VERSION}" "cargo-nextest@${CARGO_NEXTEST_VERSION}"
 
-      # The shard is (start + idx) % TOTAL_SHARDS. cargo-mutants shards are
+      # The shard is (start + idx * 100) % TOTAL_SHARDS. cargo-mutants shards are
       # 0-indexed. Missed mutants (2) and timeouts (3) are results; the
       # aggregate job computes the informational score. The shard summary
       # goes to the job summary whatever the outcome.
@@ -293,7 +294,8 @@ jobs:
     needs: [mutants-weekly-setup, mutants-weekly]
     # !cancelled() (not always()) so a cancelled run cannot publish a
     # normal-looking 365-day score artifact from whatever shards finished;
-    # failed (non-cancelled) shards still aggregate, marked PARTIAL.
+    # failed shards, and shards cancelled at their time limit, still
+    # aggregate, marked PARTIAL.
     if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

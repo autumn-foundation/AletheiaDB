@@ -14,8 +14,8 @@
 //!   the stdio server's schema for that tool.
 //!
 //! A `tools/call` with an `as_of_*` argument that the tool does not take is
-//! answered here with the stdio server's refusal (Issue #4045). So is a create
-//! or update with any other argument that the tool does not take.
+//! answered here with the stdio server's refusal (Issue #4045). So is a write
+//! with any other argument that the tool does not take.
 //!
 //! The shapes come from [`all_routes`](crate::app::all_routes) and
 //! [`AletheiaMcpServer::tool_input_schemas`], so a new tool needs no entry here.

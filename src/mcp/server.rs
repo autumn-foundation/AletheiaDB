@@ -992,8 +992,8 @@ impl AletheiaMcpServer {
             .map(|err| json!({ "error": err.to_json() }).to_string())
     }
 
-    /// The error JSON for an argument that the create or update tool `tool`
-    /// does not take, or `None` when it takes them all or is another tool.
+    /// The error JSON for an argument that the write tool `tool` does not take,
+    /// or `None` when it takes them all or is another tool.
     ///
     /// [`dispatch_tool_json`](Self::dispatch_tool_json) makes this check itself,
     /// like [`unsupported_as_of`](Self::unsupported_as_of).
@@ -3337,10 +3337,9 @@ impl AletheiaMcpServer {
             .parse_opt_timestamp("valid_time", &req.valid_time)?
             .unwrap_or_else(time::now);
 
-        // Issue #3427: principal-only, unforgeable provenance (see
-        // run_delete_node) stamped onto the retraction version — and onto
-        // every co-retracted edge in the detach branch below.
-        let provenance = self.parse_opt_provenance(None)?;
+        // Stamped onto the retraction version, and onto every co-retracted
+        // edge in the detach branch below.
+        let provenance = self.parse_opt_provenance(req.provenance)?;
 
         // Perform the connected-edge check and the retraction inside a single
         // write transaction so they observe the same storage state — no
@@ -3382,8 +3381,7 @@ impl AletheiaMcpServer {
 
                     if detach && connected_edges > 0 {
                         // Co-retract every connected edge at the same valid time,
-                        // stamping the SAME acting principal onto each edge's
-                        // retraction version as the node's (Issue #3427).
+                        // with the same provenance as the node.
                         let mut edges_retracted = 0;
                         for edge_id in edge_ids {
                             let edge_result = tx.retract_edge_with_provenance(
@@ -3448,9 +3446,8 @@ impl AletheiaMcpServer {
             .parse_opt_timestamp("valid_time", &req.valid_time)?
             .unwrap_or_else(time::now);
 
-        // Issue #3427: principal-only, unforgeable provenance (see
-        // run_delete_node) stamped onto the retraction version.
-        let provenance = self.parse_opt_provenance(None)?;
+        // Stamped onto the retraction version.
+        let provenance = self.parse_opt_provenance(req.provenance)?;
 
         let result = self
             .db
@@ -11161,7 +11158,8 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
                      retraction is refused and the response reports `connected_edges`; pass \
                      `detach: true` to co-retract every connected edge at the same valid time \
                      (`edges_retracted` reports how many). Re-retracting is an idempotent no-op \
-                     returning the existing interval with `already_retracted: true`. The response \
+                     returning the existing interval with `already_retracted: true`. Pass \
+                     `provenance` to record who said that the fact ended. The response \
                      carries the closed half-open interval as `valid_from`/`valid_to` RFC 3339 \
                      strings. Transaction time is always system-assigned.",
             make_input_schema::<RetractNodeRequest>(),
@@ -11174,7 +11172,8 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
                      strictly before `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
                      before the retraction still show it open-ended. Re-retracting is an \
                      idempotent no-op returning the existing interval with \
-                     `already_retracted: true`. The response carries the closed half-open \
+                     `already_retracted: true`. Pass `provenance` to record who said that the \
+                     relationship ended. The response carries the closed half-open \
                      interval as `valid_from`/`valid_to` RFC 3339 strings. Transaction time is \
                      always system-assigned.",
             make_input_schema::<RetractEdgeRequest>(),

@@ -18,6 +18,7 @@ mod audit_text_forgery;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
 mod cypher_vector_paging;
+mod encrypted_open_key;
 mod history_flush;
 mod looped_history_reopen;
 #[cfg(feature = "cypher")]
@@ -35,6 +36,7 @@ mod replica_restart_constraints;
 mod scoped_label_listing;
 mod scoped_traverse_deleted_edge;
 mod single_writer_lock;
+mod sql_edges_time_travel;
 mod sql_guide;
 mod sql_match_aliases;
 mod sql_table_labels;

@@ -36,9 +36,7 @@ pub const DEFAULT_MAX_QUERY_TIMEOUT_MS: u64 = 300_000;
 
 /// Default cap on the number of rows/entities returned by a single query.
 ///
-/// Deliberately aligned with the pre-existing hardcoded result caps in the
-/// `/query` handlers (e.g. `MAX_EXEC_RESULTS`) so enabling limits by default
-/// changes no existing behavior.
+/// For `bulk_execute_query`, the cap applies to each statement.
 pub const DEFAULT_MAX_RESULT_ROWS: usize = 10_000;
 
 /// Operator hard ceiling for a per-call `max_result_rows` override.

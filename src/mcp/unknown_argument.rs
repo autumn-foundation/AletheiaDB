@@ -1,9 +1,11 @@
-//! Refuses an argument that a create or update tool does not take.
+//! Refuses an argument that a create, update, retract or delete tool does not
+//! take.
 //!
 //! The request structs ignore unknown keys. On a write, the dropped key is
 //! usually the point of the call: a `valid_from` (the name the responses use)
 //! instead of `valid_time` commits the fact as true from now on, and the
-//! caller reads "success". The history is append-only, so the wrong period
+//! caller reads "success". A `valid_to` on a retraction ends the fact now, and a
+//! second retraction cannot correct the date. The history is append-only, so the wrong period
 //! stays on record. The advertised input schema decides what a tool takes.
 
 use std::collections::HashMap;
@@ -18,11 +20,16 @@ use super::server::tool_definitions;
 const REASON: &str = "unknown_argument";
 
 /// The tools that refuse an unknown argument.
-const CHECKED_TOOLS: [&str; 5] = [
+const CHECKED_TOOLS: [&str; 10] = [
     "create_node",
     "update_node",
     "create_edge",
     "update_edge",
+    "retract_node",
+    "retract_edge",
+    "delete_node",
+    "delete_edge",
+    "delete_node_cascade",
     BATCH_TOOL,
 ];
 
@@ -136,11 +143,10 @@ impl Unknown {
     }
 }
 
-/// The first unknown argument of a create or update operation, with the index
-/// and the name of the operation.
+/// The first unknown argument of an operation, with the index and the name of
+/// the operation.
 ///
-/// Delete operations are not checked, like the single delete tools. An
-/// operation with an unknown `op` passes, so the batch parser reports it.
+/// An operation with an unknown `op` passes, so the batch parser reports it.
 fn unknown_in_batch<'a>(root: &Value, args: &'a Value) -> Option<(usize, &'a str, Unknown)> {
     let operation = resolve(root, root.pointer("/properties/operations/items")?);
     let variants = operation.get("oneOf")?.as_array()?;
@@ -150,9 +156,6 @@ fn unknown_in_batch<'a>(root: &Value, args: &'a Value) -> Option<(usize, &'a str
         .enumerate()
         .find_map(|(index, value)| {
             let op = value.get("op")?.as_str()?;
-            if op.starts_with("delete_") {
-                return None;
-            }
             let schema = variants
                 .iter()
                 .find(|variant| variant.pointer("/properties/op/const") == Some(&json!(op)))?;

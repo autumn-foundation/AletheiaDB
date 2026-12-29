@@ -502,6 +502,7 @@ async fn retract_node_refuses_without_detach() {
             node_id: alice_mcp.as_u64(),
             valid_time: None,
             detach: None,
+            provenance: None,
         }))
         .expect("legacy mcp json");
     assert_eq!(normalize(http_body), normalize(legacy));
@@ -572,6 +573,7 @@ async fn retract_node_idempotent_byte_parity() {
             node_id: id_mcp.as_u64(),
             valid_time: None,
             detach: None,
+            provenance: None,
         }))
         .expect("legacy mcp json");
     assert_eq!(normalize(http_body), normalize(legacy));

@@ -388,8 +388,16 @@ The bi-temporal contract:
 same formats as every other MCP temporal field; defaults to now; must not
 precede the entity's `valid_from` — equality is allowed and yields an empty
 interval — and must not be more than one year in the future, which is
-rejected with `INVALID_ARGUMENT`); and, on `retract_node` only, `detach`
-(default `false`). Transaction time is always system-assigned.
+rejected with `INVALID_ARGUMENT`); `provenance` (optional); and, on
+`retract_node` only, `detach` (default `false`). Transaction time is always
+system-assigned.
+
+**Provenance:** pass `provenance` to record who said that the fact ended. It
+takes the same `source`, `confidence`, `note` and `correlation_id` as
+`create_node`. It is stored on the retraction and, with `detach: true`, on each
+co-retracted edge. `get_node_history` / `get_edge_history` show it on the last
+version; the versions before it keep their own. A retraction of a fact that is
+already retracted stores nothing, so its `provenance` is not kept.
 
 **Referential safety (mirrors `delete_node`'s #3209 contract):** retracting
 a node that still has connected edges without `detach: true` is **refused**
@@ -409,7 +417,8 @@ at a `valid_time` at or after its own `valid_from`, then retry the detach.
 
 ```jsonc
 // tools/call -> "retract_node"   (Alice churned on 2026-05-31)
-{ "node_id": 7, "valid_time": "2026-05-31T00:00:00Z" }
+{ "node_id": 7, "valid_time": "2026-05-31T00:00:00Z",
+  "provenance": { "source": "exit interview", "confidence": 0.9 } }
 // -> {
 //      "success": true,
 //      "node_id": 7,
@@ -1956,7 +1965,8 @@ concern.
 ## Writes refuse an argument they do not take
 
 `create_node`, `update_node`, `create_edge`, `update_edge`,
-`create_node_with_embedding`, `update_node_embedding`, and the create and update
+`create_node_with_embedding`, `update_node_embedding`, `retract_node`,
+`retract_edge`, `delete_node`, `delete_edge`, `delete_node_cascade`, and the
 operations of `apply_batch` refuse an argument that their input schema does not
 list, at any depth. Nothing is written. For example, the responses call the
 start of a fact `valid_from`, but the argument is `valid_time`:
@@ -1978,8 +1988,10 @@ start of a fact `valid_from`, but the argument is `valid_time`:
 - A null value counts as absent. The keys inside `properties` are yours.
 - `provenance.principal` is accepted and ignored, because reads return it and
   the server stamps it.
-- The delete and retract tools, and the reads, still ignore an unknown argument
-  other than `as_of_*`.
+- A retraction ends a fact at `valid_time`. The response calls that time
+  `valid_to`, which is not an argument.
+- The delete tools take no `provenance`. They record only the principal.
+- The other tools still ignore an unknown argument other than `as_of_*`.
 
 The daemon applies the same rule to its HTTP routes and to `/mcp`.
 
