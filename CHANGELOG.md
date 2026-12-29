@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order do not change. This applies to AQL, Cypher (also to the first node of a
   pattern with several variables), SQL and the query builder, with both kinds of
   index. See `docs/guides/property-indexes.md`.
+- **Writes stay fast as the database and its hubs grow** (Issue #4290). The
+  delete of a node with its edges read the whole edge list of the node for each
+  edge. Also, a write could compare its new version id with hundreds of stored
+  ids: with 440,000 nodes and 120,000 edges, an update of a node took 2 to 3
+  times as long as before the edges were there. Both costs are gone. In Rust,
+  `FastHashMap` and `FastHashSet` in `core::version` have a new hasher type,
+  `DenseIdHasher`.
 
 ### Fixed
 

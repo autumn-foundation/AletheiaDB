@@ -1,14 +1,16 @@
 //! Optimized hashers for internal integer id keys.
 //!
-//! Two types, and picking the wrong one has cost real throughput before:
+//! Three types, and picking the wrong one has cost real throughput before:
 //!
 //! - [`IdHashBuilder`] (backed by [`IdHasher`]) is what id-keyed maps and sets
 //!   should use. **Reach for this one.**
 //! - [`IdentityHasher`] is the raw pass-through it is built on, kept public
 //!   because it is a useful primitive, but it must not be handed to a `DashMap`
 //!   — see below.
+//! - [`DenseIdHashBuilder`] is for a large plain `HashMap` that is often read in
+//!   id order, such as the version maps of history.
 //!
-//! Both avoid the overhead of hashing (SipHash) keys that are already unique
+//! All avoid the overhead of hashing (SipHash) keys that are already unique
 //! identifiers (like `NodeId`, `EdgeId`, or `InternedString`).
 //!
 //! # Why not just pass the id through?
@@ -186,6 +188,72 @@ impl Hasher for IdHasher {
     #[inline]
     fn finish(&self) -> u64 {
         self.0.finish().wrapping_mul(FIB_MULTIPLIER)
+    }
+}
+
+/// [`BuildHasher`](std::hash::BuildHasher) for large single maps of sequential
+/// ids that are often read in id order. See [`DenseIdHasher`].
+pub type DenseIdHashBuilder = BuildHasherDefault<DenseIdHasher>;
+
+/// [`IdentityHasher`] with a mixed `hashbrown` tag: the bucket stays the id,
+/// and only the top 7 bits change.
+///
+/// With a pass-through hash every entry has the tag 0. A lookup of a missing
+/// id that lands in a long full run of ids then compares its key with each
+/// entry it passes, and so does an insert. Version ids do that often: nodes and
+/// edges share one counter, so after a load of nodes and then edges, new ids
+/// wrap into the full run of the node map. Node updates took 2 to 3 times as
+/// long at 440,000 nodes (Issue #4290).
+///
+/// [`IdHasher`] fixes the tag too, but it also scatters the buckets. Reads of
+/// history in id order were 25 to 60% slower with it, because neighbors no longer
+/// share cache lines.
+///
+/// Do not use it for a `DashMap`: the bits that choose the shard stay 0. Use
+/// [`IdHashBuilder`] there. The HashDoS warning of [`IdentityHasher`] applies.
+#[derive(Default)]
+pub struct DenseIdHasher(IdentityHasher);
+
+impl DenseIdHasher {
+    /// The bits that `hashbrown` uses as the tag of an entry.
+    const TAG_BITS: u64 = 0x7f << 57;
+}
+
+impl Hasher for DenseIdHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0.write_u8(i);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.0.write_u16(i);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0.write_u32(i);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0.write_u64(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0.write_usize(i);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let id = self.0.finish();
+        (id & !Self::TAG_BITS) | (id.wrapping_mul(FIB_MULTIPLIER) & Self::TAG_BITS)
     }
 }
 
@@ -422,3 +490,6 @@ mod sentinel_identity_hasher_tests;
 
 #[cfg(test)]
 mod id_hasher_shard_distribution_tests;
+
+#[cfg(test)]
+mod dense_id_hasher_tests;
