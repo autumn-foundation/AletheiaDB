@@ -343,6 +343,26 @@ impl PhysicalPlan {
                     values.len()
                 ));
             }
+            PhysicalOp::PatternEndScan {
+                label,
+                hops,
+                end,
+                estimated_rows,
+                ..
+            } => {
+                line.push_str(&format!(" (rows: ~{estimated_rows})"));
+                if let Some(l) = label {
+                    line.push_str(&format!(" [label={l}]"));
+                }
+                line.push_str(&format!(" [hops={}, end={}", hops.len(), end.name()));
+                if let PhysicalOp::PropertyScan { label, key, .. }
+                | PhysicalOp::PropertyRangeScan { label, key, .. }
+                | PhysicalOp::PropertyValuesScan { label, key, .. } = &**end
+                {
+                    line.push_str(&format!(" label={label} key={key}"));
+                }
+                line.push(']');
+            }
             PhysicalOp::PropertyOrderScan {
                 label,
                 key,
@@ -479,6 +499,19 @@ fn format_memory(bytes: usize) -> String {
     } else {
         format!("{bytes}B")
     }
+}
+
+/// One hop of a pattern, from the first node to the last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternHop {
+    /// Traversal direction
+    pub direction: Direction,
+    /// Edge labels to follow. Empty means every edge
+    pub labels: Vec<String>,
+    /// Minimum depth (inclusive)
+    pub min_depth: usize,
+    /// Maximum depth (inclusive)
+    pub depth: usize,
 }
 
 /// Physical operators that execute against storage.
@@ -687,6 +720,23 @@ pub enum PhysicalOp {
         /// The values to read
         values: Vec<PropertyValue>,
         /// Estimated number of rows
+        estimated_rows: usize,
+    },
+
+    /// The first nodes of a pattern, by ascending id, found from the index of a
+    /// later node by a walk back over the edges. The hops and the filters of the
+    /// pattern stay above it, so it can return nodes that match no row.
+    PatternEndScan {
+        /// Label of the first node. `None` means any label
+        label: Option<String>,
+        /// The hops from the first node to the later one
+        hops: Vec<PatternHop>,
+        /// The index scan, or the lookup by id, that gives the later nodes
+        end: Box<PhysicalOp>,
+        /// A walk that needs more edges than this stops, and all nodes with the
+        /// label are read instead
+        max_edges: usize,
+        /// How many nodes the index gives
         estimated_rows: usize,
     },
 
@@ -1053,6 +1103,7 @@ impl PhysicalOp {
             PhysicalOp::PropertyScan { .. } => "PropertyScan",
             PhysicalOp::PropertyRangeScan { .. } => "PropertyRangeScan",
             PhysicalOp::PropertyValuesScan { .. } => "PropertyValuesScan",
+            PhysicalOp::PatternEndScan { .. } => "PatternEndScan",
             PhysicalOp::PropertyOrderScan { .. } => "PropertyOrderScan",
             PhysicalOp::IndexedTraversal { .. } => "IndexedTraversal",
             PhysicalOp::HashJoin { .. } => "HashJoin",
@@ -1099,6 +1150,7 @@ impl PhysicalOp {
                 | PhysicalOp::PropertyScan { .. }
                 | PhysicalOp::PropertyRangeScan { .. }
                 | PhysicalOp::PropertyValuesScan { .. }
+                | PhysicalOp::PatternEndScan { .. }
                 | PhysicalOp::PropertyOrderScan { .. }
                 | PhysicalOp::Empty
         )
@@ -1122,6 +1174,7 @@ impl PhysicalOp {
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::PropertyRangeScan { .. }
             | PhysicalOp::PropertyValuesScan { .. }
+            | PhysicalOp::PatternEndScan { .. }
             | PhysicalOp::PropertyOrderScan { .. }
             | PhysicalOp::Empty => 1,
 

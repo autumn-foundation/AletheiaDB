@@ -11,6 +11,7 @@ pub(crate) mod iterators;
 mod page;
 #[cfg(not(target_arch = "wasm32"))]
 mod parallel;
+mod pattern_end;
 mod profiling;
 mod results;
 
@@ -629,6 +630,13 @@ impl QueryExecutor {
             | PhysicalOp::PropertyOrderScan { label, .. } => self
                 .index_scan(op)
                 .unwrap_or_else(|| Box::new(self.node_scan(Some(label.clone())))),
+            PhysicalOp::PatternEndScan {
+                label,
+                hops,
+                end,
+                max_edges,
+                ..
+            } => self.pattern_end_scan(label.as_deref(), hops, end, *max_edges)?,
             PhysicalOp::HnswSearch {
                 embedding,
                 k,
@@ -1342,6 +1350,7 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::PropertyRangeScan { .. }
             | PhysicalOp::PropertyValuesScan { .. }
+            | PhysicalOp::PatternEndScan { .. }
             | PhysicalOp::PropertyOrderScan { .. }
     )
 }
@@ -1439,6 +1448,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
         | PhysicalOp::PropertyValuesScan { .. }
+        | PhysicalOp::PatternEndScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }
@@ -1486,6 +1496,7 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
         | PhysicalOp::PropertyValuesScan { .. }
+        | PhysicalOp::PatternEndScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => 0,
     }
 }
@@ -1566,6 +1577,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
         | PhysicalOp::PropertyValuesScan { .. }
+        | PhysicalOp::PatternEndScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }

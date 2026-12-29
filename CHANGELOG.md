@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order do not change. This applies to AQL, Cypher (also to the first node of a
   pattern with several variables), SQL and the query builder, with both kinds of
   index. See `docs/guides/property-indexes.md`.
+- A pattern can now start from the index of a later node:
+  `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'` read every
+  `Person` before. It now reads the index on `(Company, name)` and the incoming
+  edges of that company. `EXPLAIN` shows the scan as `PatternEndScan`. The rows
+  and their order do not change. This applies to AQL and the query builder, not
+  yet to Cypher patterns with several variables. See
+  `docs/guides/property-indexes.md`.
 
 ### Fixed
 

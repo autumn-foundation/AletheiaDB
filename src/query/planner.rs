@@ -56,6 +56,7 @@ pub mod cost;
 mod index_choice;
 mod index_range;
 mod index_values;
+mod pattern_end;
 pub mod physical;
 pub mod rules;
 pub mod stats;
@@ -694,6 +695,7 @@ impl QueryPlanner {
             index_range::use_index_order(&self.storage, &mut physical_op);
         }
         index_range::keep_early_limits(&self.storage, &mut physical_op);
+        pattern_end::start_from_a_later_node(&self.storage, &mut physical_op);
         let cost = self.cost_model.estimate(&physical_op, &self.stats);
 
         Ok(PhysicalPlan {

@@ -46,8 +46,9 @@
 //! ```
 //!
 //! Env vars: `LEDGER_NODES` (default 5000), `LEDGER_QUERY_ITERS` (default 20),
-//! `LEDGER_ONLY` (`0`..`5` runs one statement; `6` and `7`, outside the mix, are
-//! the worst cases: the largest employer, and the most common sector).
+//! `LEDGER_ONLY` (`0`..`5` runs one statement; `6` to `8`, outside the mix, are
+//! the worst cases: the largest employer, the most common sector, and a walk that
+//! gives up).
 //! Baselines and results: `docs/performance/ledger/pattern-end.md`.
 
 use std::collections::BTreeSet;
@@ -273,8 +274,10 @@ fn person_at(probe: usize, node_count: usize) -> usize {
 /// 4. the first ten active people at company C, by name;
 /// 5. the people who know person P, and since when;
 /// 6. (outside the mix) who works at the largest employer;
-/// 7. (outside the mix) who works in the most common sector.
-fn statements(probe: usize, node_count: usize) -> [String; 8] {
+/// 7. (outside the mix) who works in the most common sector;
+/// 8. (outside the mix) who knows someone in that sector: too many edges for a
+///    walk from the companies, so the walk gives up.
+fn statements(probe: usize, node_count: usize) -> [String; 9] {
     let c = company_at(probe, node_count);
     let p = person_at(probe, node_count);
     [
@@ -305,6 +308,9 @@ fn statements(probe: usize, node_count: usize) -> [String; 8] {
         "MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'C20' RETURN p.name".to_owned(),
         "MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.sector = 'sector0' RETURN p.name"
             .to_owned(),
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:WORKS_AT]->(c:Company) \
+         WHERE c.sector = 'sector0' RETURN a.name, b.name"
+            .to_owned(),
     ]
 }
 
@@ -314,7 +320,9 @@ fn edge_statements(probe: usize, node_count: usize) -> Vec<String> {
     let c2 = company_at(probe + 3, node_count);
     let p = person_at(probe, node_count);
     let works = "MATCH (p:Person)-[:WORKS_AT]->(c:Company)";
-    let mut out: Vec<String> = statements(probe, node_count).into();
+    let mut out = statements(probe, node_count).to_vec();
+    // Added after the recorded digests.
+    out.truncate(8);
     let wheres = [
         "c.name = 'nobody'".to_owned(),
         "c.name = null".to_owned(),
@@ -600,8 +608,8 @@ fn run_queries(
     node_count: usize,
     iters: usize,
     only: Option<usize>,
-) -> [usize; 8] {
-    let mut rows = [0; 8];
+) -> [usize; 9] {
+    let mut rows = [0; 9];
     for i in 0..iters {
         for (k, q) in statements(i, node_count).iter().enumerate() {
             if only.map_or(k >= MIX, |o| o != k) {

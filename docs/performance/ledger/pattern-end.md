@@ -84,3 +84,58 @@ inclusive).
 - `an_index_on_a_later_node_does_not_change_the_rows` (proptest,
   `tests/integration/pattern_end_index.rs`): random graphs, 600 queries, the rows
   and their order with and without the index.
+
+## Change
+
+The planner puts a `PatternEndScan` in the place of the scan of the first node
+when the index of a later node returns far fewer nodes
+(`src/query/planner/pattern_end.rs`). The scan reads that index and follows the
+edges against the direction of the pattern
+(`src/query/executor/pattern_end.rs`). The hops and the filters above it do not
+change.
+
+```text
+s0  Filter [Eq { key: "name", value: "C420" }]                      | actual rows: 35
+      └─ Filter [HasLabel("Company")]                               | actual rows: 39
+        └─ IndexedTraversal (depth=1, dir=Outgoing) [WORKS_AT]      | actual rows: 39
+          └─ PatternEndScan [label=Person] [hops=1, end=PropertyScan label=Company key=name]  | actual rows: 35
+s2  Filter [Eq { key: "name", value: "C420" }]                      | actual rows: 71
+      └─ Filter > IndexedTraversal [WORKS_AT]                       | actual rows: 222
+        └─ Filter > IndexedTraversal [KNOWS]                        | actual rows: 283
+          └─ PatternEndScan [label=Person] [hops=2, end=PropertyScan label=Company key=name]  | actual rows: 71
+s5  Filter [Eq { key: "email", value: "u114@ex.org" }]              | actual rows: 12
+      └─ Filter > IndexedTraversal [KNOWS]                          | actual rows: 48
+        └─ PatternEndScan [label=Person] [hops=1, end=PropertyScan label=Person key=email]    | actual rows: 12
+```
+
+## After
+
+Same harness, same tool.
+
+| Nodes | before | after | |
+|---:|---:|---:|---:|
+| 1,000 | 833,752,656 | 133,330,241 | -84.0% |
+| 5,000 | 3,846,084,855 | 249,145,033 | -93.5% |
+| 20,000 | 15,385,253,971 | 303,871,615 | -98.0% |
+
+| 5,000 nodes | before | after | |
+|---|---:|---:|---:|
+| s0 | 349,689,198 | 22,458,741 | -93.6% |
+| s1 | 1,262,433 | 1,368,005 | +8.4% |
+| s2 | 2,147,260,056 | 169,432,785 | -92.1% |
+| s3 | 1,612,014 | 1,728,658 | +7.2% |
+| s4 | 239,486,861 | 25,498,972 | -89.4% |
+| s5 | 1,101,646,301 | 29,377,755 | -97.3% |
+| s6 (outside the mix) | 361,629,515 | 53,001,550 | -85.3% |
+| s7 (outside the mix) | 411,082,982 | 150,992,122 | -63.3% |
+
+s1 and s3 already start from an index and keep their plan. Each pays 4,000 to
+10,000 instructions more for each query (+5% to +13% over several runs), because the
+planner looks at the later nodes too.
+
+When the walk finds too many edges, it stops and the plan reads the label as
+before. `LEDGER_ONLY=8` is such a statement (two hops from the most common sector,
+2,757 rows): the lost walk is 0.31% of its instructions.
+
+The digests of `dump` are those of the baseline at 1,000 and at 2,500 nodes, and
+`verify` has 0 mismatches at 1,000 and at 5,000 nodes. No write path changes.
