@@ -286,6 +286,10 @@ feature.
   wants the head. Code that changes a version recalls it first (ADR-0089).
 - **Structural versions** (`VersionId::is_structural`) are skipped by history,
   `list_changes`, and the version cap (ADR-0061).
+- **The log can be the only copy.** The WAL deletes a segment only below the
+  saved manifest LSN, and keeps the last record of each unique constraint
+  (ADR-0090). State that recovery reads only from the log needs the same care. A
+  manifest LSN comes from `InFlightLsns::applied_watermark`, not `current_lsn()`.
 - **One live handle per directory.** Every open takes `writer.lock`
   (`src/storage/dir_lock.rs`, ADR-0077). Code that writes to a data directory
   before it opens the database takes the lock first. A crash test calls

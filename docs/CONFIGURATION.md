@@ -181,7 +181,7 @@ max_batch_size = 1000
 | `write_buffer_size` | usize | 64KB | I/O buffer size in bytes |
 | `segment_size` | u64 | 64MB | WAL segment file size (min: 1MB) |
 | `wal_dir` | PathBuf | "data/wal" | Directory for WAL segments |
-| `segments_to_retain` | usize | 10 | Number of old segments to keep |
+| `segments_to_retain` | usize | 10 | The fewest old segments to keep. The log keeps more until an index save holds their data, and all of them without index persistence ([WAL.md](WAL.md#which-segments-are-deleted)) |
 | `flush_interval_ms` | u64 | 100 | Flush interval for async modes (ms) |
 | `durability_mode` | DurabilityMode | Synchronous | Durability mode (see above) |
 | `max_append_block_ms` | u64 | 30_000 | Bound on how long one append call blocks on a full ring buffer before failing with `StorageError::WalBackpressureTimeout` (Issue #3800); `0` = unbounded (legacy). Stall detection, not a latency SLA (Issue #3798) |
