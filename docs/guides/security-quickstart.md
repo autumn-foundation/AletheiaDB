@@ -351,9 +351,11 @@ attestation, and the honest limits of what crypto-shred does and does not erase.
   so set `ALETHEIADB_DATA_DIR` (or the explicit auth persist path) too
   if minted keys must survive restarts.
 - **If a revoke returns a 5xx**, the revocation still holds in memory
-  (fail-secure) but may not have reached disk: verify with
-  `GET /admin/keys` and re-issue the revoke after fixing the disk
-  problem, or the key can come back on the next restart.
+  (fail-secure) but may not have reached disk, and the key can come back
+  on the next restart. Fix the disk problem, then send the same revoke
+  again until it answers `200` or `404`: both mean that the key file no
+  longer has the key. `GET /admin/keys` shows the keys in memory, so it
+  does not show whether the file has the key.
 - **Docker health checks on persisted-store deployments**: the shipped
   `HEALTHCHECK` sends the bootstrap key; if you run without
   `ALETHEIADB_BOOTSTRAP_ADMIN_KEY` (relying on the persisted store

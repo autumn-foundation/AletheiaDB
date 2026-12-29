@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A revoke of an API key that failed to save can be sent again.** When the key
+  file could not be written (a full disk), `POST /admin/keys/revoke` answered
+  `500` and the key stopped working, as documented. But the repeated revoke
+  answered `404` and wrote nothing, so the key came back at the next restart. It
+  now writes the file. If a revoke answered `500` on an earlier version, look for
+  the key in `GET /admin/keys` after the next restart, and revoke it again.
 - **Vector index: a process that died during a save no longer blocks the
   index.** The save writes the usearch file, then the id mappings. A process
   that died between the two left vectors that no node owns. Then
