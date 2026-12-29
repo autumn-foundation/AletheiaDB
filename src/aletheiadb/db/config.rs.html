@@ -719,7 +719,7 @@
 <a href=#719 id=719 data-nosnippet>719</a>        // durable authority applied, and before anything uses a key (ADR-0073).
 <a href=#720 id=720 data-nosnippet>720</a>        </span>config.crypto_profile.check_config(<span class="kw-2">&amp;</span>config).into_result()<span class="question-mark">?</span>;
 <a href=#721 id=721 data-nosnippet>721</a>        <span class="kw">let </span>resume = startup::resolve_resume_ciphers(<span class="kw-2">&amp;mut </span>config)<span class="question-mark">?</span>;
-<a href=#722 id=722 data-nosnippet>722</a>        <span class="kw">let </span>keys = startup::AtRestKeys::build(<span class="kw-2">&amp;</span>config)<span class="question-mark">?</span>;
+<a href=#722 id=722 data-nosnippet>722</a>        <span class="kw">let </span>keys = startup::AtRestKeys::build(<span class="kw-2">&amp;mut </span>config)<span class="question-mark">?</span>;
 <a href=#723 id=723 data-nosnippet>723</a>
 <a href=#724 id=724 data-nosnippet>724</a>        <span class="kw">let </span>persistence = startup::PersistenceParts::build(<span class="kw-2">&amp;</span>config, <span class="kw-2">&amp;</span>resume, <span class="kw-2">&amp;</span>keys);
 <a href=#725 id=725 data-nosnippet>725</a>        <span class="kw">let </span>(wal, entries) = startup::open_wal(<span class="kw-2">&amp;</span>config, <span class="kw-2">&amp;</span>resume, <span class="kw-2">&amp;</span>keys, <span class="kw-2">&amp;</span>persistence, <span class="kw-2">&amp;</span>dir_lock)<span class="question-mark">?</span>;
