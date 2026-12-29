@@ -28,7 +28,7 @@ reviews, GDPR/CCPA subject-access requests, financial audits, and legal discover
 - [Key management](#key-management)
 - [Post-quantum signatures](#post-quantum-signatures)
 - [Why signatures (not an HMAC)](#why-signatures-not-an-hmac)
-- [Known limitation: delete/retract attribution (#3427)](#known-limitation-deleteretract-attribution-3427)
+- [Versions without a principal](#versions-without-a-principal)
 - [Independently implementing a verifier](#independently-implementing-a-verifier)
 
 ## Quick start (CLI)
@@ -262,16 +262,15 @@ holds — so the operator could forge artifacts and a third party could not
 independently trust them. Detached signatures give offline, public-key-only
 verification; only the private-key holder can produce a valid signature.
 
-## Known limitation: delete/retract attribution (#3427)
+## Versions without a principal
 
-Delete and retract operations do **not** yet stamp an authenticated principal into
-version provenance (tracked as Issue #3427: destructive-op attribution needs a WAL
-payload extension to survive crash recovery). The audit export surfaces provenance
-**faithfully — including its absence** on delete tombstones — and never fabricates
-attribution. In a rendered chronology a delete tombstone shows
-`Provenance: (none recorded)`. This is documented honestly here rather than papered
-over; when #3427 lands, delete/retract versions will carry a principal like any other
-write, with no format change required.
+An authenticated write stamps the name of its API key into the version, deletes
+and retracts included (see [security-quickstart.md](security-quickstart.md)). Some
+versions have no principal: anonymous and embedded writes, every write that
+`aletheia-daemon` 0.6.0 or earlier made, and deletes that `apply_batch` made in
+0.6.0 or earlier. The export shows provenance **faithfully, including its
+absence**, and never fabricates attribution. In a rendered chronology such a
+version with no other provenance shows `Provenance: (none recorded)`.
 
 ## Independently implementing a verifier
 

@@ -67,8 +67,11 @@ fn fresh_db() -> Arc<AletheiaDB> {
     Arc::new(AletheiaDB::new().expect("create db"))
 }
 
+/// The legacy server, called with the same admin key as the daemon: both sides
+/// then stamp the same `provenance.principal`.
 fn mcp_server(db: &Arc<AletheiaDB>) -> AletheiaMcpServer {
-    AletheiaMcpServer::new(db.clone())
+    let admin = make_store().verify(ADMIN_TOKEN).expect("admin key");
+    AletheiaMcpServer::new(db.clone()).for_principal(admin)
 }
 
 /// Recursively drop the per-request `trace_id` and every wall-clock-volatile
@@ -317,16 +320,18 @@ async fn create_edge_anonymous_mode_parity() {
     let (status, http_body) = post(&client, "/edges", &body, None).await;
     assert_eq!(status, 200);
 
-    let legacy: Value = serde_json::from_str(&mcp_server(&db_mcp).create_edge(CreateEdgeRequest {
-        namespace: None,
-        source_id: a_mcp.as_u64(),
-        target_id: b_mcp.as_u64(),
-        label: "KNOWS".to_string(),
-        properties: None,
-        valid_time: None,
-        provenance: None,
-        derived_from: None,
-    }))
+    let legacy: Value = serde_json::from_str(
+        &AletheiaMcpServer::new(Arc::clone(&db_mcp)).create_edge(CreateEdgeRequest {
+            namespace: None,
+            source_id: a_mcp.as_u64(),
+            target_id: b_mcp.as_u64(),
+            label: "KNOWS".to_string(),
+            properties: None,
+            valid_time: None,
+            provenance: None,
+            derived_from: None,
+        }),
+    )
     .expect("legacy mcp json");
     assert_eq!(normalize(http_body), normalize(legacy));
 }

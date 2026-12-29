@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The daemon records which API key made a write.** `aletheia-daemon` checked
+  the key and then stored the version without `provenance.principal`, on every
+  write route and `/mcp` write tool, so history and a signed audit export could
+  not say who made a change. Creates, updates, deletes and retracts now carry
+  the key's name, as on the stdio MCP server. Versions already stored stay
+  without one.
+- `apply_batch` records the caller on the nodes and edges that it deletes. No
+  MCP server did.
 - **Vector index: a process that died during a save no longer blocks the
   index.** The save writes the usearch file, then the id mappings. A process
   that died between the two left vectors that no node owns. Then
