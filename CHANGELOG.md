@@ -74,6 +74,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory after the rename. A new WAL segment, a new shard commit log and a
   new chain log had the same gap, so on some file systems a power loss could
   drop the whole file, with acknowledged commits in it.
+- **HTTP `execute_query` and `bulk_execute_query` say when they drop rows**
+  (Issue #4262). Both stopped at 10,000 rows without `truncated: true`, and
+  ignored a higher `max_result_rows`. A cut result now has the flag, or is a
+  `413` under the `Reject` policy, and an override up to the operator ceiling
+  works. In `bulk_execute_query` the cap now applies to the rows of each
+  statement, and a cut statement has its own `truncated: true`; before, a low cap
+  dropped whole statements. A cap above 20,000 also raises the total row budget
+  of the request. With `QueryLimitsConfig::disabled()` both return every row.
 ### Changed
 
 - **MCP and daemon: a create or update refuses an argument it does not take.**
