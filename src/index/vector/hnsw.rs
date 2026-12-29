@@ -667,6 +667,30 @@ impl HnswIndex {
         })
     }
 
+    /// Checks that the mappings name each vector of a loaded index.
+    ///
+    /// A save writes the usearch file, then the mappings. A process that dies
+    /// between the two leaves vectors that no mapping names. The next key is
+    /// then one that usearch holds, and usearch refuses it, so each later
+    /// `add` can fail. Reuse of the key is no repair: a slot that gets another
+    /// vector keeps its old links, and searches then miss vectors. Only a
+    /// rebuild from the nodes is right.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the index holds a vector that no mapping names.
+    pub(crate) fn check_mapped(&self) -> Result<()> {
+        let held = self.inner.read().size();
+        let named = self.id_mapping.len();
+        if held > named {
+            return Err(Error::Vector(VectorError::IndexError(format!(
+                "The index holds {held} vectors but its mappings name {named}: the last save did \
+                 not end. Rebuild the index from the nodes"
+            ))));
+        }
+        Ok(())
+    }
+
     /// Open a memory-mapped index from disk (read-only).
     ///
     /// Memory mapping allows accessing indexes larger than available RAM by relying
