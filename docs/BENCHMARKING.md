@@ -138,7 +138,7 @@ use aletheiadb::AletheiaDB;
 
 fn bench_my_operation(c: &mut Criterion) {
     c.bench_function("my_operation", |b| {
-        let db = AletheiaDB::new();
+        let db = AletheiaDB::new().unwrap();
 
         b.iter(|| {
             // Operation to benchmark

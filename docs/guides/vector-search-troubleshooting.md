@@ -10,23 +10,27 @@ This guide covers common problems, error messages, and debugging techniques for 
 
 | Symptom | Likely Cause | Section |
 |---------|--------------|---------|
-| "VectorIndexNotEnabled" error | Index not configured | [Index Not Enabled](#error-vectorindexnotenabled) |
-| "DimensionMismatch" error | Wrong embedding size | [Dimension Mismatch](#error-dimensionmismatch) |
-| "PropertyNotFound" error | Missing vector property | [Missing Property](#error-propertynotfound) |
+| "Vector index is not enabled" error | Index not configured | [Index Not Enabled](#error-vector-index-is-not-enabled) |
+| "Vector dimension mismatch" error | Wrong embedding size | [Dimension Mismatch](#error-vector-dimension-mismatch) |
+| "Property not found" error | Missing vector property | [Missing Property](#error-property-not-found) |
 | Empty search results | No vectors indexed | [No Results](#issue-no-search-results) |
 | Slow queries (>10ms) | Poor configuration | [Slow Queries](#issue-slow-query-performance) |
 | High memory usage | M parameter too high | [Memory Issues](#issue-high-memory-usage) |
-| Index build failures | Invalid vectors (NaN/Inf) | [Invalid Vectors](#error-invalidvector) |
+| Index build failures | Invalid vectors (NaN/Inf) | [Invalid Vectors](#error-vector-contains-nan-or-infinity) |
 | Thread panics | Concurrent access bug | [Concurrency Issues](#issue-concurrent-operations-failing) |
 
 ## Common Errors
 
-### Error: VectorIndexNotEnabled
+### Error: Vector index is not enabled
 
 **Error Message:**
 ```
-Error: VectorIndexNotEnabled
+Vector error: Vector index error: Vector index is not enabled. Call db.vector_index("...").hnsw(...).enable() first.
 ```
+
+A call that names a property (`find_similar_in`, `SimilarityQuery::property`)
+says `Vector index not found for property 'embedding'` instead. Both are
+`Error::Vector(VectorError::IndexError(_))`.
 
 **Cause:** Attempting to perform vector search without enabling the index.
 
@@ -35,13 +39,17 @@ Error: VectorIndexNotEnabled
 ```rust
 use aletheiadb::index::vector::{HnswConfig, DistanceMetric};
 
-// Enable index BEFORE performing searches
+// Enable the index before you create the nodes
 let config = HnswConfig::new(384, DistanceMetric::Cosine);
 db.enable_vector_index("embedding", config)?;
 
 // Now searches will work
 let results = db.find_similar(node_id, 10)?;
 ```
+
+`enable_vector_index` does not index nodes that exist already. If the database
+has nodes, call `db.rebuild_vector_index("embedding", config)?`: it enables the
+index and adds the vectors of the current nodes.
 
 **Check if index is enabled:**
 ```rust
@@ -53,11 +61,11 @@ if !db.is_vector_index_enabled() {
 
 ---
 
-### Error: DimensionMismatch
+### Error: Vector dimension mismatch
 
 **Error Message:**
 ```
-Error: Vector(DimensionMismatch { expected: 384, actual: 768 })
+Vector error: Vector dimension mismatch: expected 384, got 768
 ```
 
 **Cause:** Vector dimensions don't match the index configuration.
@@ -97,8 +105,6 @@ db.create_node(
 
 **Validation before indexing:**
 ```rust
-use aletheiadb::core::vector::validate_vector_with_bounds;
-
 let embedding = get_embedding_from_model();
 
 // Validate dimensions before creating node
@@ -113,11 +119,11 @@ if embedding.len() != expected_dimensions {
 
 ---
 
-### Error: PropertyNotFound
+### Error: Property not found
 
 **Error Message:**
 ```
-Error: PropertyNotFound { node_id: NodeId(42), property: "embedding" }
+Storage error: Property not found: embedding
 ```
 
 **Cause:** Node doesn't have the indexed vector property.
@@ -134,7 +140,7 @@ let metadata_node = db.create_node(
         .build(),
 )?;
 
-db.find_similar(metadata_node, 10)?;  // Error: PropertyNotFound
+db.find_similar(metadata_node, 10)?;  // Error: Property not found
 
 // ✅ CORRECT: Only query nodes with vector property
 let vector_node = db.create_node(
@@ -161,12 +167,12 @@ if node.get_property("embedding").is_some() {
 
 ---
 
-### Error: InvalidVector
+### Error: Vector contains NaN or infinity
 
 **Error Message:**
 ```
-Error: Vector(InvalidVector("Vector contains NaN values"))
-Error: Vector(InvalidVector("Vector contains infinite values"))
+Vector error: Vector contains 1 NaN value(s)
+Vector error: Vector contains 1 infinity value(s)
 ```
 
 **Cause:** Vector contains NaN (Not a Number) or Infinity values.
@@ -179,15 +185,15 @@ Error: Vector(InvalidVector("Vector contains infinite values"))
 **Solution:**
 
 ```rust
-use aletheiadb::core::vector::{validate_vector, normalize_in_place};
+use aletheiadb::core::vector::validate_vector;
 
-let mut embedding = get_embedding_from_model();
+let embedding = get_embedding_from_model();
 
 // Validate before using
 if let Err(e) = validate_vector(&embedding) {
     eprintln!("Invalid embedding: {}", e);
     // Handle error: skip, use default, or return error
-    return Err(e);
+    return Err(e.into());
 }
 
 // Safe to use
@@ -217,11 +223,11 @@ if mag < 1e-10 {
 
 ---
 
-### Error: VectorIndexAlreadyEnabled
+### Error: Vector index already enabled
 
 **Error Message:**
 ```
-Error: VectorIndexAlreadyEnabled
+Vector error: Vector index error: Vector index already enabled for property 'embedding'
 ```
 
 **Cause:** Attempting to enable vector index when it's already enabled.
@@ -234,8 +240,8 @@ let config = HnswConfig::new(384, DistanceMetric::Cosine);
 db.enable_vector_index("embedding", config.clone())?;
 db.enable_vector_index("embedding", config)?;  // Error!
 
-// ✅ CORRECT: Check before enabling
-if !db.is_vector_index_enabled() {
+// ✅ CORRECT: Check the property before enabling
+if !db.is_vector_index_enabled_for("embedding") {
     let config = HnswConfig::new(384, DistanceMetric::Cosine);
     db.enable_vector_index("embedding", config)?;
 }
@@ -247,11 +253,11 @@ for how a search picks one.
 
 ---
 
-### Error: NodeNotFound
+### Error: Node not found
 
 **Error Message:**
 ```
-Error: NodeNotFound(NodeId(99))
+Storage error: Node not found: Node(99)
 ```
 
 **Cause:** Attempting to query with a node ID that doesn't exist.
@@ -274,13 +280,14 @@ match db.get_node(node_id) {
 
 ### Issue: No Search Results
 
-**Symptoms:** `find_similar()` returns empty vector or only self.
+**Symptoms:** `find_similar()` returns an empty vector. It never returns the
+query node itself.
 
 **Diagnosis:**
 
 ```rust
 let results = db.find_similar(node_id, 10)?;
-println!("Found {} results", results.len());  // Prints 0 or 1
+println!("Found {} results", results.len());
 
 // Check if any nodes are indexed
 let test_embedding = vec![0.5f32; 384];
@@ -308,7 +315,17 @@ println!("Total indexed nodes: {}", all_results.len());
        .build())?;  // Now indexed
    ```
 
-2. **Label filter too restrictive**
+2. **Index enabled after the nodes were created**
+   ```rust
+   // Problem: enable_vector_index() does not index existing nodes
+   let config = HnswConfig::new(384, DistanceMetric::Cosine);
+
+   // Solution: enable the index and add the current nodes to it
+   let indexed = db.rebuild_vector_index("embedding", config)?;
+   println!("Indexed {} vectors", indexed);
+   ```
+
+3. **Label filter too restrictive**
    ```rust
    // Problem: Label doesn't match any nodes
    let results = db.find_similar_with_label(node_id, "NonExistentLabel", 10)?;
@@ -317,11 +334,11 @@ println!("Total indexed nodes: {}", all_results.len());
    let results = db.find_similar_with_label(node_id, "Document", 10)?;
    ```
 
-3. **k larger than dataset**
+4. **k larger than dataset**
    ```rust
    // Problem: Only 5 nodes indexed, requesting 100
    let results = db.find_similar(node_id, 100)?;
-   println!("{} results", results.len());  // Prints 5 (or 4 excluding self)
+   println!("{} results", results.len());  // Prints 4: the query node is not a result
 
    // Solution: Request realistic k value
    let results = db.find_similar(node_id, 5)?;
@@ -350,11 +367,11 @@ println!("Query took: {:?}", latency);
    ```rust
    // Problem: Excessive candidate exploration
    let config = HnswConfig::new(384, DistanceMetric::Cosine)
-       .with_expansion_search(500);  // Way too high!
+       .with_ef_search(500);  // Way too high!
 
    // Solution: Use reasonable ef_search
    let config = HnswConfig::new(384, DistanceMetric::Cosine)
-       .with_expansion_search(64);  // Much better
+       .with_ef_search(64);  // Much better
    ```
 
 2. **Large k value**
@@ -371,13 +388,16 @@ println!("Query took: {:?}", latency);
    use aletheiadb::core::vector::normalize_in_place;
 
    // Problem: Normalization on every distance computation
-   let embedding = get_embedding_from_model();
-   db.create_node(/* ... */, &embedding)?;
-
-   // Solution: Pre-normalize
    let mut embedding = get_embedding_from_model();
+
+   // Solution: Pre-normalize, then store the node
    normalize_in_place(&mut embedding);
-   db.create_node(/* ... */, &embedding)?;
+   db.create_node(
+       "Document",
+       PropertyMapBuilder::new()
+           .insert_vector("embedding", &embedding)
+           .build(),
+   )?;
    ```
 
 See [Performance Guide](vector-search-performance.md) for detailed optimization.
@@ -410,11 +430,11 @@ println!("Expected memory: ~{} MB", total_mb);
    ```rust
    // Problem: Excessive connections
    let config = HnswConfig::new(384, DistanceMetric::Cosine)
-       .with_connectivity(128);  // 128 connections per node!
+       .with_m(64);  // 64 connections per node, the maximum
 
    // Solution: Use reasonable M
    let config = HnswConfig::new(384, DistanceMetric::Cosine)
-       .with_connectivity(16);  // Much more reasonable
+       .with_m(16);  // Much more reasonable
    ```
 
 2. **High dimensions**
@@ -447,6 +467,8 @@ println!("Expected memory: ~{} MB", total_mb);
 
 1. **Check embedding quality:**
    ```rust
+   use aletheiadb::core::vector::magnitude;
+
    // Verify embeddings are from correct model
    let embedding = get_embedding_from_model();
    println!("Embedding dimensions: {}", embedding.len());
@@ -455,11 +477,11 @@ println!("Expected memory: ~{} MB", total_mb);
 
 2. **Check distance metric:**
    ```rust
-   use aletheiadb::core::vector::{cosine_similarity, euclidean_distance};
+   use aletheiadb::core::vector::cosine_similarity;
 
-   let emb1 = get_embedding("cat");
-   let emb2 = get_embedding("dog");
-   let emb3 = get_embedding("car");
+   let emb1 = get_embedding("cat")?;
+   let emb2 = get_embedding("dog")?;
+   let emb3 = get_embedding("car")?;
 
    let sim_cat_dog = cosine_similarity(&emb1, &emb2)?;
    let sim_cat_car = cosine_similarity(&emb1, &emb3)?;
@@ -483,22 +505,22 @@ println!("Expected memory: ~{} MB", total_mb);
    ```rust
    // Problem: Not exploring enough candidates
    let config = HnswConfig::new(384, DistanceMetric::Cosine)
-       .with_expansion_search(10);  // Too low!
+       .with_ef_search(10);  // Too low!
 
    // Solution: Increase ef_search
    let config = HnswConfig::new(384, DistanceMetric::Cosine)
-       .with_expansion_search(64);
+       .with_ef_search(64);
    ```
 
 3. **Embedding model mismatch**
    ```rust
    // Problem: Mixing embeddings from different models
-   let emb1 = get_openai_embedding("text1");
-   let emb2 = get_bert_embedding("text2");  // Different model!
+   let emb1 = get_openai_embedding("text1", "text-embedding-3-small")?;
+   let emb2 = get_bert_embedding("text2")?;  // Different model!
 
    // Solution: Use consistent embedding model
-   let emb1 = get_openai_embedding("text1");
-   let emb2 = get_openai_embedding("text2");
+   let emb1 = get_openai_embedding("text1", "text-embedding-3-small")?;
+   let emb2 = get_openai_embedding("text2", "text-embedding-3-small")?;
    ```
 
 ---
@@ -542,12 +564,14 @@ for handle in handles {
 
 2. **Sharing mutable references**
    ```rust
+   use std::sync::Arc;
+
    // ❌ WRONG: Sharing &mut across threads
-   let mut db = AletheiaDB::new();
+   let mut db = AletheiaDB::new()?;
    // Can't share mutable reference across threads
 
    // ✅ CORRECT: Use Arc for shared ownership
-   let db = Arc::new(AletheiaDB::new());
+   let db = Arc::new(AletheiaDB::new()?);
    // Can clone Arc and share across threads
    ```
 
@@ -596,14 +620,24 @@ for (i, embedding) in embeddings.iter().enumerate() {
    ```rust
    // Problem: One failure rolls back entire batch
    let mut tx = db.write_transaction()?;
-   for embedding in embeddings {
-       tx.create_node(/* ... */)?;  // Any failure rolls back all
+   for embedding in &embeddings {
+       tx.create_node(
+           "Document",
+           PropertyMapBuilder::new()
+               .insert_vector("embedding", embedding)
+               .build(),
+       )?;  // Any failure rolls back all
    }
    tx.commit()?;
 
    // Solution: Handle errors individually
-   for embedding in embeddings {
-       match db.create_node(/* ... */) {
+   for embedding in &embeddings {
+       match db.create_node(
+           "Document",
+           PropertyMapBuilder::new()
+               .insert_vector("embedding", embedding)
+               .build(),
+       ) {
            Ok(_) => continue,
            Err(e) => eprintln!("Skipping invalid embedding: {}", e),
        }
@@ -627,9 +661,14 @@ env_logger::init();
 // Check if index is enabled
 assert!(db.is_vector_index_enabled());
 
-// Count indexed nodes (indirect)
+// Name, dimensions, and metric of each index
+for index in db.list_vector_indexes() {
+    println!("{:?}", index);
+}
+
+// Count indexed nodes (indirect; one search returns at most 100,000)
 let probe = vec![0.0f32; 384];
-let all_results = db.find_similar_by_embedding(&probe, usize::MAX)?;
+let all_results = db.find_similar_by_embedding(&probe, 100_000)?;
 println!("Indexed nodes: {}", all_results.len());
 ```
 
@@ -708,7 +747,7 @@ Include in your bug report:
 
 ```rust
 // 1. AletheiaDB version
-println!("aletheiadb version: 0.1.0");
+println!("aletheiadb version: (from Cargo.lock)");
 
 // 2. Configuration
 println!("Dimensions: 384");
@@ -728,7 +767,7 @@ println!("Error: ...");
 
 ### Community Resources
 
-- **GitHub Issues**: https://github.com/yourusername/aletheiadb/issues
+- **GitHub Issues**: https://github.com/autumn-foundation/AletheiaDB/issues
 - **Documentation**: [Integration Guide](vector-search-integration.md), [Performance Guide](vector-search-performance.md)
 - **Design Document**: [VECTOR_SEARCH_DESIGN.md](../VECTOR_SEARCH_DESIGN.md)
 
@@ -762,7 +801,7 @@ When memory usage is high:
 - [ ] Is M parameter reasonable? (16 is default, lower if needed)
 - [ ] Are dimensions minimal? (consider dimension reduction)
 - [ ] Is capacity realistic? (don't over-allocate)
-- [ ] Is there one index per DB? (multi-index not supported yet)
+- [ ] Is each vector index needed? (one index per property, at most 10; `db.list_vector_indexes()`)
 
 ## Advanced Troubleshooting
 
@@ -791,6 +830,8 @@ If search results seem corrupted or inconsistent:
 
 1. **Verify data integrity:**
    ```rust
+   use aletheiadb::core::vector::validate_vector;
+
    // Check a few known-good embeddings
    let node = db.get_node(node_id)?;
    let emb = node.get_property("embedding")

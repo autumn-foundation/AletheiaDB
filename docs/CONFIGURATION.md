@@ -28,11 +28,11 @@ AletheiaDB provides a unified configuration system via `AletheiaDBConfig` that c
 use aletheiadb::{AletheiaDB, config::AletheiaDBConfig};
 
 // Use default configuration
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Or load from builder
 let config = AletheiaDBConfig::builder().build();
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 ```
 
 ### Complete Example
@@ -63,7 +63,7 @@ let config = AletheiaDBConfig::builder()
     })
     .build();
 
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 ```
 
 ## TOML Configuration Files
@@ -105,7 +105,7 @@ persist_on_shutdown = true
 use aletheiadb::{AletheiaDB, config::AletheiaDBConfig};
 
 let config = AletheiaDBConfig::from_toml_file("config/production.toml")?;
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 ```
 
 ### Durability Mode Configuration
@@ -502,7 +502,7 @@ server_name = "primary.internal"               # default: host of primary_addr
 Balanced for local development:
 
 ```rust
-let db = AletheiaDB::new();  // Uses defaults
+let db = AletheiaDB::new()?;  // Uses defaults
 ```
 
 **Characteristics:**

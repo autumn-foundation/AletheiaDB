@@ -32,7 +32,7 @@ use aletheiadb::{AletheiaDB, PropertyMapBuilder};
 use aletheiadb::index::vector::{HnswConfig, DistanceMetric};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = AletheiaDB::new();
+    let db = AletheiaDB::new()?;
 
     // Enable vector indexing on "embedding" property
     // 384 dimensions, cosine similarity, capacity for 10,000 vectors
@@ -110,7 +110,7 @@ use aletheiadb::index::vector::{HnswConfig, DistanceMetric};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Create database and enable vector index
-    let db = AletheiaDB::new();
+    let db = AletheiaDB::new()?;
 
     let config = HnswConfig::new(384, DistanceMetric::Cosine)
         .with_capacity(1000);
@@ -169,7 +169,7 @@ AletheiaDB supports multiple vector properties per database, each with independe
 use aletheiadb::{AletheiaDB, PropertyMapBuilder};
 use aletheiadb::index::vector::{HnswConfig, DistanceMetric};
 
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Enable separate indexes for different properties
 db.vector_index("title_embedding")
@@ -201,7 +201,7 @@ let node_id = db.create_node(
 
 ### Querying Specific Properties
 
-Use the `_in` suffix methods to query specific properties:
+Use `find_similar_in` to search one property from a node:
 
 ```rust
 // Query by title embeddings
@@ -210,28 +210,25 @@ let by_title = db.find_similar_in("title_embedding", node_id, 10)?;
 // Query by content embeddings
 let by_content = db.find_similar_in("content_embedding", node_id, 10)?;
 
-// Search by embedding vector in specific property
-let results = db.find_similar_by_embedding_in(
-    "content_embedding",
-    &query_embedding,
-    10,
+```
+
+To search by an embedding, or with a label filter, use the `SimilarityQuery`
+builder and name the property with `.property(..)`. Without it, the search uses
+the alphabetically first indexed property:
+
+```rust
+use aletheiadb::SimilarityQuery;
+
+// Search by embedding vector in a specific property
+let results = db.similarity_search(
+    SimilarityQuery::from_embedding(query_embedding.clone())
+        .property("content_embedding")
+        .k(10),
 )?;
 
 // With label filter
-let filtered = db.find_similar_by_embedding_in_with_label(
-    "title_embedding",
-    &query_embedding,
-    "Document",
-    10,
-)?;
-```
-
-The `SimilarityQuery` builder takes the same choice as `.property(..)`. Without
-it, the search uses the alphabetically first indexed property:
-
-```rust
-let by_title = db.similarity_search(
-    SimilarityQuery::from_embedding(&query_embedding)
+let filtered = db.similarity_search(
+    SimilarityQuery::from_embedding(query_embedding)
         .property("title_embedding")
         .with_label("Document")
         .k(10),
@@ -252,17 +249,20 @@ the index of `vector_property` (`embedding` when omitted).
 ### Reranking with Different Properties
 
 ```rust
+use aletheiadb::QueryBuilder;
+
 // Get initial results by title similarity
 let candidates = db.find_similar_in("title_embedding", node_id, 100)?;
 let candidate_ids: Vec<_> = candidates.iter().map(|(id, _)| *id).collect();
 
 // Rerank by content similarity
-let reranked = db.rank_by_similarity_in(
-    "content_embedding",
-    &candidate_ids,
-    &query_content_embedding,
-    10,
-)?;
+let query = QueryBuilder::new()
+    .start_from(candidate_ids)
+    .rank_by_similarity_builder(&query_content_embedding, 10)
+        .property("content_embedding")
+        .finish()
+    .build();
+let reranked = db.execute_query(query)?;
 ```
 
 ### Checking Property-Specific Index Status
@@ -345,10 +345,10 @@ let config = HnswConfig::new(128, DistanceMetric::DotProduct);
 
 **Metric Characteristics:**
 
-| Metric | Range | Normalized? | Use Case |
-|--------|-------|-------------|----------|
-| Cosine | [0, 1] | Yes | Text/semantic similarity |
-| Euclidean | [0, ∞) | No | Spatial/geometric data |
+| Metric | Score range (higher is closer) | Normalized? | Use Case |
+|--------|--------------------------------|-------------|----------|
+| Cosine | [-1, 1] | Yes | Text/semantic similarity |
+| Euclidean | (-∞, 0] (negative squared distance) | No | Spatial/geometric data |
 | Dot Product | (-∞, ∞) | No | Late interaction models |
 
 ### Concurrent Operations
@@ -449,17 +449,17 @@ Configure your index dimensions based on your embedding model:
 ## Error Handling
 
 ```rust
-use aletheiadb::utils::VectorError;
-use aletheiadb::Error;
+use aletheiadb::core::error::{Error, StorageError, VectorError};
 
 match db.find_similar(node_id, 10) {
     Ok(results) => {
         println!("Found {} similar nodes", results.len());
     }
-    Err(Error::VectorIndexNotEnabled) => {
-        eprintln!("Vector index not enabled - call enable_vector_index() first");
+    Err(Error::Vector(VectorError::IndexError(message))) => {
+        // For example, no vector index is enabled
+        eprintln!("Index error: {}", message);
     }
-    Err(Error::PropertyNotFound { property, .. }) => {
+    Err(Error::Storage(StorageError::PropertyNotFound(property))) => {
         eprintln!("Node missing property: {}", property);
     }
     Err(Error::Vector(VectorError::DimensionMismatch { expected, actual })) => {
@@ -498,7 +498,7 @@ let config = HnswConfig::new(384, DistanceMetric::Cosine);
 ### 3. Normalize Vectors for Cosine Similarity
 
 ```rust
-use aletheiadb::core::vector::normalize;
+use aletheiadb::core::vector::normalize_in_place;
 
 // If using cosine metric, normalize embeddings for optimal performance
 let mut embedding = get_embedding_from_model();
@@ -522,7 +522,7 @@ let results = db.find_similar_with_label(query_id, "customer_123", 10)?;
 let all_results = db.find_similar(query_id, 100)?;
 let filtered: Vec<_> = all_results.into_iter()
     .filter(|(id, _)| {
-        db.get_node(*id).unwrap().label() == "customer_123"
+        db.get_node(*id).is_ok_and(|node| node.has_label_str("customer_123"))
     })
     .take(10)
     .collect();
@@ -569,7 +569,15 @@ impl AletheiaDB {
     /// Check if a specific property has a vector index
     pub fn is_vector_index_enabled_for(&self, property_name: &str) -> bool;
 
-    // === Default property methods (uses "embedding") ===
+    // === No property argument: the alphabetically first indexed property ===
+
+    /// Search with a `SimilarityQuery`: by node or embedding, with an optional
+    /// property, label, and time. The three `find_similar*` methods below are
+    /// deprecated in favor of it.
+    pub fn similarity_search(
+        &self,
+        query: SimilarityQuery,
+    ) -> Result<Vec<(NodeId, f32)>>;
 
     /// Find k most similar nodes to a given node
     pub fn find_similar(
@@ -602,32 +610,6 @@ impl AletheiaDB {
         query_node_id: NodeId,
         k: usize,
     ) -> Result<Vec<(NodeId, f32)>>;
-
-    /// Find similar by embedding in a specific property
-    pub fn find_similar_by_embedding_in(
-        &self,
-        property_name: &str,
-        query_embedding: &[f32],
-        k: usize,
-    ) -> Result<Vec<(NodeId, f32)>>;
-
-    /// Find similar by embedding with label filter in a specific property
-    pub fn find_similar_by_embedding_in_with_label(
-        &self,
-        property_name: &str,
-        query_embedding: &[f32],
-        label: &str,
-        k: usize,
-    ) -> Result<Vec<(NodeId, f32)>>;
-
-    /// Rerank node IDs by similarity in a specific property
-    pub fn rank_by_similarity_in(
-        &self,
-        property_name: &str,
-        node_ids: &[NodeId],
-        query_embedding: &[f32],
-        k: usize,
-    ) -> Result<Vec<(NodeId, f32)>>;
 }
 ```
 
@@ -638,17 +620,17 @@ impl HnswConfig {
     /// Create new configuration with dimensions and distance metric
     pub fn new(dimensions: usize, metric: DistanceMetric) -> Self;
 
-    /// Set expected capacity (default: 1000)
+    /// Set expected capacity (default: 0, which reserves 1024)
     pub fn with_capacity(self, capacity: usize) -> Self;
 
     /// Set connectivity parameter M (default: 16)
-    pub fn with_connectivity(self, m: usize) -> Self;
+    pub fn with_m(self, m: usize) -> Self;
 
     /// Set ef_construction parameter (default: 128)
-    pub fn with_expansion_add(self, ef_construction: usize) -> Self;
+    pub fn with_ef_construction(self, ef_construction: usize) -> Self;
 
     /// Set ef_search parameter (default: 64)
-    pub fn with_expansion_search(self, ef_search: usize) -> Self;
+    pub fn with_ef_search(self, ef_search: usize) -> Self;
 }
 ```
 
@@ -656,8 +638,8 @@ impl HnswConfig {
 
 ```rust
 pub enum DistanceMetric {
-    Cosine,       // Cosine similarity: [0, 1]
-    Euclidean,    // Euclidean distance: [0, ∞)
+    Cosine,       // Cosine similarity: [-1, 1]
+    Euclidean,    // Negative squared distance: (-∞, 0]
     DotProduct,   // Dot product: (-∞, ∞)
 }
 ```

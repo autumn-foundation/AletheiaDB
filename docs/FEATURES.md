@@ -62,7 +62,7 @@ Dense vector embeddings as first-class properties with HNSW k-NN search for sema
 use aletheiadb::{AletheiaDB, PropertyMapBuilder};
 use aletheiadb::index::vector::{HnswConfig, DistanceMetric};
 
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Enable vector indexing
 db.vector_index("embedding")
@@ -793,11 +793,12 @@ by the HTTP `/admin/keys*` endpoints. Programmatic
 ```rust
 use aletheiadb::mcp::AletheiaMcpServer;
 use aletheiadb::AletheiaDB;
+use rmcp::{ServiceExt, transport::stdio};
 use std::sync::Arc;
 
 let db = Arc::new(AletheiaDB::new()?);
 let server = AletheiaMcpServer::new(db);
-server.serve_stdio().await?;
+server.serve(stdio()).await?.waiting().await?;
 ```
 
 ### Query Language (AQL)
@@ -1426,11 +1427,11 @@ AletheiaDB uses a unified configuration system for WAL, historical storage, vect
 use aletheiadb::{AletheiaDB, config::AletheiaDBConfig};
 
 // Default configuration
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Load from TOML file
 let config = AletheiaDBConfig::from_toml_file("config/production.toml")?;
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 
 // Programmatic configuration
 let config = AletheiaDBConfig::builder()

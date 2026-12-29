@@ -52,10 +52,14 @@ Each claim's `origin` reuses the [belief-revision](belief-revision.md)
 use aletheiadb::experimental::temporal::contradiction_genealogy::{
     ContradictionTarget, GenealogyOptions, ContradictionScope,
 };
+use aletheiadb::core::id::EntityId;
 
 // Genealogy for a specific entity+property conflict
 let genealogy = db.contradiction_genealogy(
-    ContradictionTarget::node_property(node_id, "ceo"),
+    ContradictionTarget::EntityProperty {
+        entity: EntityId::Node(node_id),
+        property: "ceo".into(),
+    },
     &GenealogyOptions::new(),
 )?;
 
@@ -70,11 +74,6 @@ let scope = ContradictionScope::new()
     .with_page(/* limit */ 100, /* offset */ 0);
 let scan = db.find_contradictions(&scope)?;
 ```
-
-> The exact `ContradictionTarget` / `ContradictionScope` constructors are the
-> single source of truth in
-> `src/experimental/temporal/contradiction_genealogy.rs` — verify names against
-> source before relying on them.
 
 Errors follow the structured code contract: `NOT_FOUND` for an unknown entity or
 missing referenced version, `INVALID_ARGUMENT` for an empty claim set or an

@@ -165,7 +165,7 @@ Write tests before implementation:
 ```rust
 #[test]
 fn test_traverse_and_rank_basic() {
-    let db = AletheiaDB::new();
+    let db = AletheiaDB::new()?;
 
     // Setup: create graph with embeddings
     let alice = db.create_node("Person", props! { "name" => "Alice" })?;

@@ -39,7 +39,7 @@ Controls the number of bi-directional links per node in the graph.
 
 ```rust
 let config = HnswConfig::new(384, DistanceMetric::Cosine)
-    .with_connectivity(16);  // M parameter
+    .with_m(16);  // M parameter
 ```
 
 **Impact:**
@@ -75,7 +75,7 @@ Controls the size of the candidate list during index construction.
 
 ```rust
 let config = HnswConfig::new(384, DistanceMetric::Cosine)
-    .with_expansion_add(128);  // ef_construction
+    .with_ef_construction(128);
 ```
 
 **Impact:**
@@ -108,9 +108,12 @@ let config = HnswConfig::new(384, DistanceMetric::Cosine)
 Controls the size of the candidate list during query.
 
 ```rust
-let mut index = HnswIndex::new(config)?;
-index.set_ef_search(100);  // Adjust at runtime
+let config = HnswConfig::new(384, DistanceMetric::Cosine)
+    .with_ef_search(100);
 ```
+
+`ef_search` is set when you enable the index. Only a standalone `HnswIndex` can
+change it later, with `set_ef_search`; `AletheiaDB` has no call for that.
 
 **Impact:**
 - **Higher ef_search** (100, 200):
@@ -241,7 +244,7 @@ for (title, embedding) in documents {
 let results = db.find_similar(node_id, 10)?;
 
 // BAD: Over-fetching then filtering
-let results = db.find_similar(node_id, 100)?
+let results: Vec<_> = db.find_similar(node_id, 100)?
     .into_iter()
     .take(10)
     .collect();
@@ -267,7 +270,7 @@ let results = db.find_similar_with_label(node_id, "Document", 10)?;
 let all_results = db.find_similar(node_id, 100)?;
 let filtered: Vec<_> = all_results.into_iter()
     .filter(|(id, _)| {
-        db.get_node(*id).unwrap().label() == "Document"
+        db.get_node(*id).is_ok_and(|node| node.has_label_str("Document"))
     })
     .take(10)
     .collect();
@@ -302,9 +305,9 @@ fn reduce_dimensions(embedding: &[f32]) -> Vec<f32> {
 cargo bench --bench hnsw_index
 
 # Run specific benchmark group
-cargo bench --bench hnsw_index -- index_ops
-cargo bench --bench hnsw_index -- search_ops
-cargo bench --bench hnsw_index -- parameter_tuning
+cargo bench --bench hnsw_index -- vector_addition
+cargo bench --bench hnsw_index -- knn_search
+cargo bench --bench hnsw_index -- hnsw_param
 ```
 
 ### Custom Benchmark Template
@@ -354,9 +357,9 @@ For applications where recall is critical (e.g., medical, legal):
 
 ```rust
 let config = HnswConfig::new(384, DistanceMetric::Cosine)
-    .with_connectivity(64)           // High connectivity
-    .with_expansion_add(400)         // Thorough index building
-    .with_expansion_search(200)      // Thorough search
+    .with_m(64)                 // High connectivity
+    .with_ef_construction(400)  // Thorough index building
+    .with_ef_search(200)        // Thorough search
     .with_capacity(expected_size);
 
 db.enable_vector_index("embedding", config)?;
@@ -374,9 +377,9 @@ For general-purpose applications:
 
 ```rust
 let config = HnswConfig::new(384, DistanceMetric::Cosine)
-    .with_connectivity(16)
-    .with_expansion_add(128)
-    .with_expansion_search(64)
+    .with_m(16)
+    .with_ef_construction(128)
+    .with_ef_search(64)
     .with_capacity(expected_size);
 
 db.enable_vector_index("embedding", config)?;
@@ -394,15 +397,12 @@ For applications where latency is critical:
 
 ```rust
 let config = HnswConfig::new(384, DistanceMetric::DotProduct)
-    .with_connectivity(16)
-    .with_expansion_add(64)
-    .with_expansion_search(32)
+    .with_m(16)
+    .with_ef_construction(64)
+    .with_ef_search(16)
     .with_capacity(expected_size);
 
 db.enable_vector_index("embedding", config)?;
-
-// Set lower ef_search at runtime
-index.set_ef_search(16);
 ```
 
 **Expected Performance:**
@@ -417,9 +417,9 @@ For embedded systems or large datasets:
 
 ```rust
 let config = HnswConfig::new(128, DistanceMetric::Cosine)  // Lower dimensions
-    .with_connectivity(8)                                   // Lower connectivity
-    .with_expansion_add(64)
-    .with_expansion_search(32)
+    .with_m(8)                                             // Lower connectivity
+    .with_ef_construction(64)
+    .with_ef_search(32)
     .with_capacity(expected_size);
 
 db.enable_vector_index("embedding", config)?;
@@ -445,7 +445,7 @@ let latency = start.elapsed();
 println!("Query latency: {:?}", latency);
 
 // Track recall (requires ground truth)
-let ground_truth = compute_exact_knn(query, k);
+let ground_truth = compute_exact_knn(&query_embedding, 10);
 let recall = compute_recall(&results, &ground_truth);
 println!("Recall@10: {:.2}%", recall * 100.0);
 ```
@@ -464,7 +464,8 @@ println!("Recall@10: {:.2}%", recall * 100.0);
 **Solutions:**
 ```rust
 // Lower ef_search for faster queries
-index.set_ef_search(32);
+let config = HnswConfig::new(384, DistanceMetric::Cosine)
+    .with_ef_search(32);
 
 // Verify vector normalization
 use aletheiadb::core::vector::is_normalized;
@@ -484,7 +485,7 @@ assert!(is_normalized(&embedding, 1e-6));
 ```rust
 // Lower M parameter
 let config = HnswConfig::new(384, DistanceMetric::Cosine)
-    .with_connectivity(8);  // Instead of 16
+    .with_m(8);  // Instead of 16
 
 // Reduce dimensions (requires re-embedding)
 let config = HnswConfig::new(256, DistanceMetric::Cosine);
@@ -503,12 +504,17 @@ let config = HnswConfig::new(256, DistanceMetric::Cosine);
 ```rust
 // Lower ef_construction for dynamic datasets
 let config = HnswConfig::new(384, DistanceMetric::Cosine)
-    .with_expansion_add(64);  // Instead of 128
+    .with_ef_construction(64);  // Instead of 128
 
 // Use batch transactions
 let mut tx = db.write_transaction()?;
-for item in items {
-    tx.create_node(/* ... */)?;
+for embedding in &embeddings {
+    tx.create_node(
+        "Document",
+        PropertyMapBuilder::new()
+            .insert_vector("embedding", embedding)
+            .build(),
+    )?;
 }
 tx.commit()?;
 ```
@@ -594,18 +600,18 @@ See the [Hybrid Query Guide](hybrid-query-guide.md) and
 
 ```rust
 // High accuracy
-HnswConfig::new(384, Cosine).with_connectivity(64)
-    .with_expansion_add(400).with_expansion_search(200)
+let config = HnswConfig::new(384, DistanceMetric::Cosine)
+    .with_m(64).with_ef_construction(400).with_ef_search(200);
 
 // Balanced (default)
-HnswConfig::new(384, Cosine).with_connectivity(16)
-    .with_expansion_add(128).with_expansion_search(64)
+let config = HnswConfig::new(384, DistanceMetric::Cosine)
+    .with_m(16).with_ef_construction(128).with_ef_search(64);
 
 // Low latency
-HnswConfig::new(384, DotProduct).with_connectivity(16)
-    .with_expansion_add(64).with_expansion_search(32)
+let config = HnswConfig::new(384, DistanceMetric::DotProduct)
+    .with_m(16).with_ef_construction(64).with_ef_search(16);
 
 // Memory constrained
-HnswConfig::new(128, Cosine).with_connectivity(8)
-    .with_expansion_add(64).with_expansion_search(32)
+let config = HnswConfig::new(128, DistanceMetric::Cosine)
+    .with_m(8).with_ef_construction(64).with_ef_search(32);
 ```

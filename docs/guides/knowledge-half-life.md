@@ -83,17 +83,17 @@ let options = HalfLifeOptions::new()
 
 // Cohort volatility: how long does a Person.email survive?
 let stats = db.knowledge_half_life(
-    Cohort::node_property("Person", "email"),
+    Cohort::NodeProperty { label: "Person".into(), key: "email".into() },
     &options,
 )?;
-println!("half-life = {:?}", stats.half_life());
+println!("half-life = {:?}", stats.half_life);
 
 // One fact's freshness relative to its cohort
 let freshness = db.fact_freshness(EntityId::Node(node_id), &options)?;
 
 // Operator worklist: facts older than 3 half-lives
 let page = db.staleness_inventory(
-    Cohort::node_property("Person", "email"),
+    Cohort::NodeProperty { label: "Person".into(), key: "email".into() },
     StalenessThreshold::HalfLives(3.0),
     /* offset */ 0,
     /* limit */ 50,

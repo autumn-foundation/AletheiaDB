@@ -732,3 +732,369 @@ fn living_docs_name_existing_just_recipes() {
         missing.join("\n  ")
     );
 }
+
+// ---------------------------------------------------------------------------
+// API names in the Rust examples of living documentation
+// ---------------------------------------------------------------------------
+
+/// API names that the Rust examples of a doc use and the code does not define
+/// (a few come from other crates), as distinct names per doc, measured at
+/// trunk `423847c` (2026-12-28). The number only goes down: fix the examples,
+/// then lower or delete the entry. Never add a doc or raise a number.
+const UNKNOWN_API_BUDGET: &[(&str, usize)] = &[
+    ("docs/ARCHITECTURE.md", 4),
+    ("docs/BENCHMARKING.md", 2),
+    ("docs/CODING_STANDARDS.md", 7),
+    ("docs/DEDUPLICATION_POLICY.md", 1),
+    ("docs/DEVELOPMENT_WORKFLOW.md", 1),
+    ("docs/MVCC_SNAPSHOT_DESIGN.md", 2),
+    ("docs/OBSERVABILITY_PHASE5.md", 6),
+    ("docs/VECTOR_SEARCH_DESIGN.md", 3),
+    ("docs/architecture/durability-modes.md", 2),
+    ("docs/guides/hybrid-query-guide.md", 5),
+    ("docs/guides/index-persistence-guide.md", 19),
+    ("docs/guides/query-pipeline-guide.md", 3),
+    ("docs/guides/sharding-guide.md", 17),
+    ("docs/query-language-design.md", 5),
+    ("docs/vector-index-format.md", 11),
+];
+
+/// The Rust code of `text`: every line of a fence that opens with
+/// `` ```rust ``, with its 1-based line number, code only.
+fn rust_example_lines(text: &str) -> Vec<(usize, String)> {
+    let mut lines = Vec::new();
+    let mut fence: Option<bool> = None;
+    for (index, line) in text.lines().enumerate() {
+        if let Some(info) = line.trim_start().strip_prefix("```") {
+            fence = match fence {
+                Some(_) => None,
+                None => Some(info.starts_with("rust")),
+            };
+        } else if fence == Some(true) {
+            lines.push((index + 1, code_only(line)));
+        }
+    }
+    lines
+}
+
+/// `line` with its `//` comment and the contents of its string literals cut
+/// out: `f("MyLabel") // x` gives `f("")`.
+fn code_only(line: &str) -> String {
+    let mut code = String::with_capacity(line.len());
+    let mut in_string = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if in_string => {
+                chars.next();
+            }
+            '"' => {
+                in_string = !in_string;
+                code.push(c);
+            }
+            '/' if !in_string && chars.peek() == Some(&'/') => break,
+            _ if in_string => {}
+            _ => code.push(c),
+        }
+    }
+    code
+}
+
+/// Every identifier in `code`, with the byte offset where it starts.
+fn identifiers(code: &str) -> Vec<(usize, &str)> {
+    let mut found = Vec::new();
+    let mut start = None;
+    for (at, c) in code.char_indices().chain([(code.len(), ' ')]) {
+        match (c.is_ascii_alphanumeric() || c == '_', start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                if !code[from..].starts_with(|c: char| c.is_ascii_digit()) {
+                    found.push((from, &code[from..at]));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `HnswConfig` or `NodeId`: two or more capitalized parts. A one-part name
+/// such as `Session` can be an English word, so it is not checked.
+fn is_compound_type_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+        && !name.contains('_')
+        && name
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+}
+
+/// One API name that a line of example code uses.
+#[derive(Debug, PartialEq, Eq)]
+enum ApiRef<'a> {
+    /// `db.name(`: a method on the database handle.
+    DbMethod(&'a str),
+    /// `.name(`, `::name(`, or a compound type name.
+    Name(&'a str),
+}
+
+fn api_refs(code: &str) -> Vec<ApiRef<'_>> {
+    let mut refs = Vec::new();
+    let mut previous: Option<(usize, &str)> = None;
+    for (start, name) in identifiers(code) {
+        let before = &code[..start];
+        let is_call = code[start + name.len()..].starts_with('(');
+        let on_db = before.ends_with('.')
+            && previous.is_some_and(|(at, word)| word == "db" && at + 3 == start);
+        if is_call && on_db {
+            refs.push(ApiRef::DbMethod(name));
+        } else if (is_call && (before.ends_with('.') || before.ends_with("::")))
+            || is_compound_type_name(name)
+        {
+            refs.push(ApiRef::Name(name));
+        }
+        previous = Some((start, name));
+    }
+    refs
+}
+
+/// Names that a `fn`, `struct`, `enum`, `trait`, or `type` item in `code`
+/// defines.
+fn defined_names<'a>(code: &'a str, keywords: &[&str]) -> Vec<&'a str> {
+    let words = identifiers(code);
+    words
+        .windows(2)
+        .filter(|pair| keywords.contains(&pair[0].1))
+        .map(|pair| pair[1].1)
+        .collect()
+}
+
+fn collect_rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if name != "target" && name != "tests" {
+                collect_rust_sources(&path, out);
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// What the code defines: every identifier outside comments, and every
+/// function in a file that implements `AletheiaDB`.
+struct KnownApi {
+    names: std::collections::HashSet<String>,
+    db_methods: std::collections::HashSet<String>,
+}
+
+impl KnownApi {
+    fn read(root: &std::path::Path) -> Self {
+        let mut files = Vec::new();
+        for dir in ["src", "crates", "python/src", "examples", "benches"] {
+            collect_rust_sources(&root.join(dir), &mut files);
+        }
+        let mut names = std::collections::HashSet::new();
+        // `db` can be an `Arc<AletheiaDB>`.
+        let mut db_methods = std::collections::HashSet::from(["clone".to_string()]);
+        for file in files {
+            let text = fs::read_to_string(&file).expect("source file is readable");
+            let implements_db =
+                text.contains("impl AletheiaDB {") || text.contains(" for AletheiaDB {");
+            for line in text.lines() {
+                let code = &code_only(line);
+                names.extend(identifiers(code).into_iter().map(|(_, n)| n.to_string()));
+                if implements_db {
+                    db_methods.extend(defined_names(code, &["fn"]).into_iter().map(str::to_string));
+                }
+            }
+        }
+        Self { names, db_methods }
+    }
+
+    /// The distinct API names that the Rust examples of `text` use and neither
+    /// the code nor an example of `text` defines, each with its first line.
+    fn unknown_in(&self, text: &str) -> std::collections::BTreeMap<String, usize> {
+        let lines = rust_example_lines(text);
+        let local: std::collections::HashSet<&str> = lines
+            .iter()
+            .flat_map(|(_, code)| defined_names(code, &["fn", "struct", "enum", "trait", "type"]))
+            .collect();
+        let mut unknown = std::collections::BTreeMap::new();
+        for (number, code) in &lines {
+            for api in api_refs(code) {
+                let (name, known) = match api {
+                    ApiRef::DbMethod(name) => (name, self.db_methods.contains(name)),
+                    ApiRef::Name(name) => (name, self.names.contains(name)),
+                };
+                if !known && !local.contains(name) {
+                    unknown.entry(name.to_string()).or_insert(*number);
+                }
+            }
+        }
+        unknown
+    }
+}
+
+#[test]
+fn api_refs_read_calls_and_compound_types() {
+    assert_eq!(
+        api_refs("let r = db.find_similar(HnswConfig::new(4), id)?.len();"),
+        vec![
+            ApiRef::DbMethod("find_similar"),
+            ApiRef::Name("HnswConfig"),
+            ApiRef::Name("new"),
+            ApiRef::Name("len"),
+        ]
+    );
+    // A field, a free function, and a one-part type are not checked.
+    assert_eq!(api_refs("node.label; validate(Session)"), vec![]);
+    // Only the handle itself is the database.
+    assert_eq!(api_refs("other_db.open()"), vec![ApiRef::Name("open")]);
+}
+
+#[test]
+fn unknown_api_names_skip_prose_comments_and_local_items() {
+    let api = KnownApi {
+        names: ["new".to_string(), "add".to_string()].into(),
+        db_methods: ["write".to_string()].into(),
+    };
+    let text = "`gone()` in prose\n```text\nx.gone()\n```\n\
+                ```rust\nstruct MyThing;\nMyThing::new(); // x.gone()\ndb.write(\"MyLabel // x\");\n\
+                db.add();\nx.add();\nx.missing();\n```\n";
+    // `add` exists somewhere, but not on the database.
+    assert_eq!(
+        api.unknown_in(text),
+        std::collections::BTreeMap::from([("add".to_string(), 9), ("missing".to_string(), 11)])
+    );
+}
+
+/// A Rust example in a living doc must not call an API that does not exist.
+/// A renamed or removed method that a guide still teaches fails here.
+#[test]
+fn living_docs_rust_examples_name_existing_apis() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let api = KnownApi::read(root);
+    let mut budgets: std::collections::BTreeMap<&str, usize> =
+        UNKNOWN_API_BUDGET.iter().copied().collect();
+    let mut problems = Vec::new();
+    for doc in linked_docs(root) {
+        let text = fs::read_to_string(&doc).expect("linked doc is readable");
+        let shown = doc
+            .strip_prefix(root)
+            .unwrap_or(&doc)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let unknown = api.unknown_in(&text);
+        let budget = budgets.remove(shown.as_str()).unwrap_or(0);
+        if unknown.len() > budget {
+            problems.push(format!(
+                "{shown}: {} unknown API name(s), budget {budget}",
+                unknown.len()
+            ));
+            for (name, line) in unknown {
+                problems.push(format!("    line {line}: {name}"));
+            }
+        } else if unknown.len() < budget {
+            problems.push(format!(
+                "{shown}: {} unknown API name(s), budget {budget}: lower UNKNOWN_API_BUDGET",
+                unknown.len()
+            ));
+        }
+    }
+    for doc in budgets.keys() {
+        problems.push(format!(
+            "{doc}: no such living doc: delete it from UNKNOWN_API_BUDGET"
+        ));
+    }
+    assert!(
+        problems.is_empty(),
+        "Rust examples in living docs name APIs that the code does not define:\n  {}",
+        problems.join("\n  ")
+    );
+}
+
+/// The `AletheiaDB` constructors in `code` whose `Result` is used as if it
+/// were the database: the call is the whole initializer (`= ...;`) or the
+/// whole argument (`Arc::new(...)`), with no `?`, `unwrap`, or `expect`.
+fn unhandled_constructors(code: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for (start, prefix) in code.match_indices("AletheiaDB::") {
+        let name_at = start + prefix.len();
+        let name_len = code[name_at..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(code.len() - name_at);
+        let name = &code[name_at..name_at + name_len];
+        if name != "new" && name != "open" && !name.starts_with("with_") {
+            continue;
+        }
+        let mut depth = 0_usize;
+        for (at, c) in code[name_at + name_len..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth > 1 => depth -= 1,
+                ')' => {
+                    let rest = &code[name_at + name_len + at + 1..];
+                    if rest.starts_with([';', ')']) {
+                        found.push(name);
+                    }
+                    break;
+                }
+                _ if depth == 0 => break,
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn unhandled_constructors_need_a_question_mark_or_unwrap() {
+    assert_eq!(
+        unhandled_constructors("let db = AletheiaDB::new();"),
+        ["new"]
+    );
+    assert_eq!(
+        unhandled_constructors("let db = Arc::new(AletheiaDB::with_config(wal(1)));"),
+        ["with_config"]
+    );
+    for handled in [
+        "let db = AletheiaDB::new()?;",
+        "let db = Arc::new(AletheiaDB::open(path)?);",
+        "let db = AletheiaDB::new().unwrap();",
+        "match AletheiaDB::open(path) {",
+    ] {
+        assert!(unhandled_constructors(handled).is_empty(), "{handled}");
+    }
+}
+
+/// Every `AletheiaDB` constructor returns a `Result`. An example that skips
+/// it does not compile, and it is the first line that a reader copies.
+#[test]
+fn living_docs_rust_examples_handle_the_constructor_result() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut unhandled = Vec::new();
+    for doc in linked_docs(root) {
+        let text = fs::read_to_string(&doc).expect("linked doc is readable");
+        let shown = doc.strip_prefix(root).unwrap_or(&doc).display().to_string();
+        for (number, code) in rust_example_lines(&text) {
+            for name in unhandled_constructors(&code) {
+                unhandled.push(format!("{shown}:{number}: AletheiaDB::{name}"));
+            }
+        }
+    }
+    assert!(
+        unhandled.is_empty(),
+        "{} Rust example(s) in living docs use a constructor's `Result` as the \
+         database (add `?`):\n  {}",
+        unhandled.len(),
+        unhandled.join("\n  ")
+    );
+}

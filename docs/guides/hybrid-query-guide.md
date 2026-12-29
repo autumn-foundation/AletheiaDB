@@ -18,7 +18,7 @@ use aletheiadb::{AletheiaDB, PropertyMapBuilder};
 use aletheiadb::index::vector::{HnswConfig, DistanceMetric};
 
 // Create database with vector indexing
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 let config = HnswConfig::new(384, DistanceMetric::Cosine);
 db.enable_vector_index("embedding", config)?;
 ```
