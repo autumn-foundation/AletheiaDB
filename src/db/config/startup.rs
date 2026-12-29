@@ -487,6 +487,9 @@ pub(super) fn open_wal(
         max_read_lsn
     };
     seed_lsn_allocator_from_max(&wal, max_lsn);
+    if let Some(manager) = &persistence.manager {
+        manager.publish_snapshot_lsn(wal.snapshot_lsn());
+    }
     Ok((
         wal,
         StartupEntries {
@@ -829,8 +832,8 @@ impl AletheiaDB {
         self.replay_with_constraints(entries, replicated.as_ref())
     }
 
-    /// Applies a loaded manifest LSN: the LSN floor, the replication resume
-    /// point, and the tracker start.
+    /// Applies a loaded manifest LSN: the LSN floor, the WAL segments that the
+    /// log can delete, the replication resume point, and the tracker start.
     fn apply_manifest_lsn(&self, lsn: u64, tracker: Option<&Arc<PersistenceTracker>>) {
         // Issue #3420: the manifest holds the next LSN to allocate. It is a
         // second floor, for a WAL truncated below the manifest LSN.
@@ -838,6 +841,7 @@ impl AletheiaDB {
         if manifest_floor > self.wal.current_lsn() {
             self.wal.set_next_lsn(manifest_floor);
         }
+        self.wal.snapshot_lsn().set(manifest_floor);
         // Issue #3355 (Slice B): a replica resumes streaming from here.
         #[cfg(not(target_arch = "wasm32"))]
         self.startup_manifest_lsn
@@ -992,6 +996,7 @@ impl AletheiaDB {
             config.persistence.policies.clone(),
             Arc::clone(&self.persistence_thread_stopped),
             Arc::clone(&self.in_flight),
+            Arc::clone(&self.current_timestamp),
         );
         self.persistence_thread_handle = Some(handle);
     }

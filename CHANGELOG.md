@@ -38,6 +38,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A key rotation that stopped after it re-encrypted the WAL or cold storage, and
   before its end, is finished by the next open. That open could not decrypt cold
   storage, or could give new writes LSNs that were already in use.
+- **The write-ahead log no longer deletes commits that no index save holds.** It
+  kept the last `segments_to_retain` segments (10 of 64 MB by default) and deleted
+  older ones without that check. A crash after more than about 640 MB of log since
+  the last save lost the oldest commits, with no error. A database without index
+  persistence lost them also at a clean close. Every release since 0.1.0 has this
+  problem. The log now keeps a segment until a save holds its data, so it can need
+  more disk space between saves. Without index persistence it keeps everything
+  ([ADR-0090](docs/adr/0090-the-log-keeps-what-no-snapshot-holds.md)).
+- **Unique constraints stay after a key change and in a long log.**
+  `enable_encryption`, `rotate_index_keys` and `disable_encryption` lost every
+  unique constraint at the next open, and so did the deletion of old log segments.
+  If you used one of these with an earlier version, compare
+  `list_unique_constraints()` with what you expect.
+- A background index save no longer passes a commit that is durable but not yet in
+  memory. A crash at that moment lost the commit.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in

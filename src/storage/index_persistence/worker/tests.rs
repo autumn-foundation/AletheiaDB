@@ -262,3 +262,39 @@ fn a_full_string_table_does_not_stop_the_save_of_values_helper() {
         assert_eq!(value, Some(format!("distinct_value_{i}").as_str()));
     }
 }
+
+/// Recovery starts at the manifest LSN, and the log deletes segments below it.
+/// A commit that is durable but not applied yet is in no index file, so the
+/// manifest of a background save must not pass it.
+#[test]
+fn a_background_save_does_not_pass_a_commit_that_is_not_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::config::durable_config_for_data_dir(dir.path());
+    let policies = &mut config.persistence.policies;
+    policies.vector.time_interval_secs = 0;
+    policies.graph.time_interval_secs = 0;
+    policies.temporal.time_interval_secs = 0;
+    policies.strings.time_interval_secs = 0;
+    let db = crate::AletheiaDB::with_unified_config(config).unwrap();
+
+    // The middle of the first frame: no real commit registers it.
+    let unapplied = db.wal.current_lsn().0 + 1;
+    let guard = db.in_flight.register(unapplied);
+    let create = || db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    create();
+    let manager = db.persistence_manager.as_ref().unwrap();
+    let wait_for = |done: &dyn Fn(u64) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            match manager.manifest_lsn_on_disk() {
+                Some(lsn) if done(lsn) => return lsn,
+                _ if std::time::Instant::now() > deadline => panic!("no background save"),
+                _ => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    };
+    assert_eq!(wait_for(&|lsn| lsn > 0), unapplied);
+
+    drop(guard);
+    assert!(wait_for(&|lsn| lsn > unapplied) > unapplied);
+}

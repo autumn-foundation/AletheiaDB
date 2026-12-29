@@ -684,19 +684,28 @@ pub fn read_entries_from_dir_with_keyring(
 ///
 /// `keep` sees each entry one time, in file order. The entries that it refuses
 /// are released segment by segment, so the read holds one decoded segment and
-/// the kept entries, not the whole log.
+/// the kept entries, not the whole log. `on_segment` gets the id and all the
+/// entries of each segment, before `keep` sees them.
 pub(crate) fn read_kept_entries_from_dir(
     wal_dir: &Path,
     keyring: Option<&crate::encryption::wal_encryption::WalKeyring>,
     tolerate_torn_tail: bool,
     keep: impl FnMut(&WalEntry) -> bool,
+    on_segment: impl FnMut(u64, &[WalEntry]) -> Result<()>,
 ) -> Result<Vec<WalEntry>> {
     let source = match keyring {
         Some(k) => WalCipherSource::Keyring(k),
         None => WalCipherSource::None,
     };
-    read_entries_from_dir_filtered(wal_dir, LSN::initial(), &source, tolerate_torn_tail, keep)
-        .map(|(entries, _raw_labels)| entries)
+    read_entries_from_dir_filtered(
+        wal_dir,
+        LSN::initial(),
+        &source,
+        tolerate_torn_tail,
+        keep,
+        on_segment,
+    )
+    .map(|(entries, _raw_labels)| entries)
 }
 
 fn read_entries_from_dir_with_source(
@@ -718,7 +727,14 @@ fn read_entries_from_dir_with_source_flagged(
     source: &WalCipherSource<'_>,
     tolerate_torn_tail: bool,
 ) -> Result<(Vec<WalEntry>, bool)> {
-    read_entries_from_dir_filtered(wal_dir, start_lsn, source, tolerate_torn_tail, |_| true)
+    read_entries_from_dir_filtered(
+        wal_dir,
+        start_lsn,
+        source,
+        tolerate_torn_tail,
+        |_| true,
+        |_, _| Ok(()),
+    )
 }
 
 /// The directory read behind every variant above. Returns the entries that
@@ -729,6 +745,7 @@ fn read_entries_from_dir_filtered(
     source: &WalCipherSource<'_>,
     tolerate_torn_tail: bool,
     mut keep: impl FnMut(&WalEntry) -> bool,
+    mut on_segment: impl FnMut(u64, &[WalEntry]) -> Result<()>,
 ) -> Result<(Vec<WalEntry>, bool)> {
     let mut entries = Vec::new();
     let mut any_raw_labels = false;
@@ -737,11 +754,12 @@ fn read_entries_from_dir_filtered(
     // only when the caller's recovery policy leaves tolerance on.
     let segment_paths = sorted_segment_paths(wal_dir);
     let last_idx = segment_paths.len().saturating_sub(1);
-    for (i, (_, path)) in segment_paths.iter().enumerate() {
+    for (i, (id, path)) in segment_paths.iter().enumerate() {
         let segment_tolerates = tolerate_torn_tail && i == last_idx;
         let (segment_entries, segment_raw_labels) =
             read_segment_with_cipher_tolerant_flagged(path, start_lsn, source, segment_tolerates)?;
         any_raw_labels |= segment_raw_labels;
+        on_segment(*id, &segment_entries)?;
         entries.extend(segment_entries.into_iter().filter(&mut keep));
     }
 
@@ -758,7 +776,7 @@ fn read_entries_from_dir_filtered(
 /// Shared between the recovery read path ([`read_entries_from_dir_with_cipher`])
 /// and the LSN seeding scan ([`max_lsn_in_dir`]). An unreadable directory
 /// yields an empty list, matching the historical behavior of the read path.
-fn sorted_segment_paths(wal_dir: &Path) -> Vec<(u64, std::path::PathBuf)> {
+pub(super) fn sorted_segment_paths(wal_dir: &Path) -> Vec<(u64, std::path::PathBuf)> {
     // ⚡ Bolt Optimization: Pre-allocate space for WAL segment paths to prevent
     // small heap reallocations when reading directories.
     let mut segments = Vec::with_capacity(16);

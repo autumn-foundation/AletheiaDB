@@ -284,7 +284,7 @@ impl AletheiaDB {
         db.restore_vector_index_configs(&payload.vector_indexes);
 
         // Keep the temp dir alive for the lifetime of the ephemeral DB.
-        db._tempdir = Some(tmp);
+        db.own_tempdir(tmp);
         Ok(db)
     }
 

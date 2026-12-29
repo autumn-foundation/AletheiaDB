@@ -206,18 +206,10 @@ impl AletheiaDB {
             // NOT reintroduce a lost write, and snapshot entries with
             // `lsn >= manifest_lsn` are harmless (replay is idempotent). We do NOT
             // re-read the frontier or `in_flight.min()` after releasing the lock.
-            let manifest_lsn = {
-                let _ts =
-                    self.current_timestamp
-                        .lock()
-                        .map_err(|_| StorageError::InconsistentState {
-                            reason: "current_timestamp lock poisoned during persist_indexes"
-                                .to_string(),
-                        })?;
-                let frontier = self.wal.current_lsn().0;
-                let watermark = self.in_flight.min().unwrap_or(frontier);
-                tracker.map_or(watermark, |t| t.lsn_to_record(watermark))
-            }; // current_timestamp released here — clones run WITHOUT the class-1 lock
+            let watermark = self
+                .in_flight
+                .applied_watermark(&self.current_timestamp, &self.wal)?;
+            let manifest_lsn = tracker.map_or(watermark, |t| t.lsn_to_record(watermark));
 
             // Now take the coherent in-memory snapshot WITHOUT holding
             // `current_timestamp`, so the graph and temporal indexes cannot observe

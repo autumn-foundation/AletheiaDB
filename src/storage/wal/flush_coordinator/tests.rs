@@ -475,6 +475,7 @@ fn test_cleanup_old_segments() {
     config.segments_to_retain = 2; // Retain 2 previous + 1 current = 3 total
 
     let coordinator = FlushCoordinator::new(config).unwrap();
+    coordinator.snapshot_lsn().set(LSN(u64::MAX));
 
     // Create segments 1..10
     // Each flush creates a new segment because data (100) > size (50)
@@ -735,6 +736,7 @@ fn test_cleanup_removes_meta_files() {
     config.segments_to_retain = 1;
 
     let coordinator = FlushCoordinator::new(config).unwrap();
+    coordinator.snapshot_lsn().set(LSN(u64::MAX));
 
     // Create multiple segments to trigger cleanup
     for i in 1..=50 {
@@ -1433,4 +1435,84 @@ fn a_new_segment_fsyncs_the_wal_directory() {
         .flush(vec![create_test_entry(2, b"two")], true)
         .unwrap();
     assert_eq!(take(), vec![], "an open segment needs no second fsync");
+}
+
+/// Flushes one entry per segment, with LSNs `lsns`.
+fn one_segment_each(coordinator: &FlushCoordinator, lsns: std::ops::RangeInclusive<u64>) {
+    for lsn in lsns {
+        let entry = create_test_entry(lsn, &[0; 100]);
+        coordinator.flush(vec![entry], true).unwrap();
+    }
+}
+
+fn declare_entry(lsn: u64) -> PendingEntry {
+    let operation = WalOperation::DeclareUniqueConstraint {
+        label: crate::core::GLOBAL_INTERNER
+            .intern("CoordinatorTest")
+            .unwrap(),
+        property: crate::core::GLOBAL_INTERNER.intern("email").unwrap(),
+    };
+    let mut data = Vec::new();
+    serialize_operation_into(
+        LSN(lsn),
+        crate::core::temporal::Timestamp::from(1),
+        &operation,
+        &mut data,
+    )
+    .unwrap();
+    PendingEntry::new_async(LSN(lsn), data)
+}
+
+fn small_coordinator(dir: &Path) -> FlushCoordinator {
+    let mut config = FlushCoordinatorConfig::new(dir);
+    config.segment_size = 50;
+    config.segments_to_retain = 2;
+    FlushCoordinator::new(config).unwrap()
+}
+
+fn segment_ids(coordinator: &FlushCoordinator) -> Vec<u64> {
+    let segments = coordinator.list_segments_with_metadata();
+    segments.into_iter().map(|(id, _)| id).collect()
+}
+
+#[test]
+fn cleanup_keeps_what_no_snapshot_holds() {
+    let dir = tempdir().unwrap();
+    let coordinator = small_coordinator(dir.path());
+    one_segment_each(&coordinator, 1..=10);
+    assert_eq!(segment_ids(&coordinator), Vec::from_iter(1..=10));
+
+    coordinator.snapshot_lsn().set(LSN(4));
+    one_segment_each(&coordinator, 11..=11);
+    assert_eq!(segment_ids(&coordinator), Vec::from_iter(4..=11));
+}
+
+/// The feed must not offer LSNs from before a gap, or a replica would wait for
+/// entries that are gone.
+#[test]
+fn a_kept_constraint_segment_does_not_count_for_replication() {
+    let dir = tempdir().unwrap();
+    let coordinator = small_coordinator(dir.path());
+    coordinator.flush(vec![declare_entry(1)], true).unwrap();
+    one_segment_each(&coordinator, 2..=6);
+    coordinator.snapshot_lsn().set(LSN(6));
+    one_segment_each(&coordinator, 7..=7);
+
+    assert_eq!(segment_ids(&coordinator), [1, 5, 6, 7]);
+    assert_eq!(coordinator.get_min_lsn(), Some(LSN(1)));
+    assert_eq!(coordinator.get_replication_min_lsn(), Some(LSN(5)));
+}
+
+/// A power loss can leave a metadata file with only zeros in it.
+#[test]
+fn cleanup_keeps_a_segment_with_empty_metadata() {
+    let dir = tempdir().unwrap();
+    let coordinator = small_coordinator(dir.path());
+    one_segment_each(&coordinator, 1..=5);
+    std::fs::write(coordinator.segment_meta_path(1), [0; 24]).unwrap();
+    coordinator.snapshot_lsn().set(LSN(3));
+    one_segment_each(&coordinator, 6..=6);
+
+    assert!(coordinator.segment_path(1).exists());
+    assert!(!coordinator.segment_path(2).exists());
 }

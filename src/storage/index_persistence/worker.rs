@@ -58,6 +58,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 
+use crate::core::commit_clock::CommitClock;
 use crate::index::temporal::TemporalIndexes;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
@@ -69,8 +70,8 @@ use super::formats::{
     TemporalAdjacencyIndexManifestEntry,
 };
 use super::operations::{
-    persist_all_indexes, persist_graph_index, persist_string_interner, persist_temporal_index,
-    persist_vector_indexes,
+    persist_all_indexes_at_lsn, persist_graph_index, persist_string_interner,
+    persist_temporal_index, persist_vector_indexes,
 };
 use super::tracker::PersistenceTracker;
 
@@ -355,6 +356,7 @@ pub(crate) fn spawn_background_persistence_thread(
     policies: PersistencePolicies,
     stopped_flag: Arc<AtomicBool>,
     in_flight: Arc<crate::api::transaction::write::InFlightLsns>,
+    clock: Arc<CommitClock>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         // Wrap entire thread in panic handler to prevent silent failures
@@ -392,7 +394,16 @@ pub(crate) fn spawn_background_persistence_thread(
                 // This ensures the manifest records a conservative LSN that is guaranteed
                 // to be consistent with what gets written to disk, preventing data loss
                 // during recovery if concurrent writes happen during persistence.
-                let snapshot_lsn = tracker.lsn_to_record(wal.current_lsn().0);
+                // A commit that is durable but not applied yet is in no index file,
+                // so the LSN must not pass it.
+                let watermark = match in_flight.applied_watermark(&clock, &wal) {
+                    Ok(lsn) => lsn,
+                    Err(e) => {
+                        crate::storage::wal::log_wal_diagnostic(&e.to_string());
+                        continue;
+                    }
+                };
+                let snapshot_lsn = tracker.lsn_to_record(watermark);
 
                 // Check vector index policy
                 let vector_mutations = tracker.get_vector_mutations();
@@ -482,13 +493,19 @@ pub(crate) fn spawn_background_persistence_thread(
                 crate::storage::wal::log_wal_diagnostic(&e.to_string());
                 return;
             }
-            report_shutdown_persist(persist_all_indexes(
-                &current,
-                &historical,
-                &temporal_indexes,
-                &wal,
-                &manager,
-                &tracker,
+            // A transaction can outlive the database handle, so a commit can be
+            // in flight here too.
+            report_shutdown_persist(in_flight.applied_watermark(&clock, &wal).and_then(
+                |watermark| {
+                    persist_all_indexes_at_lsn(
+                        &current,
+                        &historical,
+                        &temporal_indexes,
+                        &manager,
+                        &tracker,
+                        tracker.lsn_to_record(watermark),
+                    )
+                },
             ));
         }));
 
