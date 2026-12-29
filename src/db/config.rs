@@ -470,8 +470,14 @@ impl AletheiaDB {
             .wal_dir(tempdir.path().join("wal"))
             .build();
         let mut db = Self::with_full_config(AnchorConfig::default(), wal_config)?;
-        db._tempdir = Some(tempdir);
+        db.own_tempdir(tempdir);
         Ok(db)
+    }
+
+    /// Makes this database own the temporary directory that it lives in.
+    pub(crate) fn own_tempdir(&mut self, tempdir: tempfile::TempDir) {
+        self.wal.never_recovered();
+        self._tempdir = Some(tempdir);
     }
 
     /// Open a database honouring the `ALETHEIADB_CONFIG` and `ALETHEIADB_DATA_DIR`
@@ -613,7 +619,7 @@ impl AletheiaDB {
             .wal_dir(tempdir.path().join("wal"))
             .build();
         let mut db = Self::with_full_config(config, wal_config)?;
-        db._tempdir = Some(tempdir);
+        db.own_tempdir(tempdir);
         Ok(db)
     }
 

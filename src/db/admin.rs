@@ -13,7 +13,7 @@ use crate::storage::current::CurrentStorage;
 use crate::storage::historical::{HistoricalStats, HistoricalStorage};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::index_persistence::operations::{
-    persist_graph_index_from_snapshot, persist_temporal_adjacency_index,
+    copy_state, persist_graph_index_from_snapshot, persist_temporal_adjacency_index,
     persist_temporal_index_from_snapshot, persist_vector_indexes,
 };
 use parking_lot::RwLock;
@@ -167,6 +167,7 @@ impl AletheiaDB {
             }
 
             let tracker = self.persistence_tracker.as_ref();
+            let _saves = manager.lock_saves();
 
             // ── Coherence barrier (lost-write persist race fix) ─────────────────
             //
@@ -206,41 +207,24 @@ impl AletheiaDB {
             // NOT reintroduce a lost write, and snapshot entries with
             // `lsn >= manifest_lsn` are harmless (replay is idempotent). We do NOT
             // re-read the frontier or `in_flight.min()` after releasing the lock.
-            let manifest_lsn = {
-                let _ts =
-                    self.current_timestamp
-                        .lock()
-                        .map_err(|_| StorageError::InconsistentState {
-                            reason: "current_timestamp lock poisoned during persist_indexes"
-                                .to_string(),
-                        })?;
-                let frontier = self.wal.current_lsn().0;
-                let watermark = self.in_flight.min().unwrap_or(frontier);
-                tracker.map_or(watermark, |t| t.lsn_to_record(watermark))
-            }; // current_timestamp released here — clones run WITHOUT the class-1 lock
+            let watermark = self
+                .in_flight
+                .applied_watermark(&self.current_timestamp, &self.wal)?;
+            let manifest_lsn = tracker.map_or(watermark, |t| t.lsn_to_record(watermark));
 
             // Now take the coherent in-memory snapshot WITHOUT holding
             // `current_timestamp`, so the graph and temporal indexes cannot observe
             // different instants (the pre-fix torn snapshot could restore e.g. 85
-            // graph nodes against 86 temporal versions). We mirror the PROVEN
-            // backup.rs lock order EXACTLY — `historical.read()` THEN
-            // `current.snapshot_lock.write()` — which is consistent with the commit
-            // path's `historical.write()` → `snapshot_lock.read()` ordering, so no
-            // AB-BA inversion. Locks are released BEFORE any disk I/O; serialization
-            // below runs OFF-LOCK from the immutable snapshots, like checkpoint /
-            // backup.
-            let hist = self.historical.read();
-            // Issue #3799: a failed apply sets the fence under
-            // `historical.write()`, so this check sees every such failure
-            // that this snapshot could contain.
-            self.in_flight.check_not_diverged("persist indexes")?;
-            let current_snapshot = {
-                let _snap_lock = self.current.snapshot_lock.write();
-                self.current
-                    .create_snapshot(crate::storage::wal::LSN(manifest_lsn))
-            };
-            let historical_snapshot = hist.create_snapshot(crate::storage::wal::LSN(manifest_lsn));
-            drop(hist);
+            // graph nodes against 86 temporal versions). `copy_state` releases its
+            // locks BEFORE any conversion and disk I/O.
+            let copy = copy_state(
+                &self.current,
+                &self.historical,
+                tracker.map(AsRef::as_ref),
+                manifest_lsn,
+                (true, true),
+                || self.in_flight.check_not_diverged("persist indexes"),
+            )?;
 
             // String interner must be saved first (dependency for all others).
             // Update the string LSN tracker to manifest_lsn BEFORE calculating
@@ -262,7 +246,9 @@ impl AletheiaDB {
             }
 
             // Graph index from the COHERENT current snapshot (off-lock).
-            persist_graph_index_from_snapshot(&current_snapshot, manager, tracker, manifest_lsn)?;
+            if let Some(graph) = &copy.graph {
+                persist_graph_index_from_snapshot(graph, manager, tracker, manifest_lsn)?;
+            }
 
             if let Some(tracker) = tracker {
                 // NOTE (v1 scope, F7 follow-up): vector indexes are persisted from
@@ -280,12 +266,15 @@ impl AletheiaDB {
                 self.in_flight.check_not_diverged("persist indexes")?;
                 persist_vector_indexes(&self.current, manager, Some(tracker), manifest_lsn)?;
                 // Temporal index from the COHERENT historical snapshot (off-lock).
-                persist_temporal_index_from_snapshot(
-                    &historical_snapshot,
-                    manager,
-                    tracker,
-                    manifest_lsn,
-                )?;
+                if let Some(history) = &copy.history {
+                    persist_temporal_index_from_snapshot(
+                        history,
+                        &self.historical,
+                        manager,
+                        tracker,
+                        manifest_lsn,
+                    )?;
+                }
             }
 
             // Persist the temporal-adjacency index too, so a manual force-persist

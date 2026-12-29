@@ -2279,7 +2279,8 @@ impl ConcurrentWalSystem {
     ///
     /// Same recovery policy as [`read_from`](Self::read_from). `keep` sees
     /// each entry one time, in file order, and the refused entries are released
-    /// segment by segment.
+    /// segment by segment. Startup calls this once, before the first write: it
+    /// also takes over the segments of earlier processes.
     pub(crate) fn read_kept(
         &self,
         keep: impl FnMut(&super::WalEntry) -> bool,
@@ -2290,7 +2291,20 @@ impl ConcurrentWalSystem {
             keyring_guard.as_ref().map(|k| k.as_ref()),
             self.tolerate_torn_tail,
             keep,
+            |id, entries| self.coordinator.adopt_segment(id, entries),
         )
+    }
+
+    /// The manifest LSN that decides which segments the log can delete.
+    pub(crate) fn snapshot_lsn(&self) -> &Arc<super::retention::SnapshotLsn> {
+        self.coordinator.snapshot_lsn()
+    }
+
+    /// Let the log delete each sealed segment past `segments_to_retain`.
+    ///
+    /// For a database in a temporary directory, which nothing opens again.
+    pub(crate) fn never_recovered(&self) {
+        self.snapshot_lsn().set(LSN(u64::MAX));
     }
 
     /// Shutdown the WAL system gracefully.
