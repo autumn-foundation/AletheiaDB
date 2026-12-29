@@ -543,7 +543,7 @@
 <a href=#543 id=543 data-nosnippet>543</a>        <span class="kw">let </span>db_results = <span class="kw">if </span><span class="self">self</span>.db.has_vector_index(property) {
 <a href=#544 id=544 data-nosnippet>544</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>((vt, <span class="kw">_</span>)) = <span class="self">self</span>.base_time {
 <a href=#545 id=545 data-nosnippet>545</a>                <span class="comment">// Temporal vector search does not support predicates, so we over-fetch and filter
-<a href=#546 id=546 data-nosnippet>546</a>                </span><span class="kw">let </span>fetch_k = k + exclude_ids.len();
+<a href=#546 id=546 data-nosnippet>546</a>                </span><span class="kw">let </span>fetch_k = k.saturating_add(exclude_ids.len());
 <a href=#547 id=547 data-nosnippet>547</a>                <span class="kw">let </span>results = <span class="self">self
 <a href=#548 id=548 data-nosnippet>548</a>                    </span>.db
 <a href=#549 id=549 data-nosnippet>549</a>                    .find_similar_as_of_in(property, vector, fetch_k, vt)<span class="question-mark">?</span>;

@@ -143,7 +143,7 @@
 <a href=#143 id=143 data-nosnippet>143</a>                    <span class="kw">return </span>anchor.search(query, k);
 <a href=#144 id=144 data-nosnippet>144</a>                }
 <a href=#145 id=145 data-nosnippet>145</a>                <span class="comment">// Ask for more: the filter can skip some anchor hits.
-<a href=#146 id=146 data-nosnippet>146</a>                </span><span class="kw">let </span>search_k = k.saturating_mul(<span class="number">2</span>).max(k + <span class="number">10</span>);
+<a href=#146 id=146 data-nosnippet>146</a>                </span><span class="kw">let </span>search_k = k.saturating_mul(<span class="number">2</span>).max(k.saturating_add(<span class="number">10</span>));
 <a href=#147 id=147 data-nosnippet>147</a>                <span class="kw">let </span><span class="kw-2">mut </span>hits = <span class="kw">match </span>added {
 <a href=#148 id=148 data-nosnippet>148</a>                    <span class="prelude-val">Some</span>(added) =&gt; added.search(query, search_k)<span class="question-mark">?</span>,
 <a href=#149 id=149 data-nosnippet>149</a>                    <span class="prelude-val">None </span>=&gt; Vec::new(),

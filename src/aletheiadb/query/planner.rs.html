@@ -963,464 +963,470 @@
 <a href=#963 id=963 data-nosnippet>963</a>            ScanOp::EdgeScan {
 <a href=#964 id=964 data-nosnippet>964</a>                edge_type,
 <a href=#965 id=965 data-nosnippet>965</a>                estimated_rows,
-<a href=#966 id=966 data-nosnippet>966</a>            } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::EdgeScan {
-<a href=#967 id=967 data-nosnippet>967</a>                edge_type: edge_type.clone(),
-<a href=#968 id=968 data-nosnippet>968</a>                estimated_rows: estimated_rows.unwrap_or(DEFAULT_SCAN_ESTIMATED_ROWS),
-<a href=#969 id=969 data-nosnippet>969</a>            }),
-<a href=#970 id=970 data-nosnippet>970</a>
-<a href=#971 id=971 data-nosnippet>971</a>            ScanOp::VectorSearch {
-<a href=#972 id=972 data-nosnippet>972</a>                embedding,
-<a href=#973 id=973 data-nosnippet>973</a>                k,
-<a href=#974 id=974 data-nosnippet>974</a>                label_filter,
-<a href=#975 id=975 data-nosnippet>975</a>                metric,
-<a href=#976 id=976 data-nosnippet>976</a>                property_key,
-<a href=#977 id=977 data-nosnippet>977</a>            } =&gt; {
-<a href=#978 id=978 data-nosnippet>978</a>                <span class="kw">let </span>property = <span class="self">self</span>.validate_vector_index(property_key.as_deref())<span class="question-mark">?</span>;
-<a href=#979 id=979 data-nosnippet>979</a>                <span class="kw">let </span>as_of = temporal.as_ref().and_then(|ctx| ctx.as_of_tuple());
-<a href=#980 id=980 data-nosnippet>980</a>
-<a href=#981 id=981 data-nosnippet>981</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(metric) = <span class="kw-2">*</span>metric
-<a href=#982 id=982 data-nosnippet>982</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(config) = <span class="self">self</span>.search_index_config(<span class="kw-2">&amp;</span>property, as_of.is_some())
-<a href=#983 id=983 data-nosnippet>983</a>                    &amp;&amp; index_metric(<span class="kw-2">&amp;</span>config) != <span class="prelude-val">Some</span>(metric)
-<a href=#984 id=984 data-nosnippet>984</a>                {
-<a href=#985 id=985 data-nosnippet>985</a>                    <span class="kw">return </span><span class="self">self</span>.exact_vector_search(
-<a href=#986 id=986 data-nosnippet>986</a>                        scan,
-<a href=#987 id=987 data-nosnippet>987</a>                        <span class="prelude-val">Some</span>(metric),
-<a href=#988 id=988 data-nosnippet>988</a>                        <span class="kw-2">&amp;</span>config,
-<a href=#989 id=989 data-nosnippet>989</a>                        property,
-<a href=#990 id=990 data-nosnippet>990</a>                        temporal,
-<a href=#991 id=991 data-nosnippet>991</a>                    );
-<a href=#992 id=992 data-nosnippet>992</a>                }
-<a href=#993 id=993 data-nosnippet>993</a>
-<a href=#994 id=994 data-nosnippet>994</a>                <span class="comment">// The temporal vector index would count nodes of other labels
-<a href=#995 id=995 data-nosnippet>995</a>                // toward `k`.
-<a href=#996 id=996 data-nosnippet>996</a>                </span><span class="kw">if </span>label_filter.is_some()
-<a href=#997 id=997 data-nosnippet>997</a>                    &amp;&amp; as_of.is_some()
-<a href=#998 id=998 data-nosnippet>998</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(config) = <span class="self">self
-<a href=#999 id=999 data-nosnippet>999</a>                        </span>.search_index_config(<span class="kw-2">&amp;</span>property, <span class="bool-val">true</span>)
-<a href=#1000 id=1000 data-nosnippet>1000</a>                        .or_else(|| <span class="self">self</span>.search_index_config(<span class="kw-2">&amp;</span>property, <span class="bool-val">false</span>))
-<a href=#1001 id=1001 data-nosnippet>1001</a>                {
-<a href=#1002 id=1002 data-nosnippet>1002</a>                    <span class="kw">let </span>metric = metric.or_else(|| index_metric(<span class="kw-2">&amp;</span>config));
-<a href=#1003 id=1003 data-nosnippet>1003</a>                    <span class="kw">return </span><span class="self">self</span>.exact_vector_search(scan, metric, <span class="kw-2">&amp;</span>config, property, temporal);
-<a href=#1004 id=1004 data-nosnippet>1004</a>                }
-<a href=#1005 id=1005 data-nosnippet>1005</a>
-<a href=#1006 id=1006 data-nosnippet>1006</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>((<span class="kw">_</span>, tx_time)) = as_of {
-<a href=#1007 id=1007 data-nosnippet>1007</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(PhysicalOp::TemporalVectorSearch {
-<a href=#1008 id=1008 data-nosnippet>1008</a>                        embedding: embedding.clone(),
-<a href=#1009 id=1009 data-nosnippet>1009</a>                        k: <span class="kw-2">*</span>k,
-<a href=#1010 id=1010 data-nosnippet>1010</a>                        timestamp: tx_time,
-<a href=#1011 id=1011 data-nosnippet>1011</a>                        property_key: property_key.clone(),
-<a href=#1012 id=1012 data-nosnippet>1012</a>                    });
-<a href=#1013 id=1013 data-nosnippet>1013</a>                }
-<a href=#1014 id=1014 data-nosnippet>1014</a>                <span class="prelude-val">Ok</span>(PhysicalOp::HnswSearch {
-<a href=#1015 id=1015 data-nosnippet>1015</a>                    embedding: embedding.clone(),
-<a href=#1016 id=1016 data-nosnippet>1016</a>                    k: <span class="kw-2">*</span>k,
-<a href=#1017 id=1017 data-nosnippet>1017</a>                    label_filter: label_filter.clone(),
-<a href=#1018 id=1018 data-nosnippet>1018</a>                    property_key: <span class="prelude-val">Some</span>(property),
-<a href=#1019 id=1019 data-nosnippet>1019</a>                })
-<a href=#1020 id=1020 data-nosnippet>1020</a>            }
-<a href=#1021 id=1021 data-nosnippet>1021</a>
-<a href=#1022 id=1022 data-nosnippet>1022</a>            ScanOp::TemporalNodeLookup {
-<a href=#1023 id=1023 data-nosnippet>1023</a>                node_ids,
-<a href=#1024 id=1024 data-nosnippet>1024</a>                valid_time,
-<a href=#1025 id=1025 data-nosnippet>1025</a>                transaction_time,
-<a href=#1026 id=1026 data-nosnippet>1026</a>            } =&gt; {
-<a href=#1027 id=1027 data-nosnippet>1027</a>                <span class="kw">let </span>use_batch = <span class="self">self
-<a href=#1028 id=1028 data-nosnippet>1028</a>                    </span>.cost_model
-<a href=#1029 id=1029 data-nosnippet>1029</a>                    .should_use_batch_temporal_lookup(node_ids.len());
-<a href=#1030 id=1030 data-nosnippet>1030</a>                <span class="prelude-val">Ok</span>(PhysicalOp::TemporalNodeLookup {
-<a href=#1031 id=1031 data-nosnippet>1031</a>                    node_ids: node_ids.clone(),
-<a href=#1032 id=1032 data-nosnippet>1032</a>                    valid_time: <span class="kw-2">*</span>valid_time,
-<a href=#1033 id=1033 data-nosnippet>1033</a>                    transaction_time: <span class="kw-2">*</span>transaction_time,
-<a href=#1034 id=1034 data-nosnippet>1034</a>                    use_batch,
-<a href=#1035 id=1035 data-nosnippet>1035</a>                })
-<a href=#1036 id=1036 data-nosnippet>1036</a>            }
-<a href=#1037 id=1037 data-nosnippet>1037</a>
-<a href=#1038 id=1038 data-nosnippet>1038</a>            ScanOp::TemporalVectorSearch {
-<a href=#1039 id=1039 data-nosnippet>1039</a>                embedding,
-<a href=#1040 id=1040 data-nosnippet>1040</a>                k,
-<a href=#1041 id=1041 data-nosnippet>1041</a>                timestamp,
-<a href=#1042 id=1042 data-nosnippet>1042</a>                property_key,
-<a href=#1043 id=1043 data-nosnippet>1043</a>            } =&gt; {
-<a href=#1044 id=1044 data-nosnippet>1044</a>                <span class="self">self</span>.validate_vector_index(property_key.as_deref())<span class="question-mark">?</span>;
-<a href=#1045 id=1045 data-nosnippet>1045</a>
-<a href=#1046 id=1046 data-nosnippet>1046</a>                <span class="prelude-val">Ok</span>(PhysicalOp::TemporalVectorSearch {
-<a href=#1047 id=1047 data-nosnippet>1047</a>                    embedding: embedding.clone(),
-<a href=#1048 id=1048 data-nosnippet>1048</a>                    k: <span class="kw-2">*</span>k,
-<a href=#1049 id=1049 data-nosnippet>1049</a>                    timestamp: <span class="kw-2">*</span>timestamp,
-<a href=#1050 id=1050 data-nosnippet>1050</a>                    property_key: property_key.clone(),
-<a href=#1051 id=1051 data-nosnippet>1051</a>                })
-<a href=#1052 id=1052 data-nosnippet>1052</a>            }
-<a href=#1053 id=1053 data-nosnippet>1053</a>            ScanOp::SimilarToNode {
-<a href=#1054 id=1054 data-nosnippet>1054</a>                source_node,
-<a href=#1055 id=1055 data-nosnippet>1055</a>                property_key,
-<a href=#1056 id=1056 data-nosnippet>1056</a>                k,
-<a href=#1057 id=1057 data-nosnippet>1057</a>                label_filter,
-<a href=#1058 id=1058 data-nosnippet>1058</a>            } =&gt; {
-<a href=#1059 id=1059 data-nosnippet>1059</a>                <span class="self">self</span>.validate_vector_index(<span class="prelude-val">Some</span>(property_key))<span class="question-mark">?</span>;
-<a href=#1060 id=1060 data-nosnippet>1060</a>
-<a href=#1061 id=1061 data-nosnippet>1061</a>                <span class="prelude-val">Ok</span>(PhysicalOp::SimilarToNode {
-<a href=#1062 id=1062 data-nosnippet>1062</a>                    source_node: <span class="kw-2">*</span>source_node,
-<a href=#1063 id=1063 data-nosnippet>1063</a>                    property_key: property_key.clone(),
-<a href=#1064 id=1064 data-nosnippet>1064</a>                    k: <span class="kw-2">*</span>k,
-<a href=#1065 id=1065 data-nosnippet>1065</a>                    label_filter: label_filter.clone(),
-<a href=#1066 id=1066 data-nosnippet>1066</a>                })
-<a href=#1067 id=1067 data-nosnippet>1067</a>            }
-<a href=#1068 id=1068 data-nosnippet>1068</a>
-<a href=#1069 id=1069 data-nosnippet>1069</a>            ScanOp::PropertyScan { label, key, value } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::PropertyScan {
-<a href=#1070 id=1070 data-nosnippet>1070</a>                label: label.clone(),
-<a href=#1071 id=1071 data-nosnippet>1071</a>                key: key.clone(),
-<a href=#1072 id=1072 data-nosnippet>1072</a>                value: value.clone(),
-<a href=#1073 id=1073 data-nosnippet>1073</a>                <span class="comment">// Property scans are selective - assume a small fraction of label's rows
-<a href=#1074 id=1074 data-nosnippet>1074</a>                </span>estimated_rows: DEFAULT_PROPERTY_SCAN_ROWS,
-<a href=#1075 id=1075 data-nosnippet>1075</a>            }),
-<a href=#1076 id=1076 data-nosnippet>1076</a>        }
-<a href=#1077 id=1077 data-nosnippet>1077</a>    }
-<a href=#1078 id=1078 data-nosnippet>1078</a>
-<a href=#1079 id=1079 data-nosnippet>1079</a>    <span class="doccomment">/// Read a filtered label scan or equality scan through an ordered index,
-<a href=#1080 id=1080 data-nosnippet>1080</a>    /// if one answers a range of the `WHERE` with fewer rows (see
-<a href=#1081 id=1081 data-nosnippet>1081</a>    /// [`index_range`]).
-<a href=#1082 id=1082 data-nosnippet>1082</a>    </span><span class="kw">fn </span>range_scan(
-<a href=#1083 id=1083 data-nosnippet>1083</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1084 id=1084 data-nosnippet>1084</a>        op: <span class="kw-2">&amp;</span>UnaryOp,
-<a href=#1085 id=1085 data-nosnippet>1085</a>        input: <span class="kw-2">&amp;</span>LogicalOp,
-<a href=#1086 id=1086 data-nosnippet>1086</a>        temporal: <span class="kw-2">&amp;</span><span class="prelude-ty">Option</span>&lt;TemporalContext&gt;,
-<a href=#1087 id=1087 data-nosnippet>1087</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PhysicalOp&gt;&gt; {
-<a href=#1088 id=1088 data-nosnippet>1088</a>        <span class="kw">let </span>UnaryOp::Filter(predicate) = op <span class="kw">else </span>{
-<a href=#1089 id=1089 data-nosnippet>1089</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#1090 id=1090 data-nosnippet>1090</a>        };
-<a href=#1091 id=1091 data-nosnippet>1091</a>        <span class="comment">// The index holds current values only.
-<a href=#1092 id=1092 data-nosnippet>1092</a>        </span><span class="kw">if </span>!<span class="self">self</span>.storage.has_ordered_property_indexes() || read_time(temporal.as_ref())<span class="question-mark">?</span>.is_some() {
-<a href=#1093 id=1093 data-nosnippet>1093</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#1094 id=1094 data-nosnippet>1094</a>        }
-<a href=#1095 id=1095 data-nosnippet>1095</a>        <span class="kw">let </span>(label, choice, predicate) = <span class="kw">match </span>input {
-<a href=#1096 id=1096 data-nosnippet>1096</a>            LogicalOp::Scan(ScanOp::NodeScan {
-<a href=#1097 id=1097 data-nosnippet>1097</a>                label: <span class="prelude-val">Some</span>(label), ..
-<a href=#1098 id=1098 data-nosnippet>1098</a>            }) =&gt; {
-<a href=#1099 id=1099 data-nosnippet>1099</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(choice) =
-<a href=#1100 id=1100 data-nosnippet>1100</a>                    index_range::range_for_label_scan(<span class="kw-2">&amp;</span><span class="self">self</span>.storage, label, predicate)
-<a href=#1101 id=1101 data-nosnippet>1101</a>                <span class="kw">else </span>{
-<a href=#1102 id=1102 data-nosnippet>1102</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#1103 id=1103 data-nosnippet>1103</a>                };
-<a href=#1104 id=1104 data-nosnippet>1104</a>                (label, choice, predicate.clone())
-<a href=#1105 id=1105 data-nosnippet>1105</a>            }
-<a href=#1106 id=1106 data-nosnippet>1106</a>            LogicalOp::Scan(ScanOp::PropertyScan { label, key, value }) =&gt; {
-<a href=#1107 id=1107 data-nosnippet>1107</a>                <span class="comment">// The best equality of the `WHERE`, and what its index returns.
-<a href=#1108 id=1108 data-nosnippet>1108</a>                </span><span class="kw">let </span>equality_rows = std::iter::once((key, value))
-<a href=#1109 id=1109 data-nosnippet>1109</a>                    .chain(index_choice::equalities(predicate))
-<a href=#1110 id=1110 data-nosnippet>1110</a>                    .filter_map(|(key, value)| <span class="self">self</span>.indexed_rows(label, key, value))
-<a href=#1111 id=1111 data-nosnippet>1111</a>                    .min();
-<a href=#1112 id=1112 data-nosnippet>1112</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(choice) = index_range::range_for_equality_scan(
-<a href=#1113 id=1113 data-nosnippet>1113</a>                    <span class="kw-2">&amp;</span><span class="self">self</span>.storage,
-<a href=#1114 id=1114 data-nosnippet>1114</a>                    label,
-<a href=#1115 id=1115 data-nosnippet>1115</a>                    predicate,
-<a href=#1116 id=1116 data-nosnippet>1116</a>                    equality_rows,
-<a href=#1117 id=1117 data-nosnippet>1117</a>                ) <span class="kw">else </span>{
-<a href=#1118 id=1118 data-nosnippet>1118</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#1119 id=1119 data-nosnippet>1119</a>                };
-<a href=#1120 id=1120 data-nosnippet>1120</a>                <span class="comment">// The range scan does not check the equality.
-<a href=#1121 id=1121 data-nosnippet>1121</a>                </span>(
-<a href=#1122 id=1122 data-nosnippet>1122</a>                    label,
-<a href=#1123 id=1123 data-nosnippet>1123</a>                    choice,
-<a href=#1124 id=1124 data-nosnippet>1124</a>                    index_choice::with_equality(key, value, predicate),
-<a href=#1125 id=1125 data-nosnippet>1125</a>                )
-<a href=#1126 id=1126 data-nosnippet>1126</a>            }
-<a href=#1127 id=1127 data-nosnippet>1127</a>            <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#1128 id=1128 data-nosnippet>1128</a>        };
-<a href=#1129 id=1129 data-nosnippet>1129</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PhysicalOp::Filter {
-<a href=#1130 id=1130 data-nosnippet>1130</a>            input: Box::new(PhysicalOp::PropertyRangeScan {
-<a href=#1131 id=1131 data-nosnippet>1131</a>                label: label.clone(),
-<a href=#1132 id=1132 data-nosnippet>1132</a>                key: choice.key,
-<a href=#1133 id=1133 data-nosnippet>1133</a>                range: choice.range,
-<a href=#1134 id=1134 data-nosnippet>1134</a>                estimated_rows: choice.rows,
-<a href=#1135 id=1135 data-nosnippet>1135</a>            }),
-<a href=#1136 id=1136 data-nosnippet>1136</a>            predicate,
-<a href=#1137 id=1137 data-nosnippet>1137</a>        }))
-<a href=#1138 id=1138 data-nosnippet>1138</a>    }
-<a href=#1139 id=1139 data-nosnippet>1139</a>
-<a href=#1140 id=1140 data-nosnippet>1140</a>    <span class="doccomment">/// How many nodes the equality index returns for `key = value`, or `None`
-<a href=#1141 id=1141 data-nosnippet>1141</a>    /// if no index answers it.
-<a href=#1142 id=1142 data-nosnippet>1142</a>    </span><span class="kw">fn </span>indexed_rows(
-<a href=#1143 id=1143 data-nosnippet>1143</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1144 id=1144 data-nosnippet>1144</a>        label: <span class="kw-2">&amp;</span>str,
-<a href=#1145 id=1145 data-nosnippet>1145</a>        key: <span class="kw-2">&amp;</span>str,
-<a href=#1146 id=1146 data-nosnippet>1146</a>        value: <span class="kw-2">&amp;</span><span class="kw">super</span>::ir::PredicateValue,
-<a href=#1147 id=1147 data-nosnippet>1147</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;usize&gt; {
-<a href=#1148 id=1148 data-nosnippet>1148</a>        <span class="self">self</span>.storage.indexed_property_match_count(
-<a href=#1149 id=1149 data-nosnippet>1149</a>            label,
-<a href=#1150 id=1150 data-nosnippet>1150</a>            key,
-<a href=#1151 id=1151 data-nosnippet>1151</a>            <span class="kw-2">&amp;</span><span class="kw">crate</span>::query::executor::iterators::predicate_to_property_value(value),
-<a href=#1152 id=1152 data-nosnippet>1152</a>        )
-<a href=#1153 id=1153 data-nosnippet>1153</a>    }
-<a href=#1154 id=1154 data-nosnippet>1154</a>
-<a href=#1155 id=1155 data-nosnippet>1155</a>    <span class="doccomment">/// Re-pick the equality a fused `PropertyScan` answers, by what the
-<a href=#1156 id=1156 data-nosnippet>1156</a>    /// equality indexes hold (see [`index_choice`]).
-<a href=#1157 id=1157 data-nosnippet>1157</a>    ///
-<a href=#1158 id=1158 data-nosnippet>1158</a>    /// `FilterScanFusion` fuses the first equality of a `WHERE`; when a later
-<a href=#1159 id=1159 data-nosnippet>1159</a>    /// one has an index that returns fewer rows (or the first has no index at
-<a href=#1160 id=1160 data-nosnippet>1160</a>    /// all), the scan answers that one instead and the first moves into the
-<a href=#1161 id=1161 data-nosnippet>1161</a>    /// filter. Returns `None` for any other shape, or when the fused equality
-<a href=#1162 id=1162 data-nosnippet>1162</a>    /// is already the cheapest.
-<a href=#1163 id=1163 data-nosnippet>1163</a>    </span><span class="kw">fn </span>reselect_fused_scan(
-<a href=#1164 id=1164 data-nosnippet>1164</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1165 id=1165 data-nosnippet>1165</a>        op: <span class="kw-2">&amp;</span>UnaryOp,
-<a href=#1166 id=1166 data-nosnippet>1166</a>        input: <span class="kw-2">&amp;</span>LogicalOp,
-<a href=#1167 id=1167 data-nosnippet>1167</a>        temporal: <span class="kw-2">&amp;</span><span class="prelude-ty">Option</span>&lt;TemporalContext&gt;,
-<a href=#1168 id=1168 data-nosnippet>1168</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PhysicalOp&gt;&gt; {
-<a href=#1169 id=1169 data-nosnippet>1169</a>        <span class="kw">let </span>(
-<a href=#1170 id=1170 data-nosnippet>1170</a>            UnaryOp::Filter(predicate),
-<a href=#1171 id=1171 data-nosnippet>1171</a>            LogicalOp::Scan(ScanOp::PropertyScan { label, key, value }),
-<a href=#1172 id=1172 data-nosnippet>1172</a>        ) = (op, input)
-<a href=#1173 id=1173 data-nosnippet>1173</a>        <span class="kw">else </span>{
-<a href=#1174 id=1174 data-nosnippet>1174</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#1175 id=1175 data-nosnippet>1175</a>        };
-<a href=#1176 id=1176 data-nosnippet>1176</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(choice) =
-<a href=#1177 id=1177 data-nosnippet>1177</a>            index_choice::reselect_scan_conjunct(key, value, predicate, |key, value| {
-<a href=#1178 id=1178 data-nosnippet>1178</a>                <span class="self">self</span>.indexed_rows(label, key, value)
-<a href=#1179 id=1179 data-nosnippet>1179</a>            })
-<a href=#1180 id=1180 data-nosnippet>1180</a>        <span class="kw">else </span>{
-<a href=#1181 id=1181 data-nosnippet>1181</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#1182 id=1182 data-nosnippet>1182</a>        };
-<a href=#1183 id=1183 data-nosnippet>1183</a>        <span class="kw">let </span>scan = <span class="self">self</span>.scan_to_physical(
-<a href=#1184 id=1184 data-nosnippet>1184</a>            <span class="kw-2">&amp;</span>ScanOp::PropertyScan {
-<a href=#1185 id=1185 data-nosnippet>1185</a>                label: label.clone(),
-<a href=#1186 id=1186 data-nosnippet>1186</a>                key: choice.key,
-<a href=#1187 id=1187 data-nosnippet>1187</a>                value: choice.value,
-<a href=#1188 id=1188 data-nosnippet>1188</a>            },
-<a href=#1189 id=1189 data-nosnippet>1189</a>            temporal,
-<a href=#1190 id=1190 data-nosnippet>1190</a>        )<span class="question-mark">?</span>;
-<a href=#1191 id=1191 data-nosnippet>1191</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PhysicalOp::Filter {
-<a href=#1192 id=1192 data-nosnippet>1192</a>            input: Box::new(scan),
-<a href=#1193 id=1193 data-nosnippet>1193</a>            predicate: choice.predicate,
-<a href=#1194 id=1194 data-nosnippet>1194</a>        }))
-<a href=#1195 id=1195 data-nosnippet>1195</a>    }
-<a href=#1196 id=1196 data-nosnippet>1196</a>
-<a href=#1197 id=1197 data-nosnippet>1197</a>    <span class="doccomment">/// Convert a unary operation to physical
-<a href=#1198 id=1198 data-nosnippet>1198</a>    </span><span class="kw">fn </span>unary_to_physical(
-<a href=#1199 id=1199 data-nosnippet>1199</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1200 id=1200 data-nosnippet>1200</a>        op: <span class="kw-2">&amp;</span>UnaryOp,
-<a href=#1201 id=1201 data-nosnippet>1201</a>        input: PhysicalOp,
-<a href=#1202 id=1202 data-nosnippet>1202</a>        temporal: <span class="kw-2">&amp;</span><span class="prelude-ty">Option</span>&lt;TemporalContext&gt;,
-<a href=#1203 id=1203 data-nosnippet>1203</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;PhysicalOp&gt; {
-<a href=#1204 id=1204 data-nosnippet>1204</a>        <span class="kw">match </span>op {
-<a href=#1205 id=1205 data-nosnippet>1205</a>            UnaryOp::Filter(predicate) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Filter {
-<a href=#1206 id=1206 data-nosnippet>1206</a>                input: Box::new(input),
-<a href=#1207 id=1207 data-nosnippet>1207</a>                predicate: predicate.clone(),
-<a href=#1208 id=1208 data-nosnippet>1208</a>            }),
-<a href=#1209 id=1209 data-nosnippet>1209</a>
-<a href=#1210 id=1210 data-nosnippet>1210</a>            UnaryOp::Limit(n) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Limit {
-<a href=#1211 id=1211 data-nosnippet>1211</a>                input: Box::new(input),
-<a href=#1212 id=1212 data-nosnippet>1212</a>                count: <span class="kw-2">*</span>n,
-<a href=#1213 id=1213 data-nosnippet>1213</a>                offset: <span class="number">0</span>,
+<a href=#966 id=966 data-nosnippet>966</a>            } =&gt; <span class="prelude-val">Ok</span>(<span class="kw">match </span>read_time(temporal.as_ref())<span class="question-mark">? </span>{
+<a href=#967 id=967 data-nosnippet>967</a>                <span class="prelude-val">None </span>=&gt; PhysicalOp::EdgeScan {
+<a href=#968 id=968 data-nosnippet>968</a>                    edge_type: edge_type.clone(),
+<a href=#969 id=969 data-nosnippet>969</a>                    estimated_rows: estimated_rows.unwrap_or(DEFAULT_SCAN_ESTIMATED_ROWS),
+<a href=#970 id=970 data-nosnippet>970</a>                },
+<a href=#971 id=971 data-nosnippet>971</a>                <span class="prelude-val">Some</span>(read_time) =&gt; PhysicalOp::TemporalEdgeScan {
+<a href=#972 id=972 data-nosnippet>972</a>                    edge_type: edge_type.clone(),
+<a href=#973 id=973 data-nosnippet>973</a>                    read_time,
+<a href=#974 id=974 data-nosnippet>974</a>                },
+<a href=#975 id=975 data-nosnippet>975</a>            }),
+<a href=#976 id=976 data-nosnippet>976</a>
+<a href=#977 id=977 data-nosnippet>977</a>            ScanOp::VectorSearch {
+<a href=#978 id=978 data-nosnippet>978</a>                embedding,
+<a href=#979 id=979 data-nosnippet>979</a>                k,
+<a href=#980 id=980 data-nosnippet>980</a>                label_filter,
+<a href=#981 id=981 data-nosnippet>981</a>                metric,
+<a href=#982 id=982 data-nosnippet>982</a>                property_key,
+<a href=#983 id=983 data-nosnippet>983</a>            } =&gt; {
+<a href=#984 id=984 data-nosnippet>984</a>                <span class="kw">let </span>property = <span class="self">self</span>.validate_vector_index(property_key.as_deref())<span class="question-mark">?</span>;
+<a href=#985 id=985 data-nosnippet>985</a>                <span class="kw">let </span>as_of = temporal.as_ref().and_then(|ctx| ctx.as_of_tuple());
+<a href=#986 id=986 data-nosnippet>986</a>
+<a href=#987 id=987 data-nosnippet>987</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(metric) = <span class="kw-2">*</span>metric
+<a href=#988 id=988 data-nosnippet>988</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(config) = <span class="self">self</span>.search_index_config(<span class="kw-2">&amp;</span>property, as_of.is_some())
+<a href=#989 id=989 data-nosnippet>989</a>                    &amp;&amp; index_metric(<span class="kw-2">&amp;</span>config) != <span class="prelude-val">Some</span>(metric)
+<a href=#990 id=990 data-nosnippet>990</a>                {
+<a href=#991 id=991 data-nosnippet>991</a>                    <span class="kw">return </span><span class="self">self</span>.exact_vector_search(
+<a href=#992 id=992 data-nosnippet>992</a>                        scan,
+<a href=#993 id=993 data-nosnippet>993</a>                        <span class="prelude-val">Some</span>(metric),
+<a href=#994 id=994 data-nosnippet>994</a>                        <span class="kw-2">&amp;</span>config,
+<a href=#995 id=995 data-nosnippet>995</a>                        property,
+<a href=#996 id=996 data-nosnippet>996</a>                        temporal,
+<a href=#997 id=997 data-nosnippet>997</a>                    );
+<a href=#998 id=998 data-nosnippet>998</a>                }
+<a href=#999 id=999 data-nosnippet>999</a>
+<a href=#1000 id=1000 data-nosnippet>1000</a>                <span class="comment">// The temporal vector index would count nodes of other labels
+<a href=#1001 id=1001 data-nosnippet>1001</a>                // toward `k`.
+<a href=#1002 id=1002 data-nosnippet>1002</a>                </span><span class="kw">if </span>label_filter.is_some()
+<a href=#1003 id=1003 data-nosnippet>1003</a>                    &amp;&amp; as_of.is_some()
+<a href=#1004 id=1004 data-nosnippet>1004</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(config) = <span class="self">self
+<a href=#1005 id=1005 data-nosnippet>1005</a>                        </span>.search_index_config(<span class="kw-2">&amp;</span>property, <span class="bool-val">true</span>)
+<a href=#1006 id=1006 data-nosnippet>1006</a>                        .or_else(|| <span class="self">self</span>.search_index_config(<span class="kw-2">&amp;</span>property, <span class="bool-val">false</span>))
+<a href=#1007 id=1007 data-nosnippet>1007</a>                {
+<a href=#1008 id=1008 data-nosnippet>1008</a>                    <span class="kw">let </span>metric = metric.or_else(|| index_metric(<span class="kw-2">&amp;</span>config));
+<a href=#1009 id=1009 data-nosnippet>1009</a>                    <span class="kw">return </span><span class="self">self</span>.exact_vector_search(scan, metric, <span class="kw-2">&amp;</span>config, property, temporal);
+<a href=#1010 id=1010 data-nosnippet>1010</a>                }
+<a href=#1011 id=1011 data-nosnippet>1011</a>
+<a href=#1012 id=1012 data-nosnippet>1012</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>((<span class="kw">_</span>, tx_time)) = as_of {
+<a href=#1013 id=1013 data-nosnippet>1013</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(PhysicalOp::TemporalVectorSearch {
+<a href=#1014 id=1014 data-nosnippet>1014</a>                        embedding: embedding.clone(),
+<a href=#1015 id=1015 data-nosnippet>1015</a>                        k: <span class="kw-2">*</span>k,
+<a href=#1016 id=1016 data-nosnippet>1016</a>                        timestamp: tx_time,
+<a href=#1017 id=1017 data-nosnippet>1017</a>                        property_key: property_key.clone(),
+<a href=#1018 id=1018 data-nosnippet>1018</a>                    });
+<a href=#1019 id=1019 data-nosnippet>1019</a>                }
+<a href=#1020 id=1020 data-nosnippet>1020</a>                <span class="prelude-val">Ok</span>(PhysicalOp::HnswSearch {
+<a href=#1021 id=1021 data-nosnippet>1021</a>                    embedding: embedding.clone(),
+<a href=#1022 id=1022 data-nosnippet>1022</a>                    k: <span class="kw-2">*</span>k,
+<a href=#1023 id=1023 data-nosnippet>1023</a>                    label_filter: label_filter.clone(),
+<a href=#1024 id=1024 data-nosnippet>1024</a>                    property_key: <span class="prelude-val">Some</span>(property),
+<a href=#1025 id=1025 data-nosnippet>1025</a>                })
+<a href=#1026 id=1026 data-nosnippet>1026</a>            }
+<a href=#1027 id=1027 data-nosnippet>1027</a>
+<a href=#1028 id=1028 data-nosnippet>1028</a>            ScanOp::TemporalNodeLookup {
+<a href=#1029 id=1029 data-nosnippet>1029</a>                node_ids,
+<a href=#1030 id=1030 data-nosnippet>1030</a>                valid_time,
+<a href=#1031 id=1031 data-nosnippet>1031</a>                transaction_time,
+<a href=#1032 id=1032 data-nosnippet>1032</a>            } =&gt; {
+<a href=#1033 id=1033 data-nosnippet>1033</a>                <span class="kw">let </span>use_batch = <span class="self">self
+<a href=#1034 id=1034 data-nosnippet>1034</a>                    </span>.cost_model
+<a href=#1035 id=1035 data-nosnippet>1035</a>                    .should_use_batch_temporal_lookup(node_ids.len());
+<a href=#1036 id=1036 data-nosnippet>1036</a>                <span class="prelude-val">Ok</span>(PhysicalOp::TemporalNodeLookup {
+<a href=#1037 id=1037 data-nosnippet>1037</a>                    node_ids: node_ids.clone(),
+<a href=#1038 id=1038 data-nosnippet>1038</a>                    valid_time: <span class="kw-2">*</span>valid_time,
+<a href=#1039 id=1039 data-nosnippet>1039</a>                    transaction_time: <span class="kw-2">*</span>transaction_time,
+<a href=#1040 id=1040 data-nosnippet>1040</a>                    use_batch,
+<a href=#1041 id=1041 data-nosnippet>1041</a>                })
+<a href=#1042 id=1042 data-nosnippet>1042</a>            }
+<a href=#1043 id=1043 data-nosnippet>1043</a>
+<a href=#1044 id=1044 data-nosnippet>1044</a>            ScanOp::TemporalVectorSearch {
+<a href=#1045 id=1045 data-nosnippet>1045</a>                embedding,
+<a href=#1046 id=1046 data-nosnippet>1046</a>                k,
+<a href=#1047 id=1047 data-nosnippet>1047</a>                timestamp,
+<a href=#1048 id=1048 data-nosnippet>1048</a>                property_key,
+<a href=#1049 id=1049 data-nosnippet>1049</a>            } =&gt; {
+<a href=#1050 id=1050 data-nosnippet>1050</a>                <span class="self">self</span>.validate_vector_index(property_key.as_deref())<span class="question-mark">?</span>;
+<a href=#1051 id=1051 data-nosnippet>1051</a>
+<a href=#1052 id=1052 data-nosnippet>1052</a>                <span class="prelude-val">Ok</span>(PhysicalOp::TemporalVectorSearch {
+<a href=#1053 id=1053 data-nosnippet>1053</a>                    embedding: embedding.clone(),
+<a href=#1054 id=1054 data-nosnippet>1054</a>                    k: <span class="kw-2">*</span>k,
+<a href=#1055 id=1055 data-nosnippet>1055</a>                    timestamp: <span class="kw-2">*</span>timestamp,
+<a href=#1056 id=1056 data-nosnippet>1056</a>                    property_key: property_key.clone(),
+<a href=#1057 id=1057 data-nosnippet>1057</a>                })
+<a href=#1058 id=1058 data-nosnippet>1058</a>            }
+<a href=#1059 id=1059 data-nosnippet>1059</a>            ScanOp::SimilarToNode {
+<a href=#1060 id=1060 data-nosnippet>1060</a>                source_node,
+<a href=#1061 id=1061 data-nosnippet>1061</a>                property_key,
+<a href=#1062 id=1062 data-nosnippet>1062</a>                k,
+<a href=#1063 id=1063 data-nosnippet>1063</a>                label_filter,
+<a href=#1064 id=1064 data-nosnippet>1064</a>            } =&gt; {
+<a href=#1065 id=1065 data-nosnippet>1065</a>                <span class="self">self</span>.validate_vector_index(<span class="prelude-val">Some</span>(property_key))<span class="question-mark">?</span>;
+<a href=#1066 id=1066 data-nosnippet>1066</a>
+<a href=#1067 id=1067 data-nosnippet>1067</a>                <span class="prelude-val">Ok</span>(PhysicalOp::SimilarToNode {
+<a href=#1068 id=1068 data-nosnippet>1068</a>                    source_node: <span class="kw-2">*</span>source_node,
+<a href=#1069 id=1069 data-nosnippet>1069</a>                    property_key: property_key.clone(),
+<a href=#1070 id=1070 data-nosnippet>1070</a>                    k: <span class="kw-2">*</span>k,
+<a href=#1071 id=1071 data-nosnippet>1071</a>                    label_filter: label_filter.clone(),
+<a href=#1072 id=1072 data-nosnippet>1072</a>                })
+<a href=#1073 id=1073 data-nosnippet>1073</a>            }
+<a href=#1074 id=1074 data-nosnippet>1074</a>
+<a href=#1075 id=1075 data-nosnippet>1075</a>            ScanOp::PropertyScan { label, key, value } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::PropertyScan {
+<a href=#1076 id=1076 data-nosnippet>1076</a>                label: label.clone(),
+<a href=#1077 id=1077 data-nosnippet>1077</a>                key: key.clone(),
+<a href=#1078 id=1078 data-nosnippet>1078</a>                value: value.clone(),
+<a href=#1079 id=1079 data-nosnippet>1079</a>                <span class="comment">// Property scans are selective - assume a small fraction of label's rows
+<a href=#1080 id=1080 data-nosnippet>1080</a>                </span>estimated_rows: DEFAULT_PROPERTY_SCAN_ROWS,
+<a href=#1081 id=1081 data-nosnippet>1081</a>            }),
+<a href=#1082 id=1082 data-nosnippet>1082</a>        }
+<a href=#1083 id=1083 data-nosnippet>1083</a>    }
+<a href=#1084 id=1084 data-nosnippet>1084</a>
+<a href=#1085 id=1085 data-nosnippet>1085</a>    <span class="doccomment">/// Read a filtered label scan or equality scan through an ordered index,
+<a href=#1086 id=1086 data-nosnippet>1086</a>    /// if one answers a range of the `WHERE` with fewer rows (see
+<a href=#1087 id=1087 data-nosnippet>1087</a>    /// [`index_range`]).
+<a href=#1088 id=1088 data-nosnippet>1088</a>    </span><span class="kw">fn </span>range_scan(
+<a href=#1089 id=1089 data-nosnippet>1089</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1090 id=1090 data-nosnippet>1090</a>        op: <span class="kw-2">&amp;</span>UnaryOp,
+<a href=#1091 id=1091 data-nosnippet>1091</a>        input: <span class="kw-2">&amp;</span>LogicalOp,
+<a href=#1092 id=1092 data-nosnippet>1092</a>        temporal: <span class="kw-2">&amp;</span><span class="prelude-ty">Option</span>&lt;TemporalContext&gt;,
+<a href=#1093 id=1093 data-nosnippet>1093</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PhysicalOp&gt;&gt; {
+<a href=#1094 id=1094 data-nosnippet>1094</a>        <span class="kw">let </span>UnaryOp::Filter(predicate) = op <span class="kw">else </span>{
+<a href=#1095 id=1095 data-nosnippet>1095</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#1096 id=1096 data-nosnippet>1096</a>        };
+<a href=#1097 id=1097 data-nosnippet>1097</a>        <span class="comment">// The index holds current values only.
+<a href=#1098 id=1098 data-nosnippet>1098</a>        </span><span class="kw">if </span>!<span class="self">self</span>.storage.has_ordered_property_indexes() || read_time(temporal.as_ref())<span class="question-mark">?</span>.is_some() {
+<a href=#1099 id=1099 data-nosnippet>1099</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#1100 id=1100 data-nosnippet>1100</a>        }
+<a href=#1101 id=1101 data-nosnippet>1101</a>        <span class="kw">let </span>(label, choice, predicate) = <span class="kw">match </span>input {
+<a href=#1102 id=1102 data-nosnippet>1102</a>            LogicalOp::Scan(ScanOp::NodeScan {
+<a href=#1103 id=1103 data-nosnippet>1103</a>                label: <span class="prelude-val">Some</span>(label), ..
+<a href=#1104 id=1104 data-nosnippet>1104</a>            }) =&gt; {
+<a href=#1105 id=1105 data-nosnippet>1105</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(choice) =
+<a href=#1106 id=1106 data-nosnippet>1106</a>                    index_range::range_for_label_scan(<span class="kw-2">&amp;</span><span class="self">self</span>.storage, label, predicate)
+<a href=#1107 id=1107 data-nosnippet>1107</a>                <span class="kw">else </span>{
+<a href=#1108 id=1108 data-nosnippet>1108</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#1109 id=1109 data-nosnippet>1109</a>                };
+<a href=#1110 id=1110 data-nosnippet>1110</a>                (label, choice, predicate.clone())
+<a href=#1111 id=1111 data-nosnippet>1111</a>            }
+<a href=#1112 id=1112 data-nosnippet>1112</a>            LogicalOp::Scan(ScanOp::PropertyScan { label, key, value }) =&gt; {
+<a href=#1113 id=1113 data-nosnippet>1113</a>                <span class="comment">// The best equality of the `WHERE`, and what its index returns.
+<a href=#1114 id=1114 data-nosnippet>1114</a>                </span><span class="kw">let </span>equality_rows = std::iter::once((key, value))
+<a href=#1115 id=1115 data-nosnippet>1115</a>                    .chain(index_choice::equalities(predicate))
+<a href=#1116 id=1116 data-nosnippet>1116</a>                    .filter_map(|(key, value)| <span class="self">self</span>.indexed_rows(label, key, value))
+<a href=#1117 id=1117 data-nosnippet>1117</a>                    .min();
+<a href=#1118 id=1118 data-nosnippet>1118</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(choice) = index_range::range_for_equality_scan(
+<a href=#1119 id=1119 data-nosnippet>1119</a>                    <span class="kw-2">&amp;</span><span class="self">self</span>.storage,
+<a href=#1120 id=1120 data-nosnippet>1120</a>                    label,
+<a href=#1121 id=1121 data-nosnippet>1121</a>                    predicate,
+<a href=#1122 id=1122 data-nosnippet>1122</a>                    equality_rows,
+<a href=#1123 id=1123 data-nosnippet>1123</a>                ) <span class="kw">else </span>{
+<a href=#1124 id=1124 data-nosnippet>1124</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#1125 id=1125 data-nosnippet>1125</a>                };
+<a href=#1126 id=1126 data-nosnippet>1126</a>                <span class="comment">// The range scan does not check the equality.
+<a href=#1127 id=1127 data-nosnippet>1127</a>                </span>(
+<a href=#1128 id=1128 data-nosnippet>1128</a>                    label,
+<a href=#1129 id=1129 data-nosnippet>1129</a>                    choice,
+<a href=#1130 id=1130 data-nosnippet>1130</a>                    index_choice::with_equality(key, value, predicate),
+<a href=#1131 id=1131 data-nosnippet>1131</a>                )
+<a href=#1132 id=1132 data-nosnippet>1132</a>            }
+<a href=#1133 id=1133 data-nosnippet>1133</a>            <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#1134 id=1134 data-nosnippet>1134</a>        };
+<a href=#1135 id=1135 data-nosnippet>1135</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PhysicalOp::Filter {
+<a href=#1136 id=1136 data-nosnippet>1136</a>            input: Box::new(PhysicalOp::PropertyRangeScan {
+<a href=#1137 id=1137 data-nosnippet>1137</a>                label: label.clone(),
+<a href=#1138 id=1138 data-nosnippet>1138</a>                key: choice.key,
+<a href=#1139 id=1139 data-nosnippet>1139</a>                range: choice.range,
+<a href=#1140 id=1140 data-nosnippet>1140</a>                estimated_rows: choice.rows,
+<a href=#1141 id=1141 data-nosnippet>1141</a>            }),
+<a href=#1142 id=1142 data-nosnippet>1142</a>            predicate,
+<a href=#1143 id=1143 data-nosnippet>1143</a>        }))
+<a href=#1144 id=1144 data-nosnippet>1144</a>    }
+<a href=#1145 id=1145 data-nosnippet>1145</a>
+<a href=#1146 id=1146 data-nosnippet>1146</a>    <span class="doccomment">/// How many nodes the equality index returns for `key = value`, or `None`
+<a href=#1147 id=1147 data-nosnippet>1147</a>    /// if no index answers it.
+<a href=#1148 id=1148 data-nosnippet>1148</a>    </span><span class="kw">fn </span>indexed_rows(
+<a href=#1149 id=1149 data-nosnippet>1149</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1150 id=1150 data-nosnippet>1150</a>        label: <span class="kw-2">&amp;</span>str,
+<a href=#1151 id=1151 data-nosnippet>1151</a>        key: <span class="kw-2">&amp;</span>str,
+<a href=#1152 id=1152 data-nosnippet>1152</a>        value: <span class="kw-2">&amp;</span><span class="kw">super</span>::ir::PredicateValue,
+<a href=#1153 id=1153 data-nosnippet>1153</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;usize&gt; {
+<a href=#1154 id=1154 data-nosnippet>1154</a>        <span class="self">self</span>.storage.indexed_property_match_count(
+<a href=#1155 id=1155 data-nosnippet>1155</a>            label,
+<a href=#1156 id=1156 data-nosnippet>1156</a>            key,
+<a href=#1157 id=1157 data-nosnippet>1157</a>            <span class="kw-2">&amp;</span><span class="kw">crate</span>::query::executor::iterators::predicate_to_property_value(value),
+<a href=#1158 id=1158 data-nosnippet>1158</a>        )
+<a href=#1159 id=1159 data-nosnippet>1159</a>    }
+<a href=#1160 id=1160 data-nosnippet>1160</a>
+<a href=#1161 id=1161 data-nosnippet>1161</a>    <span class="doccomment">/// Re-pick the equality a fused `PropertyScan` answers, by what the
+<a href=#1162 id=1162 data-nosnippet>1162</a>    /// equality indexes hold (see [`index_choice`]).
+<a href=#1163 id=1163 data-nosnippet>1163</a>    ///
+<a href=#1164 id=1164 data-nosnippet>1164</a>    /// `FilterScanFusion` fuses the first equality of a `WHERE`; when a later
+<a href=#1165 id=1165 data-nosnippet>1165</a>    /// one has an index that returns fewer rows (or the first has no index at
+<a href=#1166 id=1166 data-nosnippet>1166</a>    /// all), the scan answers that one instead and the first moves into the
+<a href=#1167 id=1167 data-nosnippet>1167</a>    /// filter. Returns `None` for any other shape, or when the fused equality
+<a href=#1168 id=1168 data-nosnippet>1168</a>    /// is already the cheapest.
+<a href=#1169 id=1169 data-nosnippet>1169</a>    </span><span class="kw">fn </span>reselect_fused_scan(
+<a href=#1170 id=1170 data-nosnippet>1170</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1171 id=1171 data-nosnippet>1171</a>        op: <span class="kw-2">&amp;</span>UnaryOp,
+<a href=#1172 id=1172 data-nosnippet>1172</a>        input: <span class="kw-2">&amp;</span>LogicalOp,
+<a href=#1173 id=1173 data-nosnippet>1173</a>        temporal: <span class="kw-2">&amp;</span><span class="prelude-ty">Option</span>&lt;TemporalContext&gt;,
+<a href=#1174 id=1174 data-nosnippet>1174</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PhysicalOp&gt;&gt; {
+<a href=#1175 id=1175 data-nosnippet>1175</a>        <span class="kw">let </span>(
+<a href=#1176 id=1176 data-nosnippet>1176</a>            UnaryOp::Filter(predicate),
+<a href=#1177 id=1177 data-nosnippet>1177</a>            LogicalOp::Scan(ScanOp::PropertyScan { label, key, value }),
+<a href=#1178 id=1178 data-nosnippet>1178</a>        ) = (op, input)
+<a href=#1179 id=1179 data-nosnippet>1179</a>        <span class="kw">else </span>{
+<a href=#1180 id=1180 data-nosnippet>1180</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#1181 id=1181 data-nosnippet>1181</a>        };
+<a href=#1182 id=1182 data-nosnippet>1182</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(choice) =
+<a href=#1183 id=1183 data-nosnippet>1183</a>            index_choice::reselect_scan_conjunct(key, value, predicate, |key, value| {
+<a href=#1184 id=1184 data-nosnippet>1184</a>                <span class="self">self</span>.indexed_rows(label, key, value)
+<a href=#1185 id=1185 data-nosnippet>1185</a>            })
+<a href=#1186 id=1186 data-nosnippet>1186</a>        <span class="kw">else </span>{
+<a href=#1187 id=1187 data-nosnippet>1187</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#1188 id=1188 data-nosnippet>1188</a>        };
+<a href=#1189 id=1189 data-nosnippet>1189</a>        <span class="kw">let </span>scan = <span class="self">self</span>.scan_to_physical(
+<a href=#1190 id=1190 data-nosnippet>1190</a>            <span class="kw-2">&amp;</span>ScanOp::PropertyScan {
+<a href=#1191 id=1191 data-nosnippet>1191</a>                label: label.clone(),
+<a href=#1192 id=1192 data-nosnippet>1192</a>                key: choice.key,
+<a href=#1193 id=1193 data-nosnippet>1193</a>                value: choice.value,
+<a href=#1194 id=1194 data-nosnippet>1194</a>            },
+<a href=#1195 id=1195 data-nosnippet>1195</a>            temporal,
+<a href=#1196 id=1196 data-nosnippet>1196</a>        )<span class="question-mark">?</span>;
+<a href=#1197 id=1197 data-nosnippet>1197</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PhysicalOp::Filter {
+<a href=#1198 id=1198 data-nosnippet>1198</a>            input: Box::new(scan),
+<a href=#1199 id=1199 data-nosnippet>1199</a>            predicate: choice.predicate,
+<a href=#1200 id=1200 data-nosnippet>1200</a>        }))
+<a href=#1201 id=1201 data-nosnippet>1201</a>    }
+<a href=#1202 id=1202 data-nosnippet>1202</a>
+<a href=#1203 id=1203 data-nosnippet>1203</a>    <span class="doccomment">/// Convert a unary operation to physical
+<a href=#1204 id=1204 data-nosnippet>1204</a>    </span><span class="kw">fn </span>unary_to_physical(
+<a href=#1205 id=1205 data-nosnippet>1205</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1206 id=1206 data-nosnippet>1206</a>        op: <span class="kw-2">&amp;</span>UnaryOp,
+<a href=#1207 id=1207 data-nosnippet>1207</a>        input: PhysicalOp,
+<a href=#1208 id=1208 data-nosnippet>1208</a>        temporal: <span class="kw-2">&amp;</span><span class="prelude-ty">Option</span>&lt;TemporalContext&gt;,
+<a href=#1209 id=1209 data-nosnippet>1209</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;PhysicalOp&gt; {
+<a href=#1210 id=1210 data-nosnippet>1210</a>        <span class="kw">match </span>op {
+<a href=#1211 id=1211 data-nosnippet>1211</a>            UnaryOp::Filter(predicate) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Filter {
+<a href=#1212 id=1212 data-nosnippet>1212</a>                input: Box::new(input),
+<a href=#1213 id=1213 data-nosnippet>1213</a>                predicate: predicate.clone(),
 <a href=#1214 id=1214 data-nosnippet>1214</a>            }),
 <a href=#1215 id=1215 data-nosnippet>1215</a>
-<a href=#1216 id=1216 data-nosnippet>1216</a>            UnaryOp::Skip(n) =&gt; {
-<a href=#1217 id=1217 data-nosnippet>1217</a>                <span class="comment">// Skip is implemented as Limit with offset
-<a href=#1218 id=1218 data-nosnippet>1218</a>                // We need to know the total to implement properly
-<a href=#1219 id=1219 data-nosnippet>1219</a>                // For now, wrap with a marker
-<a href=#1220 id=1220 data-nosnippet>1220</a>                </span><span class="prelude-val">Ok</span>(PhysicalOp::Limit {
-<a href=#1221 id=1221 data-nosnippet>1221</a>                    input: Box::new(input),
-<a href=#1222 id=1222 data-nosnippet>1222</a>                    count: usize::MAX,
-<a href=#1223 id=1223 data-nosnippet>1223</a>                    offset: <span class="kw-2">*</span>n,
-<a href=#1224 id=1224 data-nosnippet>1224</a>                })
-<a href=#1225 id=1225 data-nosnippet>1225</a>            }
-<a href=#1226 id=1226 data-nosnippet>1226</a>
-<a href=#1227 id=1227 data-nosnippet>1227</a>            UnaryOp::Traverse {
-<a href=#1228 id=1228 data-nosnippet>1228</a>                direction,
-<a href=#1229 id=1229 data-nosnippet>1229</a>                labels,
-<a href=#1230 id=1230 data-nosnippet>1230</a>                depth,
-<a href=#1231 id=1231 data-nosnippet>1231</a>            } =&gt; {
-<a href=#1232 id=1232 data-nosnippet>1232</a>                <span class="kw">let </span>temporal_ctx = read_time(temporal.as_ref())<span class="question-mark">?</span>;
-<a href=#1233 id=1233 data-nosnippet>1233</a>                <span class="prelude-val">Ok</span>(PhysicalOp::IndexedTraversal {
-<a href=#1234 id=1234 data-nosnippet>1234</a>                    input: Box::new(input),
-<a href=#1235 id=1235 data-nosnippet>1235</a>                    direction: <span class="kw-2">*</span>direction,
-<a href=#1236 id=1236 data-nosnippet>1236</a>                    labels: labels.clone(),
-<a href=#1237 id=1237 data-nosnippet>1237</a>                    min_depth: depth.min_depth(),
-<a href=#1238 id=1238 data-nosnippet>1238</a>                    depth: cap_traversal_depth(depth),
-<a href=#1239 id=1239 data-nosnippet>1239</a>                    temporal_context: temporal_ctx,
-<a href=#1240 id=1240 data-nosnippet>1240</a>                })
-<a href=#1241 id=1241 data-nosnippet>1241</a>            }
-<a href=#1242 id=1242 data-nosnippet>1242</a>
-<a href=#1243 id=1243 data-nosnippet>1243</a>            UnaryOp::VectorRank {
-<a href=#1244 id=1244 data-nosnippet>1244</a>                embedding,
-<a href=#1245 id=1245 data-nosnippet>1245</a>                top_k,
-<a href=#1246 id=1246 data-nosnippet>1246</a>                property_key,
-<a href=#1247 id=1247 data-nosnippet>1247</a>                metric,
-<a href=#1248 id=1248 data-nosnippet>1248</a>                threshold,
-<a href=#1249 id=1249 data-nosnippet>1249</a>                score_alias,
-<a href=#1250 id=1250 data-nosnippet>1250</a>            } =&gt; {
-<a href=#1251 id=1251 data-nosnippet>1251</a>                <span class="kw">let </span>property = <span class="self">self</span>.validate_vector_index(property_key.as_deref())<span class="question-mark">?</span>;
-<a href=#1252 id=1252 data-nosnippet>1252</a>                <span class="kw">let </span>metric = <span class="kw">match </span>metric {
-<a href=#1253 id=1253 data-nosnippet>1253</a>                    <span class="prelude-val">Some</span>(metric) =&gt; <span class="kw-2">*</span>metric,
-<a href=#1254 id=1254 data-nosnippet>1254</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.index_rank_metric(<span class="kw-2">&amp;</span>property)<span class="question-mark">?</span>,
-<a href=#1255 id=1255 data-nosnippet>1255</a>                };
-<a href=#1256 id=1256 data-nosnippet>1256</a>
-<a href=#1257 id=1257 data-nosnippet>1257</a>                <span class="comment">// A pure threshold filter (no explicit top_k) keeps *every*
-<a href=#1258 id=1258 data-nosnippet>1258</a>                // passing row, so leave `k` unbounded rather than clamping to
-<a href=#1259 id=1259 data-nosnippet>1259</a>                // the default top-k; a genuine top_k still bounds the result.
-<a href=#1260 id=1260 data-nosnippet>1260</a>                </span><span class="kw">let </span>k = top_k.unwrap_or(<span class="kw">if </span>threshold.is_some() {
-<a href=#1261 id=1261 data-nosnippet>1261</a>                    usize::MAX
-<a href=#1262 id=1262 data-nosnippet>1262</a>                } <span class="kw">else </span>{
-<a href=#1263 id=1263 data-nosnippet>1263</a>                    DEFAULT_VECTOR_TOP_K
-<a href=#1264 id=1264 data-nosnippet>1264</a>                });
-<a href=#1265 id=1265 data-nosnippet>1265</a>
-<a href=#1266 id=1266 data-nosnippet>1266</a>                <span class="prelude-val">Ok</span>(PhysicalOp::VectorRerank {
-<a href=#1267 id=1267 data-nosnippet>1267</a>                    input: Box::new(input),
-<a href=#1268 id=1268 data-nosnippet>1268</a>                    embedding: embedding.clone(),
-<a href=#1269 id=1269 data-nosnippet>1269</a>                    k,
-<a href=#1270 id=1270 data-nosnippet>1270</a>                    property_key: <span class="prelude-val">Some</span>(property),
-<a href=#1271 id=1271 data-nosnippet>1271</a>                    metric,
-<a href=#1272 id=1272 data-nosnippet>1272</a>                    threshold: <span class="kw-2">*</span>threshold,
-<a href=#1273 id=1273 data-nosnippet>1273</a>                    score_alias: score_alias.clone(),
-<a href=#1274 id=1274 data-nosnippet>1274</a>                })
-<a href=#1275 id=1275 data-nosnippet>1275</a>            }
-<a href=#1276 id=1276 data-nosnippet>1276</a>
-<a href=#1277 id=1277 data-nosnippet>1277</a>            UnaryOp::VectorScore {
-<a href=#1278 id=1278 data-nosnippet>1278</a>                embedding,
-<a href=#1279 id=1279 data-nosnippet>1279</a>                property_key,
-<a href=#1280 id=1280 data-nosnippet>1280</a>                metric,
-<a href=#1281 id=1281 data-nosnippet>1281</a>                score_alias,
-<a href=#1282 id=1282 data-nosnippet>1282</a>            } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::VectorScore {
-<a href=#1283 id=1283 data-nosnippet>1283</a>                input: Box::new(input),
-<a href=#1284 id=1284 data-nosnippet>1284</a>                embedding: embedding.clone(),
-<a href=#1285 id=1285 data-nosnippet>1285</a>                property_key: property_key.clone(),
-<a href=#1286 id=1286 data-nosnippet>1286</a>                metric: <span class="kw-2">*</span>metric,
-<a href=#1287 id=1287 data-nosnippet>1287</a>                score_alias: score_alias.clone(),
-<a href=#1288 id=1288 data-nosnippet>1288</a>            }),
-<a href=#1289 id=1289 data-nosnippet>1289</a>
-<a href=#1290 id=1290 data-nosnippet>1290</a>            <span class="comment">// A lone Sort (not part of a chain intercepted by the fold in
-<a href=#1291 id=1291 data-nosnippet>1291</a>            // `to_physical_op`) lowers to a single-key multi-key Sort.
-<a href=#1292 id=1292 data-nosnippet>1292</a>            </span>UnaryOp::Sort { key, descending } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Sort {
-<a href=#1293 id=1293 data-nosnippet>1293</a>                input: Box::new(input),
-<a href=#1294 id=1294 data-nosnippet>1294</a>                keys: <span class="macro">vec!</span>[(key.clone(), <span class="kw-2">*</span>descending)],
-<a href=#1295 id=1295 data-nosnippet>1295</a>            }),
-<a href=#1296 id=1296 data-nosnippet>1296</a>
-<a href=#1297 id=1297 data-nosnippet>1297</a>            UnaryOp::Project(props) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Project {
-<a href=#1298 id=1298 data-nosnippet>1298</a>                input: Box::new(input),
-<a href=#1299 id=1299 data-nosnippet>1299</a>                properties: props.clone(),
-<a href=#1300 id=1300 data-nosnippet>1300</a>            }),
-<a href=#1301 id=1301 data-nosnippet>1301</a>
-<a href=#1302 id=1302 data-nosnippet>1302</a>            UnaryOp::ProjectProvenance(projection) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::ProjectProvenance {
-<a href=#1303 id=1303 data-nosnippet>1303</a>                input: Box::new(input),
-<a href=#1304 id=1304 data-nosnippet>1304</a>                projection: projection.clone(),
-<a href=#1305 id=1305 data-nosnippet>1305</a>            }),
-<a href=#1306 id=1306 data-nosnippet>1306</a>
-<a href=#1307 id=1307 data-nosnippet>1307</a>            UnaryOp::Variables(op) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Variables {
-<a href=#1308 id=1308 data-nosnippet>1308</a>                input: Box::new(input),
-<a href=#1309 id=1309 data-nosnippet>1309</a>                op: op.clone(),
-<a href=#1310 id=1310 data-nosnippet>1310</a>            }),
-<a href=#1311 id=1311 data-nosnippet>1311</a>
-<a href=#1312 id=1312 data-nosnippet>1312</a>            UnaryOp::Distinct =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Distinct {
-<a href=#1313 id=1313 data-nosnippet>1313</a>                input: Box::new(input),
-<a href=#1314 id=1314 data-nosnippet>1314</a>            }),
-<a href=#1315 id=1315 data-nosnippet>1315</a>
-<a href=#1316 id=1316 data-nosnippet>1316</a>            UnaryOp::Count =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Count {
-<a href=#1317 id=1317 data-nosnippet>1317</a>                input: Box::new(input),
-<a href=#1318 id=1318 data-nosnippet>1318</a>            }),
-<a href=#1319 id=1319 data-nosnippet>1319</a>
-<a href=#1320 id=1320 data-nosnippet>1320</a>            UnaryOp::Aggregate {
-<a href=#1321 id=1321 data-nosnippet>1321</a>                group_keys,
-<a href=#1322 id=1322 data-nosnippet>1322</a>                aggregates,
-<a href=#1323 id=1323 data-nosnippet>1323</a>            } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Aggregate {
-<a href=#1324 id=1324 data-nosnippet>1324</a>                input: Box::new(input),
-<a href=#1325 id=1325 data-nosnippet>1325</a>                group_keys: group_keys.clone(),
-<a href=#1326 id=1326 data-nosnippet>1326</a>                aggregates: aggregates.clone(),
-<a href=#1327 id=1327 data-nosnippet>1327</a>            }),
-<a href=#1328 id=1328 data-nosnippet>1328</a>
-<a href=#1329 id=1329 data-nosnippet>1329</a>            UnaryOp::TemporalTrack { time_range } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::TemporalTrack {
+<a href=#1216 id=1216 data-nosnippet>1216</a>            UnaryOp::Limit(n) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Limit {
+<a href=#1217 id=1217 data-nosnippet>1217</a>                input: Box::new(input),
+<a href=#1218 id=1218 data-nosnippet>1218</a>                count: <span class="kw-2">*</span>n,
+<a href=#1219 id=1219 data-nosnippet>1219</a>                offset: <span class="number">0</span>,
+<a href=#1220 id=1220 data-nosnippet>1220</a>            }),
+<a href=#1221 id=1221 data-nosnippet>1221</a>
+<a href=#1222 id=1222 data-nosnippet>1222</a>            UnaryOp::Skip(n) =&gt; {
+<a href=#1223 id=1223 data-nosnippet>1223</a>                <span class="comment">// Skip is implemented as Limit with offset
+<a href=#1224 id=1224 data-nosnippet>1224</a>                // We need to know the total to implement properly
+<a href=#1225 id=1225 data-nosnippet>1225</a>                // For now, wrap with a marker
+<a href=#1226 id=1226 data-nosnippet>1226</a>                </span><span class="prelude-val">Ok</span>(PhysicalOp::Limit {
+<a href=#1227 id=1227 data-nosnippet>1227</a>                    input: Box::new(input),
+<a href=#1228 id=1228 data-nosnippet>1228</a>                    count: usize::MAX,
+<a href=#1229 id=1229 data-nosnippet>1229</a>                    offset: <span class="kw-2">*</span>n,
+<a href=#1230 id=1230 data-nosnippet>1230</a>                })
+<a href=#1231 id=1231 data-nosnippet>1231</a>            }
+<a href=#1232 id=1232 data-nosnippet>1232</a>
+<a href=#1233 id=1233 data-nosnippet>1233</a>            UnaryOp::Traverse {
+<a href=#1234 id=1234 data-nosnippet>1234</a>                direction,
+<a href=#1235 id=1235 data-nosnippet>1235</a>                labels,
+<a href=#1236 id=1236 data-nosnippet>1236</a>                depth,
+<a href=#1237 id=1237 data-nosnippet>1237</a>            } =&gt; {
+<a href=#1238 id=1238 data-nosnippet>1238</a>                <span class="kw">let </span>temporal_ctx = read_time(temporal.as_ref())<span class="question-mark">?</span>;
+<a href=#1239 id=1239 data-nosnippet>1239</a>                <span class="prelude-val">Ok</span>(PhysicalOp::IndexedTraversal {
+<a href=#1240 id=1240 data-nosnippet>1240</a>                    input: Box::new(input),
+<a href=#1241 id=1241 data-nosnippet>1241</a>                    direction: <span class="kw-2">*</span>direction,
+<a href=#1242 id=1242 data-nosnippet>1242</a>                    labels: labels.clone(),
+<a href=#1243 id=1243 data-nosnippet>1243</a>                    min_depth: depth.min_depth(),
+<a href=#1244 id=1244 data-nosnippet>1244</a>                    depth: cap_traversal_depth(depth),
+<a href=#1245 id=1245 data-nosnippet>1245</a>                    temporal_context: temporal_ctx,
+<a href=#1246 id=1246 data-nosnippet>1246</a>                })
+<a href=#1247 id=1247 data-nosnippet>1247</a>            }
+<a href=#1248 id=1248 data-nosnippet>1248</a>
+<a href=#1249 id=1249 data-nosnippet>1249</a>            UnaryOp::VectorRank {
+<a href=#1250 id=1250 data-nosnippet>1250</a>                embedding,
+<a href=#1251 id=1251 data-nosnippet>1251</a>                top_k,
+<a href=#1252 id=1252 data-nosnippet>1252</a>                property_key,
+<a href=#1253 id=1253 data-nosnippet>1253</a>                metric,
+<a href=#1254 id=1254 data-nosnippet>1254</a>                threshold,
+<a href=#1255 id=1255 data-nosnippet>1255</a>                score_alias,
+<a href=#1256 id=1256 data-nosnippet>1256</a>            } =&gt; {
+<a href=#1257 id=1257 data-nosnippet>1257</a>                <span class="kw">let </span>property = <span class="self">self</span>.validate_vector_index(property_key.as_deref())<span class="question-mark">?</span>;
+<a href=#1258 id=1258 data-nosnippet>1258</a>                <span class="kw">let </span>metric = <span class="kw">match </span>metric {
+<a href=#1259 id=1259 data-nosnippet>1259</a>                    <span class="prelude-val">Some</span>(metric) =&gt; <span class="kw-2">*</span>metric,
+<a href=#1260 id=1260 data-nosnippet>1260</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.index_rank_metric(<span class="kw-2">&amp;</span>property)<span class="question-mark">?</span>,
+<a href=#1261 id=1261 data-nosnippet>1261</a>                };
+<a href=#1262 id=1262 data-nosnippet>1262</a>
+<a href=#1263 id=1263 data-nosnippet>1263</a>                <span class="comment">// A pure threshold filter (no explicit top_k) keeps *every*
+<a href=#1264 id=1264 data-nosnippet>1264</a>                // passing row, so leave `k` unbounded rather than clamping to
+<a href=#1265 id=1265 data-nosnippet>1265</a>                // the default top-k; a genuine top_k still bounds the result.
+<a href=#1266 id=1266 data-nosnippet>1266</a>                </span><span class="kw">let </span>k = top_k.unwrap_or(<span class="kw">if </span>threshold.is_some() {
+<a href=#1267 id=1267 data-nosnippet>1267</a>                    usize::MAX
+<a href=#1268 id=1268 data-nosnippet>1268</a>                } <span class="kw">else </span>{
+<a href=#1269 id=1269 data-nosnippet>1269</a>                    DEFAULT_VECTOR_TOP_K
+<a href=#1270 id=1270 data-nosnippet>1270</a>                });
+<a href=#1271 id=1271 data-nosnippet>1271</a>
+<a href=#1272 id=1272 data-nosnippet>1272</a>                <span class="prelude-val">Ok</span>(PhysicalOp::VectorRerank {
+<a href=#1273 id=1273 data-nosnippet>1273</a>                    input: Box::new(input),
+<a href=#1274 id=1274 data-nosnippet>1274</a>                    embedding: embedding.clone(),
+<a href=#1275 id=1275 data-nosnippet>1275</a>                    k,
+<a href=#1276 id=1276 data-nosnippet>1276</a>                    property_key: <span class="prelude-val">Some</span>(property),
+<a href=#1277 id=1277 data-nosnippet>1277</a>                    metric,
+<a href=#1278 id=1278 data-nosnippet>1278</a>                    threshold: <span class="kw-2">*</span>threshold,
+<a href=#1279 id=1279 data-nosnippet>1279</a>                    score_alias: score_alias.clone(),
+<a href=#1280 id=1280 data-nosnippet>1280</a>                })
+<a href=#1281 id=1281 data-nosnippet>1281</a>            }
+<a href=#1282 id=1282 data-nosnippet>1282</a>
+<a href=#1283 id=1283 data-nosnippet>1283</a>            UnaryOp::VectorScore {
+<a href=#1284 id=1284 data-nosnippet>1284</a>                embedding,
+<a href=#1285 id=1285 data-nosnippet>1285</a>                property_key,
+<a href=#1286 id=1286 data-nosnippet>1286</a>                metric,
+<a href=#1287 id=1287 data-nosnippet>1287</a>                score_alias,
+<a href=#1288 id=1288 data-nosnippet>1288</a>            } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::VectorScore {
+<a href=#1289 id=1289 data-nosnippet>1289</a>                input: Box::new(input),
+<a href=#1290 id=1290 data-nosnippet>1290</a>                embedding: embedding.clone(),
+<a href=#1291 id=1291 data-nosnippet>1291</a>                property_key: property_key.clone(),
+<a href=#1292 id=1292 data-nosnippet>1292</a>                metric: <span class="kw-2">*</span>metric,
+<a href=#1293 id=1293 data-nosnippet>1293</a>                score_alias: score_alias.clone(),
+<a href=#1294 id=1294 data-nosnippet>1294</a>            }),
+<a href=#1295 id=1295 data-nosnippet>1295</a>
+<a href=#1296 id=1296 data-nosnippet>1296</a>            <span class="comment">// A lone Sort (not part of a chain intercepted by the fold in
+<a href=#1297 id=1297 data-nosnippet>1297</a>            // `to_physical_op`) lowers to a single-key multi-key Sort.
+<a href=#1298 id=1298 data-nosnippet>1298</a>            </span>UnaryOp::Sort { key, descending } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Sort {
+<a href=#1299 id=1299 data-nosnippet>1299</a>                input: Box::new(input),
+<a href=#1300 id=1300 data-nosnippet>1300</a>                keys: <span class="macro">vec!</span>[(key.clone(), <span class="kw-2">*</span>descending)],
+<a href=#1301 id=1301 data-nosnippet>1301</a>            }),
+<a href=#1302 id=1302 data-nosnippet>1302</a>
+<a href=#1303 id=1303 data-nosnippet>1303</a>            UnaryOp::Project(props) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Project {
+<a href=#1304 id=1304 data-nosnippet>1304</a>                input: Box::new(input),
+<a href=#1305 id=1305 data-nosnippet>1305</a>                properties: props.clone(),
+<a href=#1306 id=1306 data-nosnippet>1306</a>            }),
+<a href=#1307 id=1307 data-nosnippet>1307</a>
+<a href=#1308 id=1308 data-nosnippet>1308</a>            UnaryOp::ProjectProvenance(projection) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::ProjectProvenance {
+<a href=#1309 id=1309 data-nosnippet>1309</a>                input: Box::new(input),
+<a href=#1310 id=1310 data-nosnippet>1310</a>                projection: projection.clone(),
+<a href=#1311 id=1311 data-nosnippet>1311</a>            }),
+<a href=#1312 id=1312 data-nosnippet>1312</a>
+<a href=#1313 id=1313 data-nosnippet>1313</a>            UnaryOp::Variables(op) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Variables {
+<a href=#1314 id=1314 data-nosnippet>1314</a>                input: Box::new(input),
+<a href=#1315 id=1315 data-nosnippet>1315</a>                op: op.clone(),
+<a href=#1316 id=1316 data-nosnippet>1316</a>            }),
+<a href=#1317 id=1317 data-nosnippet>1317</a>
+<a href=#1318 id=1318 data-nosnippet>1318</a>            UnaryOp::Distinct =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Distinct {
+<a href=#1319 id=1319 data-nosnippet>1319</a>                input: Box::new(input),
+<a href=#1320 id=1320 data-nosnippet>1320</a>            }),
+<a href=#1321 id=1321 data-nosnippet>1321</a>
+<a href=#1322 id=1322 data-nosnippet>1322</a>            UnaryOp::Count =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Count {
+<a href=#1323 id=1323 data-nosnippet>1323</a>                input: Box::new(input),
+<a href=#1324 id=1324 data-nosnippet>1324</a>            }),
+<a href=#1325 id=1325 data-nosnippet>1325</a>
+<a href=#1326 id=1326 data-nosnippet>1326</a>            UnaryOp::Aggregate {
+<a href=#1327 id=1327 data-nosnippet>1327</a>                group_keys,
+<a href=#1328 id=1328 data-nosnippet>1328</a>                aggregates,
+<a href=#1329 id=1329 data-nosnippet>1329</a>            } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Aggregate {
 <a href=#1330 id=1330 data-nosnippet>1330</a>                input: Box::new(input),
-<a href=#1331 id=1331 data-nosnippet>1331</a>                time_range: <span class="kw-2">*</span>time_range,
-<a href=#1332 id=1332 data-nosnippet>1332</a>            }),
-<a href=#1333 id=1333 data-nosnippet>1333</a>
-<a href=#1334 id=1334 data-nosnippet>1334</a>            UnaryOp::TemporalWindowAggregate(spec) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::TemporalWindowAggregate {
-<a href=#1335 id=1335 data-nosnippet>1335</a>                input: Box::new(input),
-<a href=#1336 id=1336 data-nosnippet>1336</a>                spec: spec.clone(),
-<a href=#1337 id=1337 data-nosnippet>1337</a>            }),
-<a href=#1338 id=1338 data-nosnippet>1338</a>
-<a href=#1339 id=1339 data-nosnippet>1339</a>            UnaryOp::TemporalAlign(spec) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::TemporalAlign {
-<a href=#1340 id=1340 data-nosnippet>1340</a>                input: Box::new(input),
-<a href=#1341 id=1341 data-nosnippet>1341</a>                spec: spec.clone(),
-<a href=#1342 id=1342 data-nosnippet>1342</a>            }),
-<a href=#1343 id=1343 data-nosnippet>1343</a>
-<a href=#1344 id=1344 data-nosnippet>1344</a>            UnaryOp::OptionalApply { steps } =&gt; {
-<a href=#1345 id=1345 data-nosnippet>1345</a>                <span class="comment">// A leading OPTIONAL MATCH has no input rows. Its input is its
-<a href=#1346 id=1346 data-nosnippet>1346</a>                // own node scan, lowered like the scan of a MATCH, so that it
-<a href=#1347 id=1347 data-nosnippet>1347</a>                // honors the temporal clause (Issue #4148).
-<a href=#1348 id=1348 data-nosnippet>1348</a>                </span><span class="kw">let </span>input = <span class="kw">match </span>steps.first() {
-<a href=#1349 id=1349 data-nosnippet>1349</a>                    <span class="prelude-val">Some</span>(OptionalStep::Scan { label }) =&gt; <span class="self">self</span>.scan_to_physical(
-<a href=#1350 id=1350 data-nosnippet>1350</a>                        <span class="kw-2">&amp;</span>ScanOp::NodeScan {
-<a href=#1351 id=1351 data-nosnippet>1351</a>                            label: label.clone(),
-<a href=#1352 id=1352 data-nosnippet>1352</a>                            estimated_rows: <span class="prelude-val">None</span>,
-<a href=#1353 id=1353 data-nosnippet>1353</a>                        },
-<a href=#1354 id=1354 data-nosnippet>1354</a>                        temporal,
-<a href=#1355 id=1355 data-nosnippet>1355</a>                    )<span class="question-mark">?</span>,
-<a href=#1356 id=1356 data-nosnippet>1356</a>                    <span class="kw">_ </span>=&gt; input,
-<a href=#1357 id=1357 data-nosnippet>1357</a>                };
-<a href=#1358 id=1358 data-nosnippet>1358</a>                <span class="comment">// Optional hops read the same time as `UnaryOp::Traverse`.
-<a href=#1359 id=1359 data-nosnippet>1359</a>                </span><span class="kw">let </span>temporal_ctx = read_time(temporal.as_ref())<span class="question-mark">?</span>;
-<a href=#1360 id=1360 data-nosnippet>1360</a>                <span class="kw">let </span>physical_steps = steps
-<a href=#1361 id=1361 data-nosnippet>1361</a>                    .iter()
-<a href=#1362 id=1362 data-nosnippet>1362</a>                    .map(|step| <span class="kw">match </span>step {
-<a href=#1363 id=1363 data-nosnippet>1363</a>                        OptionalStep::Scan { .. } =&gt; physical::OptionalPhysicalStep::Scan,
-<a href=#1364 id=1364 data-nosnippet>1364</a>                        OptionalStep::Traverse {
-<a href=#1365 id=1365 data-nosnippet>1365</a>                            direction,
-<a href=#1366 id=1366 data-nosnippet>1366</a>                            labels,
-<a href=#1367 id=1367 data-nosnippet>1367</a>                            depth,
-<a href=#1368 id=1368 data-nosnippet>1368</a>                        } =&gt; physical::OptionalPhysicalStep::Traverse {
-<a href=#1369 id=1369 data-nosnippet>1369</a>                            direction: <span class="kw-2">*</span>direction,
-<a href=#1370 id=1370 data-nosnippet>1370</a>                            labels: labels.clone(),
-<a href=#1371 id=1371 data-nosnippet>1371</a>                            min_depth: depth.min_depth(),
-<a href=#1372 id=1372 data-nosnippet>1372</a>                            depth: cap_traversal_depth(depth),
-<a href=#1373 id=1373 data-nosnippet>1373</a>                            temporal_context: temporal_ctx,
-<a href=#1374 id=1374 data-nosnippet>1374</a>                        },
-<a href=#1375 id=1375 data-nosnippet>1375</a>                        OptionalStep::Filter(predicate) =&gt; {
-<a href=#1376 id=1376 data-nosnippet>1376</a>                            physical::OptionalPhysicalStep::Filter(predicate.clone())
-<a href=#1377 id=1377 data-nosnippet>1377</a>                        }
-<a href=#1378 id=1378 data-nosnippet>1378</a>                    })
-<a href=#1379 id=1379 data-nosnippet>1379</a>                    .collect();
-<a href=#1380 id=1380 data-nosnippet>1380</a>                <span class="prelude-val">Ok</span>(PhysicalOp::OptionalApply {
-<a href=#1381 id=1381 data-nosnippet>1381</a>                    input: Box::new(input),
-<a href=#1382 id=1382 data-nosnippet>1382</a>                    steps: physical_steps,
-<a href=#1383 id=1383 data-nosnippet>1383</a>                })
-<a href=#1384 id=1384 data-nosnippet>1384</a>            }
-<a href=#1385 id=1385 data-nosnippet>1385</a>        }
-<a href=#1386 id=1386 data-nosnippet>1386</a>    }
-<a href=#1387 id=1387 data-nosnippet>1387</a>
-<a href=#1388 id=1388 data-nosnippet>1388</a>    <span class="doccomment">/// Convert a binary operation to physical
-<a href=#1389 id=1389 data-nosnippet>1389</a>    </span><span class="kw">fn </span>binary_to_physical(
-<a href=#1390 id=1390 data-nosnippet>1390</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1391 id=1391 data-nosnippet>1391</a>        op: <span class="kw-2">&amp;</span><span class="kw">super</span>::plan::BinaryOp,
-<a href=#1392 id=1392 data-nosnippet>1392</a>        left: PhysicalOp,
-<a href=#1393 id=1393 data-nosnippet>1393</a>        right: PhysicalOp,
-<a href=#1394 id=1394 data-nosnippet>1394</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;PhysicalOp&gt; {
-<a href=#1395 id=1395 data-nosnippet>1395</a>        <span class="kw">match </span>op {
-<a href=#1396 id=1396 data-nosnippet>1396</a>            <span class="kw">super</span>::plan::BinaryOp::Union =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Union {
-<a href=#1397 id=1397 data-nosnippet>1397</a>                left: Box::new(left),
-<a href=#1398 id=1398 data-nosnippet>1398</a>                right: Box::new(right),
-<a href=#1399 id=1399 data-nosnippet>1399</a>            }),
-<a href=#1400 id=1400 data-nosnippet>1400</a>
-<a href=#1401 id=1401 data-nosnippet>1401</a>            <span class="kw">super</span>::plan::BinaryOp::Intersect =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Intersect {
-<a href=#1402 id=1402 data-nosnippet>1402</a>                left: Box::new(left),
-<a href=#1403 id=1403 data-nosnippet>1403</a>                right: Box::new(right),
-<a href=#1404 id=1404 data-nosnippet>1404</a>            }),
-<a href=#1405 id=1405 data-nosnippet>1405</a>
-<a href=#1406 id=1406 data-nosnippet>1406</a>            <span class="kw">super</span>::plan::BinaryOp::Except =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Except {
-<a href=#1407 id=1407 data-nosnippet>1407</a>                left: Box::new(left),
-<a href=#1408 id=1408 data-nosnippet>1408</a>                right: Box::new(right),
-<a href=#1409 id=1409 data-nosnippet>1409</a>            }),
-<a href=#1410 id=1410 data-nosnippet>1410</a>
-<a href=#1411 id=1411 data-nosnippet>1411</a>            <span class="kw">super</span>::plan::BinaryOp::Join {
-<a href=#1412 id=1412 data-nosnippet>1412</a>                left_key,
-<a href=#1413 id=1413 data-nosnippet>1413</a>                right_key,
-<a href=#1414 id=1414 data-nosnippet>1414</a>            } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::HashJoin {
-<a href=#1415 id=1415 data-nosnippet>1415</a>                left: Box::new(left),
-<a href=#1416 id=1416 data-nosnippet>1416</a>                right: Box::new(right),
-<a href=#1417 id=1417 data-nosnippet>1417</a>                left_key: left_key.clone(),
-<a href=#1418 id=1418 data-nosnippet>1418</a>                right_key: right_key.clone(),
-<a href=#1419 id=1419 data-nosnippet>1419</a>            }),
-<a href=#1420 id=1420 data-nosnippet>1420</a>        }
-<a href=#1421 id=1421 data-nosnippet>1421</a>    }
-<a href=#1422 id=1422 data-nosnippet>1422</a>}
-<a href=#1423 id=1423 data-nosnippet>1423</a>
-<a href=#1424 id=1424 data-nosnippet>1424</a><span class="attr">#[cfg(test)]
-<a href=#1425 id=1425 data-nosnippet>1425</a></span><span class="kw">mod </span>tests;
+<a href=#1331 id=1331 data-nosnippet>1331</a>                group_keys: group_keys.clone(),
+<a href=#1332 id=1332 data-nosnippet>1332</a>                aggregates: aggregates.clone(),
+<a href=#1333 id=1333 data-nosnippet>1333</a>            }),
+<a href=#1334 id=1334 data-nosnippet>1334</a>
+<a href=#1335 id=1335 data-nosnippet>1335</a>            UnaryOp::TemporalTrack { time_range } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::TemporalTrack {
+<a href=#1336 id=1336 data-nosnippet>1336</a>                input: Box::new(input),
+<a href=#1337 id=1337 data-nosnippet>1337</a>                time_range: <span class="kw-2">*</span>time_range,
+<a href=#1338 id=1338 data-nosnippet>1338</a>            }),
+<a href=#1339 id=1339 data-nosnippet>1339</a>
+<a href=#1340 id=1340 data-nosnippet>1340</a>            UnaryOp::TemporalWindowAggregate(spec) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::TemporalWindowAggregate {
+<a href=#1341 id=1341 data-nosnippet>1341</a>                input: Box::new(input),
+<a href=#1342 id=1342 data-nosnippet>1342</a>                spec: spec.clone(),
+<a href=#1343 id=1343 data-nosnippet>1343</a>            }),
+<a href=#1344 id=1344 data-nosnippet>1344</a>
+<a href=#1345 id=1345 data-nosnippet>1345</a>            UnaryOp::TemporalAlign(spec) =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::TemporalAlign {
+<a href=#1346 id=1346 data-nosnippet>1346</a>                input: Box::new(input),
+<a href=#1347 id=1347 data-nosnippet>1347</a>                spec: spec.clone(),
+<a href=#1348 id=1348 data-nosnippet>1348</a>            }),
+<a href=#1349 id=1349 data-nosnippet>1349</a>
+<a href=#1350 id=1350 data-nosnippet>1350</a>            UnaryOp::OptionalApply { steps } =&gt; {
+<a href=#1351 id=1351 data-nosnippet>1351</a>                <span class="comment">// A leading OPTIONAL MATCH has no input rows. Its input is its
+<a href=#1352 id=1352 data-nosnippet>1352</a>                // own node scan, lowered like the scan of a MATCH, so that it
+<a href=#1353 id=1353 data-nosnippet>1353</a>                // honors the temporal clause (Issue #4148).
+<a href=#1354 id=1354 data-nosnippet>1354</a>                </span><span class="kw">let </span>input = <span class="kw">match </span>steps.first() {
+<a href=#1355 id=1355 data-nosnippet>1355</a>                    <span class="prelude-val">Some</span>(OptionalStep::Scan { label }) =&gt; <span class="self">self</span>.scan_to_physical(
+<a href=#1356 id=1356 data-nosnippet>1356</a>                        <span class="kw-2">&amp;</span>ScanOp::NodeScan {
+<a href=#1357 id=1357 data-nosnippet>1357</a>                            label: label.clone(),
+<a href=#1358 id=1358 data-nosnippet>1358</a>                            estimated_rows: <span class="prelude-val">None</span>,
+<a href=#1359 id=1359 data-nosnippet>1359</a>                        },
+<a href=#1360 id=1360 data-nosnippet>1360</a>                        temporal,
+<a href=#1361 id=1361 data-nosnippet>1361</a>                    )<span class="question-mark">?</span>,
+<a href=#1362 id=1362 data-nosnippet>1362</a>                    <span class="kw">_ </span>=&gt; input,
+<a href=#1363 id=1363 data-nosnippet>1363</a>                };
+<a href=#1364 id=1364 data-nosnippet>1364</a>                <span class="comment">// Optional hops read the same time as `UnaryOp::Traverse`.
+<a href=#1365 id=1365 data-nosnippet>1365</a>                </span><span class="kw">let </span>temporal_ctx = read_time(temporal.as_ref())<span class="question-mark">?</span>;
+<a href=#1366 id=1366 data-nosnippet>1366</a>                <span class="kw">let </span>physical_steps = steps
+<a href=#1367 id=1367 data-nosnippet>1367</a>                    .iter()
+<a href=#1368 id=1368 data-nosnippet>1368</a>                    .map(|step| <span class="kw">match </span>step {
+<a href=#1369 id=1369 data-nosnippet>1369</a>                        OptionalStep::Scan { .. } =&gt; physical::OptionalPhysicalStep::Scan,
+<a href=#1370 id=1370 data-nosnippet>1370</a>                        OptionalStep::Traverse {
+<a href=#1371 id=1371 data-nosnippet>1371</a>                            direction,
+<a href=#1372 id=1372 data-nosnippet>1372</a>                            labels,
+<a href=#1373 id=1373 data-nosnippet>1373</a>                            depth,
+<a href=#1374 id=1374 data-nosnippet>1374</a>                        } =&gt; physical::OptionalPhysicalStep::Traverse {
+<a href=#1375 id=1375 data-nosnippet>1375</a>                            direction: <span class="kw-2">*</span>direction,
+<a href=#1376 id=1376 data-nosnippet>1376</a>                            labels: labels.clone(),
+<a href=#1377 id=1377 data-nosnippet>1377</a>                            min_depth: depth.min_depth(),
+<a href=#1378 id=1378 data-nosnippet>1378</a>                            depth: cap_traversal_depth(depth),
+<a href=#1379 id=1379 data-nosnippet>1379</a>                            temporal_context: temporal_ctx,
+<a href=#1380 id=1380 data-nosnippet>1380</a>                        },
+<a href=#1381 id=1381 data-nosnippet>1381</a>                        OptionalStep::Filter(predicate) =&gt; {
+<a href=#1382 id=1382 data-nosnippet>1382</a>                            physical::OptionalPhysicalStep::Filter(predicate.clone())
+<a href=#1383 id=1383 data-nosnippet>1383</a>                        }
+<a href=#1384 id=1384 data-nosnippet>1384</a>                    })
+<a href=#1385 id=1385 data-nosnippet>1385</a>                    .collect();
+<a href=#1386 id=1386 data-nosnippet>1386</a>                <span class="prelude-val">Ok</span>(PhysicalOp::OptionalApply {
+<a href=#1387 id=1387 data-nosnippet>1387</a>                    input: Box::new(input),
+<a href=#1388 id=1388 data-nosnippet>1388</a>                    steps: physical_steps,
+<a href=#1389 id=1389 data-nosnippet>1389</a>                })
+<a href=#1390 id=1390 data-nosnippet>1390</a>            }
+<a href=#1391 id=1391 data-nosnippet>1391</a>        }
+<a href=#1392 id=1392 data-nosnippet>1392</a>    }
+<a href=#1393 id=1393 data-nosnippet>1393</a>
+<a href=#1394 id=1394 data-nosnippet>1394</a>    <span class="doccomment">/// Convert a binary operation to physical
+<a href=#1395 id=1395 data-nosnippet>1395</a>    </span><span class="kw">fn </span>binary_to_physical(
+<a href=#1396 id=1396 data-nosnippet>1396</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1397 id=1397 data-nosnippet>1397</a>        op: <span class="kw-2">&amp;</span><span class="kw">super</span>::plan::BinaryOp,
+<a href=#1398 id=1398 data-nosnippet>1398</a>        left: PhysicalOp,
+<a href=#1399 id=1399 data-nosnippet>1399</a>        right: PhysicalOp,
+<a href=#1400 id=1400 data-nosnippet>1400</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;PhysicalOp&gt; {
+<a href=#1401 id=1401 data-nosnippet>1401</a>        <span class="kw">match </span>op {
+<a href=#1402 id=1402 data-nosnippet>1402</a>            <span class="kw">super</span>::plan::BinaryOp::Union =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Union {
+<a href=#1403 id=1403 data-nosnippet>1403</a>                left: Box::new(left),
+<a href=#1404 id=1404 data-nosnippet>1404</a>                right: Box::new(right),
+<a href=#1405 id=1405 data-nosnippet>1405</a>            }),
+<a href=#1406 id=1406 data-nosnippet>1406</a>
+<a href=#1407 id=1407 data-nosnippet>1407</a>            <span class="kw">super</span>::plan::BinaryOp::Intersect =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Intersect {
+<a href=#1408 id=1408 data-nosnippet>1408</a>                left: Box::new(left),
+<a href=#1409 id=1409 data-nosnippet>1409</a>                right: Box::new(right),
+<a href=#1410 id=1410 data-nosnippet>1410</a>            }),
+<a href=#1411 id=1411 data-nosnippet>1411</a>
+<a href=#1412 id=1412 data-nosnippet>1412</a>            <span class="kw">super</span>::plan::BinaryOp::Except =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::Except {
+<a href=#1413 id=1413 data-nosnippet>1413</a>                left: Box::new(left),
+<a href=#1414 id=1414 data-nosnippet>1414</a>                right: Box::new(right),
+<a href=#1415 id=1415 data-nosnippet>1415</a>            }),
+<a href=#1416 id=1416 data-nosnippet>1416</a>
+<a href=#1417 id=1417 data-nosnippet>1417</a>            <span class="kw">super</span>::plan::BinaryOp::Join {
+<a href=#1418 id=1418 data-nosnippet>1418</a>                left_key,
+<a href=#1419 id=1419 data-nosnippet>1419</a>                right_key,
+<a href=#1420 id=1420 data-nosnippet>1420</a>            } =&gt; <span class="prelude-val">Ok</span>(PhysicalOp::HashJoin {
+<a href=#1421 id=1421 data-nosnippet>1421</a>                left: Box::new(left),
+<a href=#1422 id=1422 data-nosnippet>1422</a>                right: Box::new(right),
+<a href=#1423 id=1423 data-nosnippet>1423</a>                left_key: left_key.clone(),
+<a href=#1424 id=1424 data-nosnippet>1424</a>                right_key: right_key.clone(),
+<a href=#1425 id=1425 data-nosnippet>1425</a>            }),
+<a href=#1426 id=1426 data-nosnippet>1426</a>        }
+<a href=#1427 id=1427 data-nosnippet>1427</a>    }
+<a href=#1428 id=1428 data-nosnippet>1428</a>}
+<a href=#1429 id=1429 data-nosnippet>1429</a>
+<a href=#1430 id=1430 data-nosnippet>1430</a><span class="attr">#[cfg(test)]
+<a href=#1431 id=1431 data-nosnippet>1431</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
