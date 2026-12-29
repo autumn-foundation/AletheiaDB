@@ -62,6 +62,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `list_unique_constraints()` with what you expect.
 - A background index save no longer passes a commit that is durable but not yet in
   memory. A crash at that moment lost the commit.
+- **Background index saves no longer stop commits.** The history save held the
+  history lock while it converted every version, for seconds on a large database.
+  Background, shutdown and replica saves now copy the state first and convert the
+  copy with no lock held, as `persist_indexes()` does.
+- **A save with nothing new to write is skipped.** The background saves run on a
+  timer too, and wrote every index file again on an idle database. So did each
+  close, also after an open that wrote nothing or just after `persist_indexes()`.
+- `persist_indexes()` works after a history flush when an embedding had a small
+  change. It failed if the flush had moved the version before the change to disk.
+- Two index saves at the same time no longer mix. A slow background save could put
+  its older file over the file of a later `persist_indexes()`, and a crash then
+  lost the commits between them.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in

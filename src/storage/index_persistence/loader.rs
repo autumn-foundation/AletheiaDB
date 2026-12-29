@@ -61,6 +61,8 @@ pub struct IndexPersistenceManager {
     /// segments below it. The lock also makes one manifest save at a time, so
     /// the published LSN is that of the file. A private leaf.
     snapshot_lsn: parking_lot::Mutex<Option<Arc<SnapshotLsn>>>,
+    /// Held for a whole save. See [`Self::lock_saves`].
+    save_lock: parking_lot::Mutex<()>,
 }
 
 impl IndexPersistenceManager {
@@ -73,6 +75,7 @@ impl IndexPersistenceManager {
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -92,6 +95,7 @@ impl IndexPersistenceManager {
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -120,6 +124,7 @@ impl IndexPersistenceManager {
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -139,6 +144,7 @@ impl IndexPersistenceManager {
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -372,6 +378,18 @@ impl IndexPersistenceManager {
         if !remap.is_identity() {
             self.file_space.lock().settle(remap, all_loaded);
         }
+    }
+
+    /// Wait for a running save, and keep other saves out.
+    ///
+    /// Take it before the applied watermark is read. Without it, a slow save
+    /// can put its older file over the file of a later save, while the manifest
+    /// has the LSN of the later one. Recovery would then skip the commits
+    /// between the two.
+    ///
+    /// It comes before every lock of a commit. It is not reentrant.
+    pub(crate) fn lock_saves(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.save_lock.lock()
     }
 
     /// The LSN of the manifest on disk, before anything else is loaded.

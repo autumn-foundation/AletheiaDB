@@ -234,7 +234,7 @@ PersistenceConfig {
     // Memory-mapped loading for large indexes
     use_mmap: true,
 
-    // Save once more when the database closes
+    // Save once more when the database closes, if something changed
     persist_on_shutdown: true,
 
     // When the background worker saves each kind of index

@@ -298,3 +298,188 @@ fn a_background_save_does_not_pass_a_commit_that_is_not_applied() {
     drop(guard);
     assert!(wait_for(&|lsn| lsn > unapplied) > unapplied);
 }
+
+/// A database whose own worker never saves, and a saver that a test drives.
+/// With `always`, each part is due in each cycle.
+fn db_with_saver(dir: &std::path::Path, always: bool) -> (crate::AletheiaDB, BackgroundSaver) {
+    let mut config = crate::config::durable_config_for_data_dir(dir);
+    config.historical.enable_cold_storage_in(dir);
+    config.historical.auto_flush = false;
+    let mut policies = PersistencePolicies::default();
+    policies.vector.time_interval_secs = u32::MAX;
+    policies.graph.time_interval_secs = u32::MAX;
+    policies.temporal.time_interval_secs = u32::MAX;
+    policies.strings.time_interval_secs = u32::MAX;
+    policies.vector.mutation_threshold = u32::MAX;
+    policies.graph.mutation_threshold = u32::MAX;
+    policies.temporal.version_threshold = u32::MAX;
+    policies.strings.new_strings_threshold = u32::MAX;
+    config.persistence.policies = policies.clone();
+    let db = crate::AletheiaDB::with_unified_config(config).unwrap();
+    if always {
+        policies.vector.time_interval_secs = 0;
+        policies.graph.time_interval_secs = 0;
+        policies.temporal.time_interval_secs = 0;
+        policies.strings.time_interval_secs = 0;
+    }
+    let saver = BackgroundSaver {
+        current: Arc::clone(&db.current),
+        historical: Arc::clone(&db.historical),
+        temporal_indexes: Arc::clone(&db.temporal_indexes),
+        wal: Arc::clone(&db.wal),
+        manager: Arc::clone(db.persistence_manager.as_ref().unwrap()),
+        tracker: Arc::clone(db.persistence_tracker.as_ref().unwrap()),
+        policies,
+        in_flight: Arc::clone(&db.in_flight),
+        clock: Arc::clone(&db.current_timestamp),
+        suspensions: Suspensions::default(),
+    };
+    (db, saver)
+}
+
+/// When each index file was written.
+fn file_times(saver: &BackgroundSaver) -> Vec<std::time::SystemTime> {
+    let manager = &saver.manager;
+    [
+        manager.graph_path().join("adjacency.idx"),
+        manager.temporal_path().join("versions.idx"),
+        manager.manifest_path(),
+    ]
+    .iter()
+    .map(|path| std::fs::metadata(path).unwrap().modified().unwrap())
+    .collect()
+}
+
+/// A save blocks writers only while it copies. A commit that comes during the
+/// conversion is not in the files, and the manifest does not claim it.
+#[test]
+fn commits_go_on_while_a_background_save_converts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, saver) = db_with_saver(dir.path(), true);
+    let create = || db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    let before = create();
+    let during = std::cell::Cell::new(None);
+    let lsn = db.wal.current_lsn().0;
+    saver.save_due(&|| {
+        // Same thread: a lock that the save still held would deadlock here.
+        assert!(db.historical.try_write().is_some());
+        assert!(db.current.snapshot_lock.try_write().is_some());
+        during.set(Some(create()));
+    });
+    assert_eq!(saver.manager.manifest_lsn_on_disk(), Some(lsn));
+    assert_eq!(saver.tracker.unsaved_mutations(IndexPart::Graph), 1);
+    assert_eq!(saver.tracker.unsaved_mutations(IndexPart::Temporal), 1);
+
+    drop(saver);
+    db.simulate_crash();
+    let (db, _saver) = db_with_saver(dir.path(), true);
+    db.get_node(before).unwrap();
+    db.get_node(during.get().unwrap()).unwrap();
+}
+
+/// A manual save that starts during a background save waits for it. Otherwise
+/// the older files of the background save would replace the newer ones, under a
+/// manifest that claims the newer commit.
+#[test]
+fn a_slow_background_save_does_not_replace_a_later_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, saver) = db_with_saver(dir.path(), true);
+    let create = || db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    create();
+    let later = std::cell::Cell::new(None);
+    std::thread::scope(|scope| {
+        saver.save_due(&|| {
+            later.set(Some(create()));
+            scope.spawn(|| db.persist_indexes().unwrap());
+            // Time for the manual save to finish, if nothing stops it.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        });
+    });
+    drop(saver);
+    db.simulate_crash();
+    let (db, _saver) = db_with_saver(dir.path(), true);
+    db.get_node(later.get().unwrap()).unwrap();
+}
+
+/// Time alone does not make a save: something must be new.
+#[test]
+fn a_background_save_with_nothing_new_writes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, saver) = db_with_saver(dir.path(), true);
+    db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    saver.save_due(&|| {});
+    let saved = file_times(&saver);
+    saver.save_due(&|| panic!("nothing is new, so nothing is copied"));
+    assert_eq!(file_times(&saver), saved);
+
+    let node = db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    saver.save_due(&|| {});
+    assert!(
+        file_times(&saver)
+            .iter()
+            .zip(&saved)
+            .all(|(new, old)| new > old)
+    );
+
+    // A flush writes nothing to the log, but the history file has the versions
+    // that it moved to disk.
+    db.write(|tx| {
+        use crate::WriteOps;
+        tx.update_node(
+            node,
+            crate::PropertyMapBuilder::new().insert("rev", 1).build(),
+        )
+    })
+    .unwrap();
+    saver.save_due(&|| {});
+    let saved = file_times(&saver);
+    assert!(db.flush_history().unwrap().versions_moved() > 0);
+    saver.save_due(&|| {});
+    assert!(file_times(&saver)[1] > saved[1]);
+}
+
+/// The save at a close is skipped when the files are up to date: after a
+/// manual save, and after an open that is followed by no write.
+#[test]
+fn a_close_saves_only_what_is_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, saver) = db_with_saver(dir.path(), false);
+    assert!(saver.save_all_at_shutdown(), "no file exists yet");
+    let node = db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    assert!(saver.save_all_at_shutdown());
+    db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    db.persist_indexes().unwrap();
+    assert!(!saver.save_all_at_shutdown());
+
+    // A new vector index writes no log record that this position shows.
+    let config = crate::HnswConfig::new(2, crate::DistanceMetric::Cosine);
+    db.enable_vector_index("embedding", config).unwrap();
+    assert!(saver.save_all_at_shutdown());
+    drop((saver, db));
+
+    let (db, saver) = db_with_saver(dir.path(), false);
+    db.get_node(node).unwrap();
+    assert!(
+        !saver.save_all_at_shutdown(),
+        "nothing was written since the open"
+    );
+    db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    assert!(saver.save_all_at_shutdown());
+    // The files are the only thing that shows a lost manifest.
+    std::fs::remove_file(saver.manager.manifest_path()).unwrap();
+    assert!(saver.save_all_at_shutdown());
+}
+
+/// Files that did not load in full are not up to date.
+#[test]
+fn a_close_after_a_damaged_load_saves_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, saver) = db_with_saver(dir.path(), false);
+    db.create_node("Item", crate::PropertyMap::new()).unwrap();
+    db.persist_indexes().unwrap();
+    let history = saver.manager.temporal_path().join("versions.idx");
+    drop((saver, db));
+    std::fs::write(&history, b"damaged").unwrap();
+    let (_db, saver) = db_with_saver(dir.path(), false);
+    assert!(saver.save_all_at_shutdown());
+}
