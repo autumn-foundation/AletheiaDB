@@ -48,7 +48,9 @@
 //! * **Index anchors.** When a pattern's first node has a string or bool
 //!   equality on an indexed `(label, property)` -- an inline property or a
 //!   pushed `WHERE` conjunct on that node alone -- its candidates come from
-//!   the index bucket instead of a scan of every node. The element check and
+//!   the index bucket instead of a scan of every node. A pushed `IN` list, or
+//!   an `OR` of equalities on one property, reads one bucket for each value,
+//!   and numbers in it compare by value. The element check and
 //!   the pushed conjuncts still run on each candidate, so the rows do not
 //!   change. A number does not anchor on the equality index, because `=`
 //!   compares `Int` and `Float` by value and that index does not. An ordered
@@ -1012,9 +1014,10 @@ impl MultiEval<'_> {
     /// the node element's labels and inline properties and each pushed
     /// conjunct that reads only the node.
     ///
-    /// When an equality on the node has an index (see
-    /// [`Self::index_anchors`]), the candidates come from the index bucket of
-    /// the smallest anchor, then the same checks as the scan. Every
+    /// When an equality or a list of values on the node has an index (see
+    /// [`Self::index_anchors`] and [`Self::value_list_candidates`]), the
+    /// candidates come from the index buckets of the smallest anchor, then the
+    /// same checks as the scan. Every
     /// node the scan keeps has the anchor's label and value, so it is in the
     /// bucket: the result holds the same nodes. Its order differs; the caller
     /// sorts by id. Without an anchor, this is [`Self::scan_node_candidates`].
@@ -1027,6 +1030,7 @@ impl MultiEval<'_> {
                     .current
                     .find_nodes_by_property(a.label, a.key, &a.value)
             })
+            .chain(self.value_list_candidates(patt))
             .min_by_key(Vec::len);
         let ids = match (
             self.range_anchor(patt, bucket.as_ref().map(Vec::len)),
@@ -1160,6 +1164,82 @@ impl MultiEval<'_> {
             }
         }
         anchors
+    }
+
+    /// The nodes that each pushed `WHERE` conjunct with a list of values
+    /// (`var.key IN [..]`, or an `OR` of equalities on one property) can keep,
+    /// for the conjuncts that read only the pattern's first node and that a
+    /// property index answers.
+    fn value_list_candidates(&self, patt: &CypherNodePattern) -> Vec<Vec<NodeId>> {
+        let (WhereFilter::Push(push), Some(var)) = (&self.filter, patt.variable.as_deref()) else {
+            return Vec::new();
+        };
+        let mut candidates = Vec::new();
+        for (conjunct, reads) in &push.bound {
+            if reads.as_slice() != [var] {
+                continue;
+            }
+            let (mut key, mut values) = (None, Vec::new());
+            if !matches!(
+                ungroup(conjunct),
+                CypherExpr::In { .. } | CypherExpr::Or(..)
+            ) || self
+                .collect_value_list(conjunct, var, &mut key, &mut values)
+                .is_none()
+            {
+                continue;
+            }
+            let Some(key) = key else { continue };
+            for label in &patt.labels {
+                if self.db.current.has_property_index(label, key) {
+                    candidates.extend(self.db.current.find_nodes_by_query_in(label, key, &values));
+                }
+            }
+        }
+        candidates
+    }
+
+    /// Add the values for which `expr` can be true to `values`, if `expr` is an
+    /// `IN`, an equality, or an `OR` of these, all on the property `key` of
+    /// `var`. `None` for any other expression.
+    fn collect_value_list<'q>(
+        &self,
+        expr: &'q CypherExpr,
+        var: &str,
+        key: &mut Option<&'q str>,
+        values: &mut Vec<PropertyValue>,
+    ) -> Option<()> {
+        let this = match ungroup(expr) {
+            CypherExpr::Or(left, right) => {
+                self.collect_value_list(left, var, key, values)?;
+                return self.collect_value_list(right, var, key, values);
+            }
+            CypherExpr::In { expr, values: list } => {
+                let CypherExpr::Property { variable, property } = ungroup(expr) else {
+                    return None;
+                };
+                if variable != var {
+                    return None;
+                }
+                for item in list {
+                    let CypherExpr::Value(value) = ungroup(item) else {
+                        return None;
+                    };
+                    match self.cypher_value_to_property(value).ok()? {
+                        // A null makes the row null at most, never true.
+                        PropertyValue::Null => {}
+                        value => values.push(value),
+                    }
+                }
+                property.as_str()
+            }
+            other => {
+                let (property, value) = self.equality_on(other, var)?;
+                values.push(value);
+                property
+            }
+        };
+        (*key.get_or_insert(this) == this).then_some(())
     }
 
     /// `(key, value)` if `conjunct` is `var.key = value` or `value = var.key`

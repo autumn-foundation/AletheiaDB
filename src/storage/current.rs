@@ -3100,6 +3100,46 @@ impl CurrentStorage {
         ids
     }
 
+    /// Ids of the nodes with `label` for which the query predicate
+    /// `property_key IN values` is true, by ascending id. Numbers compare by
+    /// value, as in [`find_nodes_by_query_eq`](Self::find_nodes_by_query_eq).
+    ///
+    /// `None` if the equality index cannot answer it: there is no index, a value
+    /// is one that it does not hold (an array, `null`), or writes keep moving
+    /// nodes between the values. The caller then reads the label.
+    pub(crate) fn find_nodes_by_query_in(
+        &self,
+        label: &str,
+        property_key: &str,
+        values: &[PropertyValue],
+    ) -> Option<Vec<NodeId>> {
+        let (Some(label_id), Some(key_id)) = (
+            GLOBAL_INTERNER.get_id(label),
+            GLOBAL_INTERNER.get_id(property_key),
+        ) else {
+            return Some(Vec::new());
+        };
+        let mut keys = Vec::with_capacity(values.len());
+        for value in values {
+            if matches!(value, PropertyValue::Float(f) if f.is_nan()) {
+                // NaN equals nothing.
+                continue;
+            }
+            let key = crate::index::property_index::value_key(value)?;
+            keys.extend(key.numeric_twin());
+            keys.push(key);
+        }
+        self.indexes
+            .find_nodes_by_property_values(label_id, key_id, &keys)
+    }
+
+    /// How many nodes have `label`.
+    pub(crate) fn label_node_count(&self, label: &str) -> usize {
+        GLOBAL_INTERNER
+            .get_id(label)
+            .map_or(0, |label| self.indexes.label_node_count(label))
+    }
+
     /// How many nodes the query predicate `label.property_key =
     /// property_value` matches when an equality index answers it, or `None`
     /// when it would scan the label (no index on the pair, or a value the

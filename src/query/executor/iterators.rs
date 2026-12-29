@@ -33,7 +33,7 @@ use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
 
-pub(crate) use property_order::{PropertyOrderScanIterator, PropertyRangeScanIterator};
+pub(crate) use property_order::{IndexedNodesIterator, PropertyOrderScanIterator};
 pub(crate) use range_traversal::{RangeHops, RangeTraversalIterator};
 pub(crate) use temporal_edge_scan::TemporalEdgeScanIterator;
 

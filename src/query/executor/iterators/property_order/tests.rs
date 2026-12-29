@@ -66,7 +66,7 @@ fn a_deleted_node_is_not_returned() {
 fn a_range_scan_returns_ids_in_ascending_order() {
     let (current, ids) = storage(&[30, 10, 20, 5]);
     let range = ValueRange::above(PropertyValue::Int(10), true).expect("range");
-    let scan = PropertyRangeScanIterator::new("Person", "age", &range, &current).expect("index");
+    let scan = IndexedNodesIterator::in_range("Person", "age", &range, &current).expect("index");
     assert_eq!(rest(scan), [ids[0], ids[1], ids[2]]);
 }
 

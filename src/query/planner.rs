@@ -55,6 +55,7 @@
 pub mod cost;
 mod index_choice;
 mod index_range;
+mod index_values;
 pub mod physical;
 pub mod rules;
 pub mod stats;
@@ -692,6 +693,7 @@ impl QueryPlanner {
         if self.storage.has_ordered_property_indexes() {
             index_range::use_index_order(&self.storage, &mut physical_op);
         }
+        index_range::keep_early_limits(&self.storage, &mut physical_op);
         let cost = self.cost_model.estimate(&physical_op, &self.stats);
 
         Ok(PhysicalPlan {
@@ -721,7 +723,7 @@ impl QueryPlanner {
                 if matches!(op, UnaryOp::Sort { .. }) {
                     return self.fold_sort_chain(logical, temporal);
                 }
-                if let Some(ranged) = self.range_scan(op, input, temporal)? {
+                if let Some(ranged) = self.index_scan(op, input, temporal)? {
                     return Ok(ranged);
                 }
                 if let Some(fused) = self.reselect_fused_scan(op, input, temporal)? {
@@ -1082,10 +1084,10 @@ impl QueryPlanner {
         }
     }
 
-    /// Read a filtered label scan or equality scan through an ordered index,
-    /// if one answers a range of the `WHERE` with fewer rows (see
-    /// [`index_range`]).
-    fn range_scan(
+    /// Read a filtered label scan or equality scan through a property index, if
+    /// one answers a range (see [`index_range`]) or a list of values (see
+    /// [`index_values`]) of the `WHERE` with fewer rows.
+    fn index_scan(
         &self,
         op: &UnaryOp,
         input: &LogicalOp,
@@ -1094,52 +1096,71 @@ impl QueryPlanner {
         let UnaryOp::Filter(predicate) = op else {
             return Ok(None);
         };
-        // The index holds current values only.
-        if !self.storage.has_ordered_property_indexes() || read_time(temporal.as_ref())?.is_some() {
-            return Ok(None);
-        }
-        let (label, choice, predicate) = match input {
+        let (label, equality) = match input {
             LogicalOp::Scan(ScanOp::NodeScan {
                 label: Some(label), ..
-            }) => {
-                let Some(choice) =
-                    index_range::range_for_label_scan(&self.storage, label, predicate)
-                else {
-                    return Ok(None);
-                };
-                (label, choice, predicate.clone())
-            }
+            }) => (label, None),
             LogicalOp::Scan(ScanOp::PropertyScan { label, key, value }) => {
-                // The best equality of the `WHERE`, and what its index returns.
-                let equality_rows = std::iter::once((key, value))
-                    .chain(index_choice::equalities(predicate))
-                    .filter_map(|(key, value)| self.indexed_rows(label, key, value))
-                    .min();
-                let Some(choice) = index_range::range_for_equality_scan(
-                    &self.storage,
-                    label,
-                    predicate,
-                    equality_rows,
-                ) else {
-                    return Ok(None);
-                };
-                // The range scan does not check the equality.
-                (
-                    label,
-                    choice,
-                    index_choice::with_equality(key, value, predicate),
-                )
+                (label, Some((key, value)))
             }
             _ => return Ok(None),
         };
-        Ok(Some(PhysicalOp::Filter {
-            input: Box::new(PhysicalOp::PropertyRangeScan {
+        // The indexes hold current values only.
+        if read_time(temporal.as_ref())?.is_some() {
+            return Ok(None);
+        }
+        // The best equality of the `WHERE`, and what its index returns.
+        let equality_rows = equality.and_then(|first| {
+            std::iter::once(first)
+                .chain(index_choice::equalities(predicate))
+                .filter_map(|(key, value)| self.indexed_rows(label, key, value))
+                .min()
+        });
+
+        let range = if !self.storage.has_ordered_property_indexes() {
+            None
+        } else if equality.is_some() {
+            index_range::range_for_equality_scan(&self.storage, label, predicate, equality_rows)
+        } else {
+            index_range::range_for_label_scan(&self.storage, label, predicate)
+        };
+        let below = range
+            .as_ref()
+            .map(|range| range.rows)
+            .or(equality_rows)
+            .unwrap_or_else(|| {
+                let nodes = self.storage.label_node_count(label);
+                match equality {
+                    Some(_) => nodes / index_range::MIN_SELECTIVITY,
+                    None => nodes,
+                }
+            });
+        let scan = if let Some(choice) =
+            index_values::best_value_list(&self.storage, label, predicate, below)
+        {
+            PhysicalOp::PropertyValuesScan {
+                label: label.clone(),
+                key: choice.key,
+                values: choice.values,
+                estimated_rows: choice.rows,
+            }
+        } else if let Some(choice) = range {
+            PhysicalOp::PropertyRangeScan {
                 label: label.clone(),
                 key: choice.key,
                 range: choice.range,
                 estimated_rows: choice.rows,
-            }),
-            predicate,
+            }
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(PhysicalOp::Filter {
+            input: Box::new(scan),
+            // The index scan does not check the equality.
+            predicate: match equality {
+                Some((key, value)) => index_choice::with_equality(key, value, predicate),
+                None => predicate.clone(),
+            },
         }))
     }
 

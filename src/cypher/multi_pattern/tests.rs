@@ -945,6 +945,68 @@ fn range_rows(db: &AletheiaDB, query: &str, below: Option<usize>) -> Option<usiz
         .map(|(index, range)| index.ids_in(&range).len())
 }
 
+/// How many nodes each value list of `query` gives for its first node.
+fn value_list_rows(db: &AletheiaDB, query: &str) -> Vec<usize> {
+    let (pattern, where_clause) = parse_match(query);
+    let params = HashMap::new();
+    let eval = MultiEval::new(
+        db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    let Some(CypherPatternElement::Node(first)) = pattern[0].elements.first() else {
+        panic!("{query} has no first node");
+    };
+    eval.value_list_candidates(first)
+        .iter()
+        .map(Vec::len)
+        .collect()
+}
+
+#[test]
+fn an_index_gives_the_first_node_of_a_value_list() {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    for i in 0..10_i64 {
+        let props = PropertyMapBuilder::new()
+            .insert("n", i)
+            .insert("k", format!("k{i}"))
+            .build();
+        db.create_node("P", props).expect("node");
+    }
+    let rows = |filter: &str| {
+        value_list_rows(
+            &db,
+            &format!("MATCH (p:P)-[:R]->(q:P) WHERE {filter} RETURN p.n, q.n"),
+        )
+    };
+    assert!(rows("p.k IN ['k1']").is_empty(), "no index");
+    for key in ["k", "n"] {
+        db.property_index("P", key).enable().expect("index");
+    }
+    for (filter, expected) in [
+        ("p.k IN ['k1', 'k2', 'k1', 'none', null]", vec![2]),
+        ("p.n IN [1, 2.0, 3.5]", vec![2]),
+        ("p.k IN []", vec![0]),
+        ("p.k = 'k1' OR ('k2' = p.k OR p.k IN ['k3'])", vec![3]),
+        ("p.k IN ['k1'] AND p.n IN [1, 2]", vec![1, 2]),
+        // An equality has its own anchor.
+        ("p.k = 'k1'", vec![]),
+        ("NOT p.k IN ['k1']", vec![]),
+        ("p.k = 'k1' OR p.n = 1", vec![]),
+        ("p.k = 'k1' OR p.n > 1", vec![]),
+        ("p.k = 'k1' OR p.k = null", vec![]),
+        ("q.k IN ['k1']", vec![]),
+        ("p.k IN [q.k, 'k1']", vec![]),
+    ] {
+        assert_eq!(rows(filter), expected, "{filter}");
+    }
+}
+
 #[test]
 fn an_ordered_index_gives_the_first_node_of_a_range() {
     use crate::core::property::PropertyMapBuilder;
@@ -1209,6 +1271,14 @@ fn anchor_queries(lit: &str) -> Vec<String> {
         format!("MATCH (a:P:Q {{k: {lit}}})-[r]->(b) RETURN a, r"),
         format!("MATCH (a:P {{k: {lit}}})-[r:R]->(a) RETURN a.name, r"),
         format!("MATCH (a:P)-[:R]->(b) WHERE a.k = {lit} AND a.k = {lit} RETURN DISTINCT b.k, a.k"),
+        format!("MATCH (a:P)-[:R]->(b) WHERE a.k IN [{lit}, 's1', null] RETURN a.name, b.name"),
+        format!("MATCH (a:P)-[:R]->(b) WHERE NOT a.k IN [{lit}] RETURN a.name, b.name"),
+        format!(
+            "MATCH (a:P)-[:R]->(b) WHERE a.k = {lit} OR (a.k = 0 OR 's0' = a.k) RETURN a.name, b"
+        ),
+        format!("MATCH (a:P)-[:R]->(b) WHERE a.k = {lit} OR a.name = 1 RETURN a.name, b.name"),
+        format!("MATCH (a:P)-[:R]->(b) WHERE a.k = {lit} OR b.k = {lit} RETURN a.name, b.name"),
+        format!("MATCH (a:P)-[:R]->(b) WHERE a.k IN [b.k, {lit}] RETURN a.name, b.name"),
     ]
 }
 

@@ -530,6 +530,47 @@ impl QueryExecutor {
             .map(|deadline| iterators::DeadlinePoll::new(deadline, self.config.counters.clone()))
     }
 
+    /// Build a scan that reads a property index. `None` if the index cannot
+    /// answer it now: an index can be dropped after the query was planned, and
+    /// writes can keep a values scan from a consistent read.
+    ///
+    /// The filter and the sort of the query are still above the scan, so a label
+    /// scan in its place gives the same rows.
+    fn index_scan(&self, op: &PhysicalOp) -> Option<Box<dyn ResultIterator>> {
+        Some(match op {
+            PhysicalOp::PropertyRangeScan {
+                label, key, range, ..
+            } => Box::new(iterators::IndexedNodesIterator::in_range(
+                label,
+                key,
+                range,
+                &self.current,
+            )?),
+            PhysicalOp::PropertyValuesScan {
+                label, key, values, ..
+            } => Box::new(iterators::IndexedNodesIterator::with_values(
+                label,
+                key,
+                values,
+                &self.current,
+            )?),
+            PhysicalOp::PropertyOrderScan {
+                label,
+                key,
+                descending,
+                range,
+                ..
+            } => Box::new(iterators::PropertyOrderScanIterator::new(
+                label,
+                key,
+                range.as_ref(),
+                *descending,
+                &self.current,
+            )?),
+            _ => return None,
+        })
+    }
+
     /// Build a source operator: an operator with no input.
     ///
     /// # Errors
@@ -550,10 +591,13 @@ impl QueryExecutor {
             )));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let (PhysicalOp::PropertyRangeScan { label, .. }, Some(parallel::StartIds::List(ids))) =
-            (op, &self.start_ids)
+        if let (
+            PhysicalOp::PropertyRangeScan { label, .. }
+            | PhysicalOp::PropertyValuesScan { label, .. },
+            Some(parallel::StartIds::List(ids)),
+        ) = (op, &self.start_ids)
         {
-            return Ok(Box::new(iterators::PropertyRangeScanIterator::over_ids(
+            return Ok(Box::new(iterators::IndexedNodesIterator::over_ids(
                 label,
                 ids.clone(),
                 &self.current,
@@ -580,33 +624,11 @@ impl QueryExecutor {
                 value,
                 Arc::clone(&self.current),
             )),
-            // An index can be dropped after the query was planned. The filter
-            // and the sort above are still there, so a label scan gives the
-            // same rows.
-            PhysicalOp::PropertyRangeScan {
-                label, key, range, ..
-            } => {
-                match iterators::PropertyRangeScanIterator::new(label, key, range, &self.current) {
-                    Some(scan) => Box::new(scan),
-                    None => Box::new(self.node_scan(Some(label.clone()))),
-                }
-            }
-            PhysicalOp::PropertyOrderScan {
-                label,
-                key,
-                descending,
-                range,
-                ..
-            } => match iterators::PropertyOrderScanIterator::new(
-                label,
-                key,
-                range.as_ref(),
-                *descending,
-                &self.current,
-            ) {
-                Some(scan) => Box::new(scan),
-                None => Box::new(self.node_scan(Some(label.clone()))),
-            },
+            PhysicalOp::PropertyRangeScan { label, .. }
+            | PhysicalOp::PropertyValuesScan { label, .. }
+            | PhysicalOp::PropertyOrderScan { label, .. } => self
+                .index_scan(op)
+                .unwrap_or_else(|| Box::new(self.node_scan(Some(label.clone())))),
             PhysicalOp::HnswSearch {
                 embedding,
                 k,
@@ -1319,6 +1341,7 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::PropertyRangeScan { .. }
+            | PhysicalOp::PropertyValuesScan { .. }
             | PhysicalOp::PropertyOrderScan { .. }
     )
 }
@@ -1415,6 +1438,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyValuesScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }
@@ -1461,6 +1485,7 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyValuesScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => 0,
     }
 }
@@ -1540,6 +1565,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyValuesScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }
