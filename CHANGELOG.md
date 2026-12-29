@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order do not change. This applies to AQL, Cypher (also to the first node of a
   pattern with several variables), SQL and the query builder, with both kinds of
   index. See `docs/guides/property-indexes.md`.
+- Moving history to the cold tier takes about a tenth of the CPU instructions,
+  and a read of an old version from disk about two thirds. Each record set up a
+  new zstd context, which cost much more than the compression. Records are still
+  zstd frames, so files from before this change open, and older builds read the
+  new records.
 
 ### Fixed
 
