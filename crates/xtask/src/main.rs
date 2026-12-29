@@ -17,6 +17,7 @@ mod mutants;
 mod quickstart;
 mod release;
 mod runner;
+mod verus;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -99,6 +100,8 @@ enum Command {
         #[arg(long, env = "FUZZ_SECONDS", default_value_t = 60)]
         seconds: u64,
     },
+    /// Check the Verus proofs in formal/verus (`VERUS` names a local binary).
+    Verus,
     /// Smoke and durability test of a built container image.
     DockerSmoke {
         /// The image.
@@ -655,6 +658,7 @@ fn dispatch(cli: Cli) -> Result<Done> {
         Command::Mutants(cmd) => mutants(root, cmd),
         Command::Release(cmd) => release(root, cmd).map(|()| Done::Ok),
         Command::Bench(cmd) => bench(root, cmd).map(|()| Done::Ok),
+        Command::Verus => verus::check(root).map(|()| Done::Ok),
         Command::Fuzz { target, seconds } => fuzz::run(root, &target, seconds).map(|()| Done::Ok),
         Command::DockerSmoke { image } => docker_smoke::run(&image).map(|()| Done::Ok),
         Command::Quickstart(QuickstartCmd::Demo { budget_seconds }) => {

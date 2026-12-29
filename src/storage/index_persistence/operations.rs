@@ -43,6 +43,7 @@ use crate::storage::snapshot::{CurrentStorageSnapshot, HistoricalStorageSnapshot
 use crate::storage::wal::LSN;
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 
+use super::incremental::{ChangesCopy, IncrementalSaves};
 use super::texts::{TextTable, share_texts};
 use super::tracker::{IndexPart, PersistenceTracker, SaveMark};
 
@@ -680,6 +681,8 @@ pub(crate) struct StateCopy {
     pub(crate) graph: Option<GraphCopy>,
     /// The version history, if asked for.
     pub(crate) history: Option<HistoryCopy>,
+    /// What changed, in place of the other two, with incremental saves.
+    pub(crate) changes: Option<ChangesCopy>,
 }
 
 /// A copy of the current state, and the changes that it covers.
@@ -697,7 +700,8 @@ pub(crate) struct HistoryCopy {
 /// Copy the current state, the history, or both at one instant.
 ///
 /// `lsn` must be the applied watermark, read before this call: then the copy
-/// has every write below it. `check` runs under the history lock, before the
+/// has every write below it. With `incremental`, the copy has only what changed
+/// since the last save, of both. `check` runs under the history lock, before the
 /// copy. It must refuse while the divergence fence is set (Issue #3799): a
 /// failed apply sets the fence under `historical.write()`, so the check sees
 /// each failure that the copy could contain.
@@ -715,8 +719,18 @@ pub(crate) fn copy_state(
     tracker: Option<&PersistenceTracker>,
     lsn: u64,
     (graph, history): (bool, bool),
+    incremental: Option<&IncrementalSaves>,
     check: impl FnOnce() -> Result<()>,
 ) -> Result<StateCopy> {
+    if let Some(incremental) = incremental {
+        let guard = historical.write();
+        check()?;
+        return Ok(StateCopy {
+            graph: None,
+            history: None,
+            changes: Some(incremental.copy(current, guard, tracker)?),
+        });
+    }
     let start = |part| tracker.map(|t| t.start_save(part));
     let guard = historical.read();
     check()?;
@@ -730,7 +744,11 @@ pub(crate) fn copy_state(
         mark: start(IndexPart::Temporal),
         snapshot: guard.create_snapshot(LSN(lsn)),
     });
-    Ok(StateCopy { graph, history })
+    Ok(StateCopy {
+        graph,
+        history,
+        changes: None,
+    })
 }
 
 /// Persist temporal index to disk.
@@ -750,7 +768,7 @@ pub(crate) fn persist_temporal_index(
             snapshot: guard.create_snapshot(LSN(current_lsn)),
         }
     };
-    persist_temporal_index_from_snapshot(&copy, historical, manager, tracker, current_lsn)
+    persist_temporal_index_from_snapshot(&copy, historical, manager, Some(tracker), current_lsn)
 }
 
 /// Reconstruct the full property state of the version PRECEDING `version`,
@@ -879,7 +897,7 @@ pub(crate) fn persist_temporal_index_from_snapshot(
     &HistoryCopy { ref snapshot, mark }: &HistoryCopy,
     historical: &RwLock<HistoricalStorage>,
     manager: &Arc<IndexPersistenceManager>,
-    tracker: &Arc<PersistenceTracker>,
+    tracker: Option<&Arc<PersistenceTracker>>,
     current_lsn: u64,
 ) -> Result<()> {
     use crate::storage::index_persistence::temporal::{
@@ -1016,7 +1034,7 @@ pub(crate) fn persist_temporal_index_from_snapshot(
             StorageError::PersistenceError(format!("Failed to save temporal index: {e}"))
         })?;
 
-    if let Some(mark) = mark {
+    if let (Some(tracker), Some(mark)) = (tracker, mark) {
         tracker.set_saved_versions(snapshot.node_version_count(), snapshot.edge_version_count());
         tracker.finish_save(mark, current_lsn);
     }
@@ -1138,14 +1156,42 @@ pub(crate) fn persist_all_indexes_at_lsn(
     if let Err(e) = persist_string_interner(manager, tracker, current_lsn) {
         eprintln!("Failed to persist string interner: {e}");
     }
-    if let Err(e) = persist_graph_index(current, manager, Some(tracker), current_lsn) {
-        eprintln!("Failed to persist graph index: {e}");
-    }
-    if let Err(e) = persist_temporal_index(historical, manager, tracker, current_lsn) {
-        eprintln!("Failed to persist temporal index: {e}");
-    }
-    if let Err(e) = persist_temporal_adjacency_index(historical, manager) {
-        eprintln!("Failed to persist temporal adjacency index: {e}");
+    if let Some(incremental) = manager.incremental() {
+        let wanted = (true, true);
+        let saved = copy_state(
+            current,
+            historical,
+            Some(tracker),
+            current_lsn,
+            wanted,
+            Some(&incremental),
+            || Ok(()),
+        )
+        .and_then(|copy| match &copy.changes {
+            Some(changes) => incremental.save(changes, Some(tracker), current_lsn),
+            None => Ok(()),
+        });
+        if let Err(e) = saved {
+            eprintln!("Failed to persist the changes: {e}");
+        }
+    } else {
+        let graph = persist_graph_index(current, manager, Some(tracker), current_lsn);
+        if let Err(e) = &graph {
+            eprintln!("Failed to persist graph index: {e}");
+        }
+        let history = persist_temporal_index(historical, manager, tracker, current_lsn);
+        if let Err(e) = &history {
+            eprintln!("Failed to persist temporal index: {e}");
+        }
+        if let Err(e) = persist_temporal_adjacency_index(historical, manager) {
+            eprintln!("Failed to persist temporal adjacency index: {e}");
+        }
+        if !manager.allows_partial_saves() {
+            // The sorted files stay the valid ones unless both are written.
+            graph?;
+            history?;
+            manager.finish_leaving()?;
+        }
     }
     if let Err(e) = persist_vector_indexes(current, manager, Some(tracker), current_lsn) {
         eprintln!("Failed to persist vector indexes: {e}");
@@ -1216,6 +1262,9 @@ pub(crate) struct LoadedSnapshot {
     pub(crate) lsn: u64,
     /// Whether every file loaded in full, so that memory and disk agree.
     pub(crate) complete: bool,
+    /// The current state and the history were read in full. Every other index
+    /// file can be made again from these.
+    pub(crate) records_loaded: bool,
 }
 
 /// Load all indexes on startup.
@@ -1286,18 +1335,34 @@ pub(crate) fn load_indexes_startup(
 
     // Try to restore graph data even if manifest loading failed
     let graph_path = manager.graph_path().join("adjacency.idx");
-    if graph_path.exists() {
+    let sorted = manager
+        .load_sorted_files()
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to load sorted files: {e}")))?;
+    let from_sorted = sorted.is_some();
+    // A crash before the first manifest. The log still has everything then, and
+    // a replay of what the files have changes nothing.
+    let manifest_lsn = manifest_lsn.or(from_sorted.then_some(0));
+    let (sorted_graph, sorted_history) =
+        sorted.map(|loaded| (loaded.graph, loaded.history)).unzip();
+    if from_sorted || graph_path.exists() {
         use crate::storage::index_persistence::graph::{
             load_graph_index_with_keyring, restore_property_map_from,
         };
 
-        match load_graph_index_with_keyring(&graph_path, manager.keyring().as_ref()) {
+        let graph_file = match sorted_graph {
+            Some(graph_data) => Ok(graph_data),
+            None => load_graph_index_with_keyring(&graph_path, manager.keyring().as_ref()),
+        };
+        match graph_file {
             Ok(mut graph_data) => {
                 // Issue #3490: translate persisted (file-space) interner ids
                 // (node/edge labels, property keys, and string property values)
                 // to live interner ids before any of the resolution sites below
                 // touch them. A no-op for an identity remap.
-                interner_remap.remap_graph_index_data(&mut graph_data);
+                // Sorted files give live ids.
+                if !from_sorted {
+                    interner_remap.remap_graph_index_data(&mut graph_data);
+                }
                 graph_texts = std::mem::take(&mut graph_data.texts);
                 let current_time = time::now();
                 let mut max_node_id = 0u64;
@@ -1524,19 +1589,28 @@ pub(crate) fn load_indexes_startup(
 
     // Load temporal index (version history)
     let temporal_path = manager.temporal_path().join("versions.idx");
-    if temporal_path.exists() {
+    if from_sorted || temporal_path.exists() {
         use crate::storage::index_persistence::temporal::{
             load_temporal_index_with_keyring, restore_history_sharing,
         };
 
-        match load_temporal_index_with_keyring(&temporal_path, manager.keyring().as_ref()) {
+        let temporal_file = match sorted_history {
+            Some(temporal_data) => Ok(temporal_data),
+            None => load_temporal_index_with_keyring(&temporal_path, manager.keyring().as_ref()),
+        };
+        match temporal_file {
             Ok(mut temporal_data) => {
                 // Issue #3490: translate persisted (file-space) interner ids in
                 // the historical versions/anchors (labels, property keys, string
                 // values, and delta removed_keys) to live interner ids before
                 // restoring them. A no-op for an identity remap.
-                interner_remap.remap_temporal_index_data(&mut temporal_data);
-                share_texts(&mut temporal_data.texts, &graph_texts);
+                if !from_sorted {
+                    interner_remap.remap_temporal_index_data(&mut temporal_data);
+                }
+                // The texts of sorted files are shared already.
+                if !from_sorted {
+                    share_texts(&mut temporal_data.texts, &graph_texts);
+                }
                 // Restore versions into historical storage
                 // Labels are now stored directly in the persisted entries
                 let mut historical_guard = historical.write();
@@ -1664,7 +1738,9 @@ pub(crate) fn load_indexes_startup(
         .base_path()
         .join("temporal_adjacency")
         .join("adjacency.idx");
-    if adjacency_file.exists() {
+    let records_loaded =
+        complete && all_loaded && (from_sorted || (graph_path.exists() && temporal_path.exists()));
+    if !from_sorted && adjacency_file.exists() {
         match load_temporal_adjacency_index_with_keyring_and_remap(
             manager.base_path(),
             manager.keyring().as_ref(),
@@ -1691,6 +1767,7 @@ pub(crate) fn load_indexes_startup(
     manager.settle_strings(&interner_remap, all_loaded);
     Ok(manifest_lsn.map(|lsn| LoadedSnapshot {
         lsn,
-        complete: complete && all_loaded && graph_path.exists() && temporal_path.exists(),
+        records_loaded,
+        complete: records_loaded && all_loaded,
     }))
 }

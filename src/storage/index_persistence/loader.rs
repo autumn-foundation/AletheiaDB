@@ -63,6 +63,9 @@ pub struct IndexPersistenceManager {
     snapshot_lsn: parking_lot::Mutex<Option<Arc<SnapshotLsn>>>,
     /// Held for a whole save. See [`Self::lock_saves`].
     save_lock: parking_lot::Mutex<()>,
+    /// Which files a save writes. A private leaf.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) layout: parking_lot::RwLock<super::incremental::Layout>,
 }
 
 impl IndexPersistenceManager {
@@ -76,6 +79,8 @@ impl IndexPersistenceManager {
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -96,6 +101,8 @@ impl IndexPersistenceManager {
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -125,6 +132,8 @@ impl IndexPersistenceManager {
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -145,6 +154,8 @@ impl IndexPersistenceManager {
             file_space: parking_lot::Mutex::new(FileSpace::default()),
             snapshot_lsn: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -408,6 +419,16 @@ impl IndexPersistenceManager {
     /// Save the manifest.
     pub fn save_manifest(&self, manifest: &IndexManifest) -> Result<()> {
         self.ensure_directories()?;
+        // A version of AletheiaDB that does not know the sorted files warns
+        // about this number. Without it, it takes the directory for empty.
+        #[cfg(not(target_arch = "wasm32"))]
+        let sorted = self.incremental().map(|_| {
+            let mut manifest = manifest.clone();
+            manifest.version = super::MANIFEST_VERSION_SORTED;
+            manifest
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let manifest = sorted.as_ref().unwrap_or(manifest);
         let snapshot_lsn = self.snapshot_lsn.lock();
         // A failed save can leave either manifest on disk, so the lower LSN
         // holds until the save is done.

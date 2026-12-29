@@ -882,6 +882,8 @@ impl AletheiaDB {
             return Err(err);
         }
 
+        // The rotation knows only the full files.
+        self.leave_incremental_saves()?;
         let started = Instant::now();
         let report = self.run_rotation(&manager, &enc_cfg, &new_key_source, started);
 
@@ -1924,7 +1926,7 @@ fn rotation_state_path(manager: &IndexPersistenceManager) -> std::path::PathBuf 
 /// Is a rotation breadcrumb present on disk? A present-but-corrupt breadcrumb is
 /// surfaced as an error (fail-closed, Issue #488 P1.1) rather than reported as
 /// "present" or "absent".
-fn rotation_state_present(manager: &IndexPersistenceManager) -> Result<bool> {
+pub(crate) fn rotation_state_present(manager: &IndexPersistenceManager) -> Result<bool> {
     Ok(read_rotation_state(manager)?.is_some())
 }
 

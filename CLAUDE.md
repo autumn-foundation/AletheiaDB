@@ -296,6 +296,10 @@ feature.
   comes before every lock in the list. A change that writes no WAL record and is
   in an index file must call `PersistenceTracker::record_mutation`, or the next
   save can skip it.
+- **A save can be incremental** (`incremental_saves`, ADR-0091). It finds changed
+  nodes and edges through their changed versions. Code that changes or removes a
+  version goes through `VersionMap`, or the next save misses it. The merge rule
+  is proved in `formal/verus/merge_rule.rs`; change both in one commit.
 - **One live handle per directory.** Every open takes `writer.lock`
   (`src/storage/dir_lock.rs`, ADR-0077). Code that writes to a data directory
   before it opens the database takes the lock first. A crash test calls

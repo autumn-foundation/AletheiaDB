@@ -1,0 +1,33 @@
+name: Verus proofs
+
+on:
+  pull_request:
+    paths:
+      - "formal/verus/**"
+      - "src/storage/sorted_files/**"
+      - "crates/xtask/src/verus.rs"
+      - ".github/workflows/verus.yml"
+  push:
+    branches: [trunk]
+    paths:
+      - "formal/verus/**"
+      - "crates/xtask/src/verus.rs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verus:
+    name: Verus
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the proofs
+        run: cargo xtask verus

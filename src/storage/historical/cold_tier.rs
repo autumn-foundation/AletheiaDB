@@ -232,13 +232,6 @@ fn recall<K: Copy + Eq + Hash, V: EntityVersion>(
     } += 1;
 }
 
-/// Give memory back after many versions left `map`.
-fn shrink<K: Eq + Hash, V>(map: &mut FastHashMap<K, V>) {
-    if map.capacity() / 4 > map.len() {
-        map.shrink_to_fit();
-    }
-}
-
 /// One hot version in the planning pass.
 struct Planned {
     recorded: Timestamp,
@@ -387,7 +380,7 @@ impl HistoricalStorage {
         let measure = rules.max_bytes.is_some();
         let mut hot_bytes = 0usize;
         let mut movable: Vec<Planned> = Vec::with_capacity(self.movable_version_count());
-        for (id, v) in &self.node_versions {
+        for (id, v) in self.node_versions.iter() {
             let bytes = if measure { v.estimated_size() } else { 0 };
             hot_bytes = hot_bytes.saturating_add(bytes);
             if self.node_version_heads.get(&v.node_id) != Some(id) {
@@ -402,7 +395,7 @@ impl HistoricalStorage {
                 });
             }
         }
-        for (id, v) in &self.edge_versions {
+        for (id, v) in self.edge_versions.iter() {
             let bytes = if measure { v.estimated_size() } else { 0 };
             hot_bytes = hot_bytes.saturating_add(bytes);
             if self.edge_version_heads.get(&v.edge_id) != Some(id) {
@@ -555,8 +548,8 @@ impl HistoricalStorage {
 
     /// Give the memory of removed versions back, at the end of a flush.
     pub(crate) fn shrink_hot_tier(&mut self) {
-        shrink(&mut self.node_versions);
-        shrink(&mut self.edge_versions);
+        self.node_versions.shrink();
+        self.edge_versions.shrink();
     }
 
     // --- Moving back -------------------------------------------------------

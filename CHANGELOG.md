@@ -91,6 +91,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the erasure first.
 ### Added
 
+- **`PersistenceConfig::incremental_saves`: a save writes only what changed**
+  ([ADR-0091](docs/adr/0091-saves-write-what-changed.md)). After 1,000 changes
+  in a database of 960,000 records, a save takes 12 to 15 ms and not 4.8 s. The
+  records go to sorted files in `indexes/sorted/`, and the background worker
+  merges these. The setting is off by default. The next open after a change of
+  it converts the files, both ways. Turn it off and open
+  once before you go back to an older version: 0.6.0 does not see these files, and
+  opens with only what the log still has.
 - Loose ends (experimental, `semantic-temporal`):
   `AletheiaDB::loose_ends(&LooseEndsQuery)` answers "this fact changed, so which
   others should have changed with it?". It learns from the history of a label or

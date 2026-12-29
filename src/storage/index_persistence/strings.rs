@@ -28,8 +28,9 @@ use std::sync::{Arc, OnceLock};
 
 use super::error::{IndexPersistenceError, Result};
 use super::formats::{
-    GraphIndexData, PersistedPropertyMap, PersistedPropertyValue, PersistedVersionType,
-    StringInternerData, TemporalAdjacencyData, TemporalIndexData,
+    EdgeVersionEntry, GraphIndexData, NodeVersionEntry, PersistedEdge, PersistedNode,
+    PersistedPropertyMap, PersistedPropertyValue, PersistedVersionType, StringInternerData,
+    TemporalAdjacencyData, TemporalIndexData,
 };
 use super::texts::{TextTable, is_text_id};
 use super::{INTERNER_MAGIC, MANIFEST_VERSION};
@@ -325,6 +326,52 @@ fn for_each_property_map_id(map: &mut PersistedPropertyMap, f: &mut impl FnMut(I
     }
 }
 
+/// A record of an index file that stores string ids.
+pub(crate) trait StringIdFields {
+    /// Call `f` on every string id of the record.
+    fn for_each_id(&mut self, f: &mut impl FnMut(IdUse, &mut u32));
+}
+
+impl StringIdFields for PersistedNode {
+    fn for_each_id(&mut self, f: &mut impl FnMut(IdUse, &mut u32)) {
+        f(IdUse::Name, &mut self.label_idx);
+        for_each_property_map_id(&mut self.properties, f);
+    }
+}
+
+impl StringIdFields for PersistedEdge {
+    fn for_each_id(&mut self, f: &mut impl FnMut(IdUse, &mut u32)) {
+        f(IdUse::Name, &mut self.label_idx);
+        for_each_property_map_id(&mut self.properties, f);
+    }
+}
+
+impl StringIdFields for NodeVersionEntry {
+    fn for_each_id(&mut self, f: &mut impl FnMut(IdUse, &mut u32)) {
+        f(IdUse::Name, &mut self.label_idx);
+        for_each_property_map_id(&mut self.properties, f);
+        for_each_removed_key(&mut self.version_type, f);
+    }
+}
+
+impl StringIdFields for EdgeVersionEntry {
+    fn for_each_id(&mut self, f: &mut impl FnMut(IdUse, &mut u32)) {
+        f(IdUse::Name, &mut self.label_idx);
+        for_each_property_map_id(&mut self.properties, f);
+        for_each_removed_key(&mut self.version_type, f);
+    }
+}
+
+/// Call `f` on every removed property key of a delta version.
+fn for_each_removed_key(
+    version_type: &mut PersistedVersionType,
+    f: &mut impl FnMut(IdUse, &mut u32),
+) {
+    if let PersistedVersionType::Delta { removed_keys, .. } = version_type {
+        removed_keys.iter_mut().for_each(|key| f(IdUse::Name, key));
+    }
+}
+
 /// Call `f` on every string id in graph data: node/edge labels and node/edge
 /// property maps (keys + string values).
 ///
@@ -333,12 +380,10 @@ fn for_each_property_map_id(map: &mut PersistedPropertyMap, f: &mut impl FnMut(I
 /// new id-bearing field added here reaches both.
 pub(crate) fn for_each_graph_id(data: &mut GraphIndexData, mut f: impl FnMut(IdUse, &mut u32)) {
     for node in &mut data.nodes {
-        f(IdUse::Name, &mut node.label_idx);
-        for_each_property_map_id(&mut node.properties, &mut f);
+        node.for_each_id(&mut f);
     }
     for edge in &mut data.edges {
-        f(IdUse::Name, &mut edge.label_idx);
-        for_each_property_map_id(&mut edge.properties, &mut f);
+        edge.for_each_id(&mut f);
     }
 }
 
@@ -352,20 +397,11 @@ pub(crate) fn for_each_temporal_id(
     data: &mut TemporalIndexData,
     mut f: impl FnMut(IdUse, &mut u32),
 ) {
-    let mut version = |label: &mut u32,
-                       properties: &mut PersistedPropertyMap,
-                       version_type: &mut PersistedVersionType| {
-        f(IdUse::Name, label);
-        for_each_property_map_id(properties, &mut f);
-        if let PersistedVersionType::Delta { removed_keys, .. } = version_type {
-            removed_keys.iter_mut().for_each(|key| f(IdUse::Name, key));
-        }
-    };
-    for v in &mut data.node_versions {
-        version(&mut v.label_idx, &mut v.properties, &mut v.version_type);
+    for version in &mut data.node_versions {
+        version.for_each_id(&mut f);
     }
-    for v in &mut data.edge_versions {
-        version(&mut v.label_idx, &mut v.properties, &mut v.version_type);
+    for version in &mut data.edge_versions {
+        version.for_each_id(&mut f);
     }
     for anchor in &mut data.node_anchors {
         for_each_property_map_id(&mut anchor.full_state, &mut f);
