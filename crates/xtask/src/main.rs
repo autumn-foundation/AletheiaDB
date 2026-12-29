@@ -407,6 +407,12 @@ enum QuickstartCmd {
         #[arg(long)]
         target_dir: Option<String>,
     },
+    /// Run the TypeScript SDK's README and examples against a real server.
+    Typescript {
+        /// Work directory.
+        #[arg(long)]
+        work: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -666,6 +672,9 @@ fn dispatch(cli: Cli) -> Result<Done> {
             target_dir,
         }) => quickstart::snippets(root, work.as_deref(), log.as_deref(), target_dir.as_deref())
             .map(|()| Done::Ok),
+        Command::Quickstart(QuickstartCmd::Typescript { work }) => {
+            quickstart::typescript(root, work.as_deref()).map(|()| Done::Ok)
+        }
         Command::Docs(DocsCmd::Redirect { path }) => {
             let path = root.join(path);
             smop::fs::write_string(&path, DOCS_REDIRECT)

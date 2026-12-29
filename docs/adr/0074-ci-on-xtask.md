@@ -77,7 +77,9 @@ Ported to Rust, with tests, and the originals deleted:
 Called through xtask but still Python, to port in later PRs:
 `scripts/generate_benchmark_tables.py` (`cargo xtask bench tables` and
 `report`), `scripts/onramp/clean_room_snippets.py`
-(`cargo xtask quickstart snippets`), and the incumbents' `run_all.sh`
+(`cargo xtask quickstart snippets`),
+`scripts/onramp/clean_room_typescript.py`
+(`cargo xtask quickstart typescript`), and the incumbents' `run_all.sh`
 (`cargo xtask bench incumbents`). They are report generators and Docker
 orchestration, not gates.
 
@@ -88,7 +90,9 @@ Left in YAML on purpose:
   have nothing to run locally.
 - `python-wheels.yml` (maturin-action) and `ts-sdk.yml` (npm scripts). Their
   build tools are already the task runners for those languages, and a Rust
-  build in front of a Node or Python job adds time and nothing else.
+  build in front of a Node or Python job adds time and nothing else. The
+  exception is the `first-use-docs` job in `ts-sdk.yml`, which builds the
+  server anyway.
 - `security` in `ci.yml`: the rustsec action posts check annotations.
 - Tool installs (`cargo binstall`, `taiki-e/install-action`), caches,
   artifact uploads and downloads, and release-asset uploads.

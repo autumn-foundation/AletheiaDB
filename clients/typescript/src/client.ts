@@ -105,7 +105,7 @@ function lineageToWire(refs: LineageRef[] | undefined): LineageRef[] | undefined
  *
  * @example
  * ```ts
- * const db = new AletheiaClient({ baseUrl: 'http://localhost:8080', apiKey: KEY });
+ * const db = new AletheiaClient({ baseUrl: 'http://localhost:1963', apiKey: KEY });
  * const alice = await db.createNode({ label: 'Person', properties: { name: 'Alice' } });
  * const friends = await db.asOf({ validTime: '2024-01-01T00:00:00Z' })
  *   .traverse({ startNodeId: alice.id, edgeLabel: 'KNOWS' });

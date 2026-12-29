@@ -6,7 +6,7 @@ The official **TypeScript SDK** for [AletheiaDB](https://github.com/autumn-found
 - **ESM + CJS** dual build with full type declarations.
 - **0 `any`** in the published type surface (lint-enforced).
 
-> **Status:** wraps the autumn-server HTTP surface — node/edge/traverse/temporal + admin/health **and** the vector/hybrid/query/schema/stats/batch/lineage tools (46 tools, Issue #3627). See [Coverage](#coverage) and [`COMPATIBILITY.md`](./COMPATIBILITY.md).
+> **Status:** wraps the REST surface of `aletheia-daemon` — node/edge/traverse/temporal + admin/health **and** the vector/hybrid/query/schema/stats/batch/lineage tools (46 tools, Issue #3627). See [Coverage](#coverage) and [`COMPATIBILITY.md`](./COMPATIBILITY.md).
 
 ## Install
 
@@ -18,11 +18,24 @@ The npm scope is `@aletheiadatabase` because the `aletheiadb` name is taken on n
 
 ## Quickstart
 
+**1. Start a server.** The SDK talks to `aletheia-daemon`. Run it from a checkout of [AletheiaDB](https://github.com/autumn-foundation/AletheiaDB) (this needs Rust):
+
+```bash
+export ALETHEIADB_BOOTSTRAP_ADMIN_KEY=local-dev-key
+cargo run -p aletheia-server --features cypher
+```
+
+It listens on `http://localhost:1963` and keeps the data in memory. Set `ALETHEIADB_DATA_DIR` to keep the data on disk, and use a random key for anything but a local trial. See [daemon mode](https://github.com/autumn-foundation/AletheiaDB/blob/trunk/docs/guides/daemon-mode.md).
+
+The Docker image runs a different server, the `aletheia-server` binary, which does not have these routes. If a call fails with `No route matches /nodes`, you are connected to that one.
+
+**2. Save this as `quickstart.mts`** in the project where you installed the package:
+
 ```ts
 import { AletheiaClient } from '@aletheiadatabase/client';
 
 const db = new AletheiaClient({
-  baseUrl: 'http://localhost:8080',
+  baseUrl: 'http://localhost:1963',
   apiKey: process.env.ALETHEIA_API_KEY, // omit only against an anonymous-mode server
 });
 
@@ -39,6 +52,15 @@ const friends = await db.traverse({ startNodeId: alice.id, edgeLabel: 'KNOWS', d
 for (const row of friends.results) console.log(row.node.properties.name);
 ```
 
+**3. Run it** in a second terminal, with the key from step 1:
+
+```bash
+export ALETHEIA_API_KEY=local-dev-key
+npx tsx quickstart.mts
+```
+
+It prints `healthy`, then `Bob`. The scripts in [`examples/`](https://github.com/autumn-foundation/AletheiaDB/tree/trunk/clients/typescript/examples) use the same server and key: `npx tsx examples/01-connect.ts` in `clients/typescript`.
+
 Time-to-first-query target: **< 5 minutes** from `npm install` given a running server.
 
 ## Bi-temporal `asOf` usage
@@ -51,23 +73,31 @@ AletheiaDB tracks two independent time dimensions on every fact:
 Every temporal parameter accepts a `Date`, an ISO 8601 string, **or** a number of epoch-**microseconds** — all coerced to the same wire value (millisecond precision for `Date`/string; supply a number for finer resolution).
 
 ```ts
-// "Who did Alice know on 2024-01-01?" — a point-in-time traversal.
-const asOf2024 = db.asOf({ validTime: '2024-01-01T00:00:00Z' });
-const knownThen = await asOf2024.traverse({ startNodeId: alice.id, edgeLabel: 'KNOWS' });
-
-// Each dimension is independent — set one, the other, or both:
-db.asOf({ transactionTime: new Date('2024-06-01') });          // tx-time only
-db.asOf({ validTime: 1704067200000000, transactionTime: '…' }); // both
-
-// Back-date a write with valid_time:
+// Back-date writes with `validTime`: the time from which the fact is true.
+const carol = await db.createNode({
+  label: 'Person', properties: { name: 'Carol' }, validTime: '2019-01-01',
+});
+const dave = await db.createNode({
+  label: 'Person', properties: { name: 'Dave' }, validTime: '2019-01-01',
+});
 await db.createEdge({
-  sourceId: alice.id, targetId: bob.id, label: 'KNOWS',
+  sourceId: carol.id, targetId: dave.id, label: 'KNOWS',
   validTime: new Date('2020-06-01T00:00:00Z'),
 });
 
-// Point-in-time reads:
-await db.getNodeAtTime({ nodeId: alice.id, validTime: '2024-01-01', transactionTime: '2024-06-01' });
-await db.findNodesAtTime({ label: 'Person', propertyKey: 'name', propertyValue: 'Alice', validTime: '2024-01-01' });
+// "Who did Carol know on 2024-01-01?" — a point-in-time traversal.
+const asOf2024 = db.asOf({ validTime: '2024-01-01T00:00:00Z' });
+const knownThen = await asOf2024.traverse({ startNodeId: carol.id, edgeLabel: 'KNOWS' });
+console.log(knownThen.results[0]?.node.properties.name); // "Dave"
+
+// Each dimension is independent — set one, the other, or both:
+db.asOf({ transactionTime: new Date('2024-06-01') });                   // tx-time only
+db.asOf({ validTime: 1704067200000000, transactionTime: '2024-06-01' }); // both
+
+// Point-in-time reads. A node has no state before its valid time starts, or
+// before it was recorded: such a read throws `NotFoundError`.
+await db.getNodeAtTime({ nodeId: carol.id, validTime: '2024-01-01' });
+await db.findNodesAtTime({ label: 'Person', propertyKey: 'name', propertyValue: 'Carol', validTime: '2024-01-01' });
 ```
 
 ## Vector elision (typed)
@@ -77,11 +107,11 @@ By default, embedding/vector properties come back as a compact **elided descript
 ```ts
 import { isElidedVector, isFullVector } from '@aletheiadatabase/client';
 
-const node = await db.getNode(id);                       // elided by default
+const node = await db.getNode(alice.id);                 // elided by default
 const emb = node.properties.embedding;
 if (isElidedVector(emb)) console.log('dim', emb.dim);     // { type:'vector', dim, elided:true }
 
-const full = await db.getNode(id, { includeVectors: true });
+const full = await db.getNode(alice.id, { includeVectors: true });
 if (isFullVector(full.properties.embedding)) { /* number[] */ }
 ```
 
@@ -134,7 +164,8 @@ The built-in retry policy is **off by default**. When enabled it retries **only*
 
 ```ts
 const db = new AletheiaClient({
-  baseUrl, apiKey,
+  baseUrl: 'http://localhost:1963',
+  apiKey: process.env.ALETHEIA_API_KEY,
   retry: { enabled: true, maxAttempts: 3, baseDelayMs: 100, maxDelayMs: 2000 },
 });
 ```
@@ -143,10 +174,10 @@ const db = new AletheiaClient({
 
 ```ts
 new AletheiaClient({
-  baseUrl: 'http://localhost:8080',
+  baseUrl: 'http://localhost:1963',
   apiKey: 'aletheia_sk_…',
   authScheme: 'bearer',   // default; or 'x-api-key'
-  fetch: customFetch,     // inject a fetch for older Node / tests / polyfills
+  fetch: globalThis.fetch, // default; inject a fetch for older Node / tests / polyfills
   headers: { 'x-tenant': 'acme' },
 });
 ```
@@ -171,7 +202,7 @@ await Promise.all(
     let cursor: string | undefined = first;
     while (cursor) {
       const page = await db.listNodes({ cursor });
-      handle(page.nodes);
+      for (const node of page.nodes) console.log(node.id);
       cursor = page.cursor;
     }
   }),

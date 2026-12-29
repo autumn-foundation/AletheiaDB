@@ -3,17 +3,22 @@
 # NEW, informational workflow scoped to `clients/typescript/**`. It does NOT
 # modify or gate any existing job; it runs the SDK's own install/lint/typecheck/
 # test/build pipeline on Node LTS. Tests use record-replay fetch fixtures (no
-# live server binary), so no Rust build is required here.
+# live server binary). The first-use-docs job is the exception: it builds the
+# daemon and runs the README and the examples against it.
 name: ts-sdk
 
 on:
   push:
     paths:
       - 'clients/typescript/**'
+      - 'crates/aletheia-server/src/**'
+      - 'scripts/onramp/clean_room_typescript.py'
       - '.github/workflows/ts-sdk.yml'
   pull_request:
     paths:
       - 'clients/typescript/**'
+      - 'crates/aletheia-server/src/**'
+      - 'scripts/onramp/clean_room_typescript.py'
       - '.github/workflows/ts-sdk.yml'
 
 permissions:
@@ -88,3 +93,44 @@ jobs:
 
       - name: Entry-point smoke on Node 18
         run: node --version && npm run smoke
+
+  # Onramp clean-room: starts the server with the README's own commands, installs
+  # the packed SDK in an empty project, and runs the README's blocks and the
+  # examples as written. The fixture tests cannot see a wrong port, a route that
+  # the server does not have, or a query it refuses.
+  first-use-docs:
+    name: README and examples against a real server
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache cargo build
+        uses: actions/cache@v6
+        with:
+          path: target
+          key: ${{ runner.os }}-v1-cargo-build-ts-sdk-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run the README and the examples
+        run: cargo xtask quickstart typescript --work "${RUNNER_TEMP}/onramp-typescript"

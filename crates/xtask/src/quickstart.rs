@@ -107,5 +107,21 @@ pub fn snippets(
     cmd.dir(root).echo().run()
 }
 
+/// Start the server as `clients/typescript/README.md` says, then run that
+/// page's blocks and the SDK examples
+/// (`scripts/onramp/clean_room_typescript.py`).
+///
+/// # Errors
+///
+/// Returns an error when the server does not start, or a block or an example
+/// fails.
+pub fn typescript(root: &Path, work: Option<&str>) -> Result<()> {
+    let mut cmd = sh::cmd("python3").arg("scripts/onramp/clean_room_typescript.py");
+    if let Some(w) = work {
+        cmd = cmd.args(["--work", w]);
+    }
+    cmd.dir(root).echo().run()
+}
+
 #[cfg(test)]
 mod tests;
