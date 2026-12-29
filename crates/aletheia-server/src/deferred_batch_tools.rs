@@ -75,11 +75,11 @@ pub struct CreateDriftMonitorBody {
     mcp
 )]
 pub async fn create_drift_monitor(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<CreateDriftMonitorBody>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     let mut args = Map::new();
     args.insert("property_key".to_string(), Value::from(req.property_key));
     insert_opt(&mut args, "label", req.label.map(Value::from));
@@ -146,11 +146,11 @@ pub struct DeleteDriftMonitorBody {
     mcp
 )]
 pub async fn delete_drift_monitor(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<DeleteDriftMonitorBody>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     let mut args = Map::new();
     args.insert("id".to_string(), Value::from(req.id));
     tool_json(server.dispatch_tool_json("delete_drift_monitor", Value::Object(args)))
@@ -240,11 +240,11 @@ pub struct ResolveDriftAlarmBody {
     mcp
 )]
 pub async fn resolve_drift_alarm(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<ResolveDriftAlarmBody>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     let mut args = Map::new();
     args.insert("alarm_id".to_string(), Value::from(req.alarm_id));
     tool_json(server.dispatch_tool_json("resolve_drift_alarm", Value::Object(args)))

@@ -22,9 +22,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   times as long as before the edges were there. Both costs are gone. In Rust,
   `FastHashMap` and `FastHashSet` in `core::version` have a new hasher type,
   `DenseIdHasher`.
+- Moving history to the cold tier takes about a tenth of the CPU instructions,
+  and a read of an old version from disk about two thirds. Each record set up a
+  new zstd context, which cost much more than the compression. Records are still
+  zstd frames, so files from before this change open, and older builds read the
+  new records.
 
 ### Fixed
 
+- **The daemon records which API key made a write.** `aletheia-daemon` checked
+  the key and then stored the version without `provenance.principal`, on every
+  write route and `/mcp` write tool, so history and a signed audit export could
+  not say who made a change. Creates, updates, deletes and retracts now carry
+  the key's name, as on the stdio MCP server. Versions already stored stay
+  without one.
+- `apply_batch` records the caller on the nodes and edges that it deletes. No
+  MCP server did.
 - **Vector index: a process that died during a save no longer blocks the
   index.** The save writes the usearch file, then the id mappings. A process
   that died between the two left vectors that no node owns. Then

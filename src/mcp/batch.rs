@@ -524,11 +524,14 @@ impl AletheiaMcpServer {
             })));
         }
 
+        // Principal-only, from the session (Issue #3427).
+        let deleted_by = self.parse_opt_provenance(None)?;
+
         // Phase 2: execute all operations in one write transaction. Any
         // error rolls the whole transaction back (drop-rollback): none of
         // the batch's writes are ever applied or visible.
         let outcome = self.db().write(|tx| -> Result<BatchOutput, BatchAbort> {
-            BatchRun::new(tx, planned.len()).run(&planned)
+            BatchRun::new(tx, planned.len(), deleted_by).run(&planned)
         });
 
         let (results, ref_map) = outcome.map_err(|abort| self.batch_abort_result(abort))?;
@@ -1374,11 +1377,18 @@ struct BatchRun<'t> {
     /// `NOT_FOUND` that used to catch the integer-id form.
     created_node_ids: HashMap<u64, usize>,
     created_edge_ids: HashMap<u64, usize>,
+    /// What each deletion records: the caller's principal. A delete op takes
+    /// no provenance of its own, as in `run_delete_node`.
+    deleted_by: Option<Provenance>,
     ref_map: serde_json::Map<String, serde_json::Value>,
 }
 
 impl<'t> BatchRun<'t> {
-    fn new(tx: &'t mut crate::api::transaction::WriteTransaction, op_count: usize) -> Self {
+    fn new(
+        tx: &'t mut crate::api::transaction::WriteTransaction,
+        op_count: usize,
+        deleted_by: Option<Provenance>,
+    ) -> Self {
         Self {
             tx,
             created_nodes: vec![None; op_count],
@@ -1387,6 +1397,7 @@ impl<'t> BatchRun<'t> {
             updated_committed_edges: HashMap::new(),
             created_node_ids: HashMap::new(),
             created_edge_ids: HashMap::new(),
+            deleted_by,
             ref_map: serde_json::Map::new(),
         }
     }
@@ -1573,6 +1584,11 @@ impl<'t> BatchRun<'t> {
         }))
     }
 
+    /// The core write options for a deletion.
+    fn delete_options(&self, valid_from: Option<Timestamp>) -> WriteRequestOptions {
+        write_options(valid_from, self.deleted_by.clone())
+    }
+
     /// Execute a `delete_node` op under the #3209 safe-by-default contract,
     /// counted against committed **and** batch-created adjacency.
     fn delete_node(
@@ -1606,7 +1622,7 @@ impl<'t> BatchRun<'t> {
             });
         } else {
             self.tx
-                .delete_node_with_valid_time(node_id, valid_from)
+                .delete_node_with_options(node_id, self.delete_options(valid_from))
                 .map_err(op_err(index))?;
             0
         };
@@ -1661,11 +1677,13 @@ impl<'t> BatchRun<'t> {
         // Do not use `delete_node_cascade`: it reads committed adjacency
         // again and would delete edges that this batch already removed.
         for edge_id in live_committed {
-            self.tx.delete_edge(*edge_id).map_err(op_err(index))?;
+            self.tx
+                .delete_edge_with_options(*edge_id, self.delete_options(None))
+                .map_err(op_err(index))?;
             self.deleted_committed_edges.insert(edge_id.as_u64(), index);
         }
         self.tx
-            .delete_node_with_valid_time(node_id, None)
+            .delete_node_with_options(node_id, self.delete_options(None))
             .map_err(op_err(index))?;
         let elided = self
             .batch_edges
@@ -1684,7 +1702,7 @@ impl<'t> BatchRun<'t> {
         self.check_not_created_edge(index, edge_id, "delete")?;
         self.check_not_cascaded(index, edge_id)?;
         self.tx
-            .delete_edge_with_valid_time(edge_id, valid_from)
+            .delete_edge_with_options(edge_id, self.delete_options(valid_from))
             .map_err(op_err(index))?;
         self.deleted_committed_edges.insert(edge_id.as_u64(), index);
         Ok(json!({

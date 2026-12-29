@@ -371,11 +371,11 @@ pub async fn count_nodes(
     mcp
 )]
 pub async fn create_node(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<CreateNodeRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.create_node(req))
 }
 
@@ -387,11 +387,11 @@ pub async fn create_node(
     mcp
 )]
 pub async fn update_node(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<UpdateNodeRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.update_node(req))
 }
 
@@ -404,11 +404,11 @@ pub async fn update_node(
     mcp
 )]
 pub async fn delete_node(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<DeleteNodeRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.delete_node(req))
 }
 
@@ -420,11 +420,11 @@ pub async fn delete_node(
     mcp
 )]
 pub async fn delete_node_cascade(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<DeleteNodeCascadeRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.delete_node_cascade(req))
 }
 
@@ -438,11 +438,11 @@ pub async fn delete_node_cascade(
     mcp
 )]
 pub async fn retract_node(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<RetractNodeRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.retract_node(req))
 }
 
@@ -458,11 +458,11 @@ pub async fn retract_node(
     mcp
 )]
 pub async fn create_node_with_embedding(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<CreateNodeWithEmbeddingRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.create_node_with_embedding(req))
 }
 
@@ -475,11 +475,11 @@ pub async fn create_node_with_embedding(
     mcp
 )]
 pub async fn update_node_embedding(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<UpdateNodeEmbeddingRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.update_node_embedding(req))
 }
 
