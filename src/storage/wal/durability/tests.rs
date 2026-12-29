@@ -34,7 +34,7 @@ fn test_group_commit_default() {
     assert_eq!(
         mode,
         DurabilityMode::GroupCommit {
-            max_delay_ms: 2,
+            max_delay_ms: 1,
             max_batch_size: 200
         }
     );

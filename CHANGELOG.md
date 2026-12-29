@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A property index now answers a list of values: `n.email IN ['a', 'b']`, and an
+  `OR` of equalities on one property. Such a query read every node of the label
+  before. `EXPLAIN` shows the scan as `PropertyValuesScan`. The rows and their
+  order do not change. This applies to AQL, Cypher (also to the first node of a
+  pattern with several variables), SQL and the query builder, with both kinds of
+  index. See `docs/guides/property-indexes.md`.
+
 ### Fixed
 
 - **The daemon records which API key made a write.** `aletheia-daemon` checked
@@ -17,10 +26,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without one.
 - `apply_batch` records the caller on the nodes and edges that it deletes. No
   MCP server did.
+- **Vector index: a process that died during a save no longer blocks the
+  index.** The save writes the usearch file, then the id mappings. A process
+  that died between the two left vectors that no node owns. Then
+  `rebuild_vector_index` failed on every open with "the vector operation is not
+  valid", because usearch refused a key that it already held. The open now
+  skips such an index with a warning, as it does for a corrupted file, and
+  `rebuild_vector_index` builds it again from the nodes.
+- **`ShardedVectorIndex`: a save keeps the mappings of each shard.** All shards
+  wrote one mappings file, so a loaded index named the wrong nodes. The shard
+  files are now `<path>.shard_N.usearch`. An index of one shard that an earlier
+  version saved still loads. An index of more shards is refused in most cases,
+  because its mappings are lost: build it again.
 - CI: the nightly workflow runs its tests. The nightly-Rust job filled the
   runner disk while it compiled, and the Miri job stopped at its first test but
   reported success. Miri now checks the WAL ring buffer and the vector
   serialization, and fails when it finds a problem.
+- **A database opens after `enable_encryption` and a later key rotation.** The
+  rotation did not record the new key in `encryption.state`, so the next open
+  used the old key and could not decrypt the data. The same was true for a
+  database restored from an encrypted backup. To open a database that already has
+  this problem, see
+  [`keys rotate`](docs/ENCRYPTION.md#keys-rotate--master-key-rotation).
+- After a key rotation, the running database uses the new key for a second
+  rotation, for `disable_encryption`, and for a new crypto-shred subject. It used
+  the old key until a reopen, so the data of such a subject was unreadable after
+  the reopen.
+- A key rotation that stopped after it re-encrypted the WAL or cold storage, and
+  before its end, is finished by the next open. That open could not decrypt cold
+  storage, or could give new writes LSNs that were already in use.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in
@@ -59,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edge stays in memory, and every query gives the same answer before and after a
   flush. See [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) and the
   [tiered-storage guide](docs/guides/tiered-storage-guide.md).
+- `retract_node` and `retract_edge` take an optional `provenance` over MCP, the
+  daemon and the TypeScript client (Issue #4265). It records who said that the
+  fact ended, on the retraction and on each co-retracted edge. In Rust,
+  `RetractNodeRequest` and `RetractEdgeRequest` have a new field, `provenance`.
 ### Fixed
 
 - MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
@@ -66,12 +104,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the walk first reached at the depth limit was not followed again from a
   shorter path. On a dense graph most reads lost nodes. This affected current,
   `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+- **An encrypted database no longer opens empty with the wrong key or cipher**
+  (Issue #4272). With `algorithm = "auto"`, a data directory that moved between
+  x86_64 and ARM was read with the wrong cipher, and open could return an empty
+  database with no error. `auto` now uses the cipher that the files were written
+  with. If the key or a named cipher cannot read the files, open fails with an
+  encryption error and changes no index file.
 - **A power loss no longer undoes a finished write by dropping its directory
   entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
   checkpoint and a saved sparse vector index fsynced the file but not the
   directory after the rename. A new WAL segment, a new shard commit log and a
   new chain log had the same gap, so on some file systems a power loss could
   drop the whole file, with acknowledged commits in it.
+- `find_similar` and `find_similar_in` accept any `k` (Issue #4260).
+  `usize::MAX` panicked in a debug build. It now returns every match, up to the
+  cap of 100,000. The same fault is fixed in as-of vector search,
+  `traverse_and_rank`, `collect_node_id_page`, `GestaltMatcher::find_matches`
+  and `Hindsight::find_similar`.
+- **HTTP `execute_query` and `bulk_execute_query` say when they drop rows**
+  (Issue #4262). Both stopped at 10,000 rows without `truncated: true`, and
+  ignored a higher `max_result_rows`. A cut result now has the flag, or is a
+  `413` under the `Reject` policy, and an override up to the operator ceiling
+  works. In `bulk_execute_query` the cap now applies to the rows of each
+  statement, and a cut statement has its own `truncated: true`; before, a low cap
+  dropped whole statements. A cap above 20,000 also raises the total row budget
+  of the request. With `QueryLimitsConfig::disabled()` both return every row.
 ### Changed
 
 - **MCP and daemon: a create or update refuses an argument it does not take.**
@@ -80,8 +137,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument and reported success. A `valid_from` in place of `valid_time` recorded
   the fact as true from now on. They now answer `INVALID_ARGUMENT` with
   `details.reason: "unknown_argument"` and the accepted names, and write nothing.
-  A client that sends extra keys on these calls must drop them. The Rust API,
-  reads, deletes and retractions are unchanged.
+  A client that sends extra keys on these calls must drop them. The Rust API and
+  reads are unchanged.
+- **MCP and daemon: the retract and delete tools refuse an argument they do not
+  take** (Issue #4265). `retract_node` with `valid_to` in place of `valid_time`
+  ended the fact now, and a second call could not correct the date.
+  `retract_node`, `retract_edge`, `delete_node`, `delete_edge`,
+  `delete_node_cascade` and the delete operations of `apply_batch` now answer
+  `INVALID_ARGUMENT` with `details.reason: "unknown_argument"`, and write
+  nothing. A client that sends extra keys on these calls must drop them.
 - **A question about the past no longer builds an index to answer once.** On a
   store with more than 4,096 vectors, the first as-of vector search near a past
   time built an HNSW of that time. The search now scans the snapshot, with exact
@@ -99,6 +163,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   versions, memory after a restart went from 533 MB without cold storage to
   132 MB with it. Older files load. An older AletheiaDB cannot read the new
   files, but it can restore a new backup.
+- **A durable commit waits up to 1 ms for others, not 10 ms** (Issue #4267). This
+  is the default of `AletheiaDB::open`, `ALETHEIADB_DATA_DIR`, tenants and
+  restore. A config file with no durability setting waited 2 ms, and now also
+  waits 1 ms. A commit is as durable as before. In our test, one writer went from
+  97 to 823 commits per second and 64 writers from 6,107 to 40,309. The costs: up
+  to 8.5 times as many fsyncs under load, more idle CPU with many open databases
+  (50 use 12.6% of a core, before 4.1%), and at 256 writers a p99 up to 1.4 times
+  higher. A config that sets `max_delay_ms` keeps its value; set 10 to get the
+  old wait. See [WAL.md](docs/WAL.md#choosing-max_delay_ms).
 - `GraphIndexData`, `GraphIndexDelta` and `TemporalIndexData` have a new field
   `texts`. To restore a property map from one of them, use
   `restore_property_map_from`.
@@ -117,6 +190,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next open.
 - Many distinct string values no longer fill the string table and stop the
   background save of the indexes.
+- **SQL `FROM edges` honours its time clause** (Issue #4261). `FOR SYSTEM_TIME`
+  and `FOR VALID_TIME` had no effect on `edges`: the query returned the edges of
+  now, without an error. It now returns the edges of that time, and `WHERE` and
+  `ORDER BY` read the properties they had then. A `SYSTEM_TIME BETWEEN` range is
+  refused, as on `nodes`. `PhysicalOp` has a new variant, `TemporalEdgeScan`.
 - An open with cold storage no longer decodes every version on disk, and the
   cache of the cold tier is 64 MB. It could grow to 1 GB.
 - **Listing a rare label in a namespace no longer reads the whole namespace.**

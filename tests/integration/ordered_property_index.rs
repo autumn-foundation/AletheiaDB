@@ -1,5 +1,5 @@
 //! An index changes how fast a query runs, never what it returns. Each test
-//! runs the same queries with and without ordered property indexes, in AQL
+//! runs the same queries with and without property indexes, in AQL
 //! and Cypher, and compares the rows and their order.
 
 use aletheiadb::core::NodeId;
@@ -128,8 +128,73 @@ fn queries(literal: &str, limit: usize) -> Vec<String> {
     queries
 }
 
+/// Lists of values, which both kinds of index answer.
+fn list_queries(literal: &str, limit: usize) -> Vec<String> {
+    let filters = [
+        "n.v IN []".to_string(),
+        "n.v IN [null]".to_string(),
+        format!("n.v IN [{literal}]"),
+        format!("n.v IN [{literal}, 1, 1.0, 0, {literal}]"),
+        format!("n.v IN ['b', null, {literal}, true]"),
+        format!("NOT n.v IN [{literal}, 'b']"),
+        format!("n.v = {literal} OR n.v = 2 OR n.v IN ['a', 0.5]"),
+        format!("n.v = {literal} OR n.v IS NULL"),
+        format!("n.v = {literal} OR n.g = 2"),
+        format!("n.g = 1 AND n.v IN [{literal}, 0]"),
+        format!("n.v IN [{literal}, 0, 1] AND n.v IN [1, 2] AND n.v > 0"),
+    ];
+    let mut queries = Vec::new();
+    for filter in filters {
+        let start = format!("MATCH (n:P) WHERE {filter} RETURN n");
+        queries.push(format!("{start} LIMIT {limit}"));
+        queries.push(format!("{start} ORDER BY n.v DESC LIMIT {limit}"));
+        queries.push(format!("{start} ORDER BY n.g ASC LIMIT {limit}"));
+        queries.push(start);
+    }
+    queries
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn an_index_does_not_change_the_rows_of_a_value_list(
+        before in prop::collection::vec(op(), 0..25),
+        after in prop::collection::vec(op(), 0..25),
+        literal in prop_oneof![Just("1"), Just("0.5"), Just("-1"), Just("'a'"), Just("true")],
+        limit in 0usize..4,
+    ) {
+        let filled = |kind: Option<PropertyIndexKind>| {
+            let db = AletheiaDB::new().expect("db");
+            let mut ids = Vec::new();
+            for op in &before {
+                apply(&db, &mut ids, op);
+            }
+            match kind {
+                Some(PropertyIndexKind::Ordered) => {
+                    db.property_index("P", "v").ordered().enable().expect("v");
+                    db.property_index("P", "g").ordered().enable().expect("g");
+                }
+                Some(PropertyIndexKind::Equality) => {
+                    db.property_index("P", "v").enable().expect("v");
+                }
+                None => {}
+            }
+            for op in &after {
+                apply(&db, &mut ids, op);
+            }
+            db
+        };
+        let plain = filled(None);
+        for kind in [PropertyIndexKind::Equality, PropertyIndexKind::Ordered] {
+            let indexed = filled(Some(kind));
+            for query in list_queries(literal, limit) {
+                prop_assert_eq!(run(&plain, &query), run(&indexed, &query), "AQL {:?} {}", kind, query);
+                #[cfg(feature = "cypher")]
+                prop_assert_eq!(run_cypher(&plain, &query), run_cypher(&indexed, &query), "Cypher {:?} {}", kind, query);
+            }
+        }
+    }
 
     #[test]
     fn an_index_does_not_change_the_rows(
@@ -201,6 +266,7 @@ fn a_past_read_does_not_use_the_index() {
         [ids[1].as_u64(), ids[2].as_u64()]
     );
     assert_eq!(past("RETURN n ORDER BY n.v ASC LIMIT 1"), [ids[0].as_u64()]);
+    assert_eq!(past("WHERE n.v IN [10, 99] RETURN n"), [ids[0].as_u64()]);
 }
 
 #[test]
@@ -217,6 +283,14 @@ fn a_limit_counts_rows_of_the_namespace_only() {
     let rows = db
         .execute_aql_scoped(
             "MATCH (n:P) RETURN n ORDER BY n.v ASC LIMIT 5",
+            NamespaceScope::single(Namespace::new("agent").expect("namespace")),
+        )
+        .and_then(|rows| rows.collect_all())
+        .expect("rows");
+    assert_eq!(node_ids(rows), [own.as_u64()]);
+    let rows = db
+        .execute_aql_scoped(
+            "MATCH (n:P) WHERE n.v IN [39, 40] RETURN n",
             NamespaceScope::single(Namespace::new("agent").expect("namespace")),
         )
         .and_then(|rows| rows.collect_all())

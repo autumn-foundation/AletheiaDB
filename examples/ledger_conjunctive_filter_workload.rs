@@ -51,10 +51,14 @@
 //! ```
 //!
 //! Env vars: `LEDGER_NODES` (default 5000), `LEDGER_QUERY_ITERS` (default 50),
-//! `LEDGER_ONLY` (`0`..`3`: run one workload statement only), `LEDGER_SET`
+//! `LEDGER_ONLY` (`0`..`3`, and `4`, `5` in the `in` set: run one statement only), `LEDGER_SET`
 //! (`and`, the default, or `order`: the same lookups with the indexed or more
-//! selective equality written after an unindexed one).
-//! Baselines and results: `docs/performance/ledger/conjunctive-filter.md`.
+//! selective equality written after an unindexed one, or `in`: batch lookups
+//! with `IN` lists and `OR` chains, where `verify`, `dump` and `explain` cover
+//! that set only). `LEDGER_ORDERED=1` adds an ordered index on
+//! `(Person, age)`.
+//! Baselines and results: `docs/performance/ledger/conjunctive-filter.md`, and
+//! `docs/performance/ledger/in-list.md` for the `in` set.
 
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::namespace::{Namespace, NamespaceScope};
@@ -134,6 +138,12 @@ fn build_fixture(node_count: usize) -> Fixture {
     db.property_index("Person", "city")
         .enable()
         .expect("city index");
+    if env_usize("LEDGER_ORDERED", 0) == 1 {
+        db.property_index("Person", "age")
+            .ordered()
+            .enable()
+            .expect("age index");
+    }
 
     let mut ids = Vec::with_capacity(node_count);
     for i in 0..node_count {
@@ -249,13 +259,153 @@ fn order_statements(probe: usize) -> [String; 4] {
     ]
 }
 
+/// How many emails one batch lookup asks for.
+const BATCH: usize = 20;
+
+/// The emails of one batch lookup, as a list literal. The step is prime to the
+/// node counts, so the ids are spread over the label. Some belong to a
+/// `Company` or a deleted node and match no `Person`.
+fn email_list(probe: usize, node_count: usize) -> String {
+    let emails: Vec<String> = batch_nodes(probe, node_count)
+        .map(|i| format!("'u{i}@ex.org'"))
+        .collect();
+    format!("[{}]", emails.join(", "))
+}
+
+fn batch_nodes(probe: usize, node_count: usize) -> impl Iterator<Item = usize> {
+    (0..BATCH).map(move |j| (probe + j * 211) % node_count)
+}
+
+/// The `in` workload (`LEDGER_SET=in`): lookups of several entities at once.
+/// A caller that holds a list of keys (the entities a document names, the ids
+/// of another system) asks for all of them in one statement.
+///
+/// 0. a batch of 20 unique, indexed emails;
+/// 1. an unindexed equality and three uncommon, indexed cities;
+/// 2. three emails as an `OR` chain;
+/// 3. two uncommon cities, the ten oldest people.
+fn in_statements(probe: usize, node_count: usize) -> [String; 4] {
+    [
+        format!(
+            "MATCH (n:Person) WHERE n.email IN {} RETURN n.name",
+            email_list(probe, node_count)
+        ),
+        "MATCH (n:Person) WHERE n.status = 'active' AND n.city IN ['city15', 'city17', 'city19'] \
+         RETURN n.name"
+            .to_owned(),
+        format!(
+            "MATCH (n:Person) WHERE n.email = 'u{probe}@ex.org' OR n.email = 'u{}@ex.org' \
+             OR n.email = 'u{}@ex.org' RETURN n.name",
+            (probe + 211) % node_count,
+            (probe + 422) % node_count
+        ),
+        "MATCH (n:Person) WHERE n.city IN ['city16', 'city18'] RETURN n.name, n.age \
+         ORDER BY n.age DESC, n.name ASC LIMIT 10"
+            .to_owned(),
+    ]
+}
+
+/// Statement 4 of the `in` set: who the people of a batch know. It has two
+/// variables in `RETURN`, so the multi-variable Cypher matcher runs it.
+#[cfg(feature = "cypher")]
+fn in_pattern_statement(probe: usize, node_count: usize) -> String {
+    format!(
+        "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE a.email IN {} RETURN a.name, b.name",
+        email_list(probe, node_count)
+    )
+}
+
+/// Statement 5 of the `in` set, outside the mix (`LEDGER_ONLY=5`): a list that
+/// keeps most of the nodes that have a city.
+fn in_wide_statement() -> String {
+    let cities: Vec<String> = (0..20).map(|c| format!("'city{c}'")).collect();
+    format!(
+        "MATCH (n:Person) WHERE n.city IN [{}] RETURN n.name",
+        cities.join(", ")
+    )
+}
+
 /// The workload statements of the set named by `LEDGER_SET`.
-fn workload_statements(set: &str, probe: usize) -> [String; 4] {
-    if set == "order" {
-        order_statements(probe)
-    } else {
-        statements(probe)
+fn workload_statements(set: &str, probe: usize, node_count: usize) -> [String; 4] {
+    match set {
+        "order" => order_statements(probe),
+        "in" => in_statements(probe, node_count),
+        _ => statements(probe),
     }
+}
+
+/// Edge-case statements of the `in` set for the equivalence digest.
+fn in_edge_statements(probe: usize, node_count: usize) -> Vec<String> {
+    let emails = email_list(probe, node_count);
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    let age = probe % 80;
+    let mut out: Vec<String> = in_statements(probe, node_count).into();
+    out.push(in_wide_statement());
+    let wheres = [
+        "n.email IN []".to_owned(),
+        "n.email IN [null]".to_owned(),
+        "n.email IN ['nobody', 'noone']".to_owned(),
+        format!("n.email IN ['u{probe}@ex.org', 'u{probe}@ex.org', null]"),
+        format!("n.email IN ['u{probe}@ex.org', 7, 7.5, true]"),
+        format!("NOT n.email IN {emails}"),
+        format!("NOT n.city IN ['{city}', null]"),
+        format!("n.city IN ['{city}', 'city0'] AND n.age > 40"),
+        format!("n.city IN ['{city}', 'city3'] AND n.email IN {emails}"),
+        format!("n.city = '{city}' AND n.email IN {emails}"),
+        format!("n.email IN {emails} AND n.city = '{city}'"),
+        format!("n.city IN ['{city}', 'city0', null] AND n.city IS NOT NULL"),
+        "n.city IN ['city0', null] OR n.city IS NULL".to_owned(),
+        format!("n.city = '{city}' OR n.city = 'city1' OR n.city IN ['city2', 'city3']"),
+        format!("n.city = '{city}' OR n.city = null"),
+        format!("n.city = '{city}' OR n.email = 'u{probe}@ex.org'"),
+        format!("(n.city = '{city}' OR n.city = 'city4') AND n.verified = true"),
+        format!("n.age IN [{age}, {}.0, 12.5]", (age + 1) % 80),
+        format!("n.age = {age} OR n.age = {age}.0"),
+        format!(
+            "n.age IN [{age}, {}] AND n.city IN ['{city}', 'city0']",
+            age + 5
+        ),
+        format!("n.age > 70 AND n.city IN ['{city}', 'city0']"),
+    ];
+    for w in wheres {
+        out.push(format!("MATCH (n:Person) WHERE {w} RETURN n"));
+        // The first rows of the scan: a changed row order shows here.
+        out.push(format!("MATCH (n:Person) WHERE {w} RETURN n LIMIT 5"));
+        out.push(format!("MATCH (n:Company) WHERE {w} RETURN count(n) AS c"));
+        out.push(format!(
+            "MATCH (n:Person) WHERE {w} RETURN n ORDER BY n.age DESC LIMIT 6"
+        ));
+    }
+    out.push(format!("MATCH (n) WHERE n.email IN {emails} RETURN n"));
+    out
+}
+
+/// Cypher patterns with two variables for the equivalence digest.
+#[cfg(feature = "cypher")]
+fn in_pattern_edge_statements(probe: usize, node_count: usize) -> Vec<String> {
+    let emails = email_list(probe, node_count);
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    let age = probe % 80;
+    [
+        format!("a.email IN {emails}"),
+        "a.email IN []".to_owned(),
+        "a.email IN [null]".to_owned(),
+        format!("NOT a.email IN {emails}"),
+        format!("a.email IN {emails} AND b.age > 40"),
+        format!("a.city IN ['{city}', null, 'city17'] AND a.verified = true"),
+        format!("a.city = '{city}' AND a.email IN {emails}"),
+        format!("a.age IN [{age}, {}.0] AND a.city = '{city}'", age + 1),
+        format!(
+            "a.email = 'u{probe}@ex.org' OR a.email = 'u{}@ex.org'",
+            probe + 1
+        ),
+        format!("a.email IN {emails} AND b.city IN ['{city}', 'city0']"),
+        format!("a.email IN {emails} AND a.age = b.age"),
+        format!("a.email IN {emails} AND a.name STARTS WITH 'N1'"),
+    ]
+    .into_iter()
+    .map(|w| format!("MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE {w} RETURN a.name, b.name"))
+    .collect()
 }
 
 /// Edge-case statements for the equivalence digest.
@@ -341,7 +491,28 @@ fn run_queries(
     let mut work = Work::default();
     for i in 0..iters {
         let probe = (i * 37 + 3) % node_count;
-        for (k, q) in workload_statements(set, probe).into_iter().enumerate() {
+        if set == "in" {
+            #[cfg(feature = "cypher")]
+            if only.is_none_or(|o| o == 4) {
+                let q = in_pattern_statement(probe, node_count);
+                let rows = db
+                    .execute_cypher(&q)
+                    .and_then(|r| r.collect_all())
+                    .expect("execute_cypher");
+                work.rows += rows.len() as u64;
+            }
+            if only == Some(5) {
+                let rows = db
+                    .execute_aql(&in_wide_statement())
+                    .and_then(|r| r.collect_all())
+                    .expect("execute_aql");
+                work.rows += rows.len() as u64;
+            }
+        }
+        for (k, q) in workload_statements(set, probe, node_count)
+            .into_iter()
+            .enumerate()
+        {
             if only.is_some_and(|o| o != k) {
                 continue;
             }
@@ -468,7 +639,54 @@ fn order_oracle(fx: &Fixture, probe: usize) -> [Vec<u64>; 4] {
     out
 }
 
-fn verify(fx: &Fixture, node_count: usize) {
+/// Independent oracle for the `in` set: every live `Person`, filtered in Rust.
+/// The wide statement is last.
+fn in_oracle(fx: &Fixture, probe: usize, node_count: usize) -> [Vec<u64>; 5] {
+    let emails: Vec<String> = batch_nodes(probe, node_count)
+        .map(|i| format!("u{i}@ex.org"))
+        .collect();
+    let has = |p: &PropertyMap, k: &str, list: &[&str]| {
+        list.iter().any(|lit| eq_str(p, k, lit) == Some(true))
+    };
+    let batch: Vec<&str> = emails.iter().map(String::as_str).collect();
+    let mut out: [Vec<u64>; 5] = Default::default();
+    let mut oldest: Vec<(i64, String, u64)> = Vec::new();
+    for (i, id) in fx.ids.iter().enumerate() {
+        let Ok(n) = fx.db.get_node(*id) else { continue };
+        if label_of(i) != "Person" {
+            continue;
+        }
+        let p = &n.properties;
+        if has(p, "email", &batch) {
+            out[0].push(id.as_u64());
+        }
+        if has(p, "status", &["active"]) && has(p, "city", &["city15", "city17", "city19"]) {
+            out[1].push(id.as_u64());
+        }
+        if has(p, "email", &batch[..3]) {
+            out[2].push(id.as_u64());
+        }
+        if has(p, "city", &["city16", "city18"]) {
+            let age = match p.get("age") {
+                Some(PropertyValue::Int(a)) => *a,
+                Some(PropertyValue::Float(a)) => *a as i64,
+                _ => unreachable!("every person has an age"),
+            };
+            oldest.push((-age, format!("N{i}"), id.as_u64()));
+        }
+        if matches!(p.get("city"), Some(PropertyValue::String(_))) {
+            out[4].push(id.as_u64());
+        }
+    }
+    oldest.sort();
+    out[3] = oldest.into_iter().take(10).map(|(_, _, id)| id).collect();
+    for v in &mut out {
+        v.sort_unstable();
+    }
+    out
+}
+
+fn verify(fx: &Fixture, set: &str, node_count: usize) {
     let mut checked = 0_usize;
     let mut mismatched = 0_usize;
     let mut rows_total = 0_usize;
@@ -478,11 +696,24 @@ fn verify(fx: &Fixture, node_count: usize) {
         .filter(|p| *p < node_count)
         .collect();
     for &probe in &probes {
-        let sets = [
-            (statements(probe), oracle(fx, probe)),
-            (order_statements(probe), order_oracle(fx, probe)),
-        ];
-        for (q, want) in sets.iter().flat_map(|(qs, ws)| qs.iter().zip(ws.iter())) {
+        let cases: Vec<(String, Vec<u64>)> = if set == "in" {
+            in_statements(probe, node_count)
+                .into_iter()
+                .chain([in_wide_statement()])
+                .zip(in_oracle(fx, probe, node_count))
+                .collect()
+        } else {
+            statements(probe)
+                .into_iter()
+                .zip(oracle(fx, probe))
+                .chain(
+                    order_statements(probe)
+                        .into_iter()
+                        .zip(order_oracle(fx, probe)),
+                )
+                .collect()
+        };
+        for (q, want) in &cases {
             let got = node_ids_of(
                 &fx.db
                     .execute_aql(q)
@@ -535,7 +766,7 @@ fn rows_digest_line(rows: &[QueryRow], ordered: bool) -> Vec<String> {
     lines
 }
 
-fn dump(fx: &Fixture, node_count: usize) {
+fn dump(fx: &Fixture, set: &str, node_count: usize) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     let mut statements_run = 0_usize;
@@ -548,8 +779,27 @@ fn dump(fx: &Fixture, node_count: usize) {
         ("all", Some(NamespaceScope::All)),
     ];
     for probe in (0..node_count).step_by((node_count / 40).max(1)) {
-        for q in edge_statements(probe) {
-            let ordered = q.contains("ORDER BY");
+        #[cfg(feature = "cypher")]
+        if set == "in" {
+            for q in in_pattern_edge_statements(probe, node_count) {
+                let rows = fx
+                    .db
+                    .execute_cypher(&q)
+                    .and_then(|r| r.collect_all())
+                    .expect("execute_cypher");
+                rows_total += rows.len();
+                statements_run += 1;
+                (&q, rows_digest_line(&rows, false)).hash(&mut h);
+            }
+        }
+        let edge_set = if set == "in" {
+            in_edge_statements(probe, node_count)
+        } else {
+            edge_statements(probe)
+        };
+        for q in edge_set {
+            // The `in` set also pins the order of unsorted rows (by id).
+            let ordered = set == "in" || q.contains("ORDER BY");
             for (name, scope) in &scopes {
                 let res = match scope {
                     None => fx.db.execute_aql(&q),
@@ -590,8 +840,19 @@ fn dump(fx: &Fixture, node_count: usize) {
 }
 
 #[cfg(feature = "cypher")]
-fn explain(fx: &Fixture) {
-    for q in statements(3).into_iter().chain(order_statements(3)) {
+fn explain(fx: &Fixture, set: &str, node_count: usize) {
+    let all: Vec<String> = if set == "in" {
+        in_statements(3, node_count)
+            .into_iter()
+            .chain([in_wide_statement()])
+            .collect()
+    } else {
+        statements(3)
+            .into_iter()
+            .chain(order_statements(3))
+            .collect()
+    };
+    for q in all {
         for prefix in ["EXPLAIN", "PROFILE"] {
             let rows = fx
                 .db
@@ -610,7 +871,7 @@ fn explain(fx: &Fixture) {
 }
 
 #[cfg(not(feature = "cypher"))]
-fn explain(_fx: &Fixture) {
+fn explain(_fx: &Fixture, _set: &str, _node_count: usize) {
     println!("explain mode needs --features cypher");
 }
 
@@ -618,16 +879,16 @@ fn main() {
     let node_count = env_usize("LEDGER_NODES", 5_000);
     let iters = env_usize("LEDGER_QUERY_ITERS", 50);
     let mode = std::env::var("LEDGER_MODE").unwrap_or_else(|_| "run".to_owned());
+    let set = std::env::var("LEDGER_SET").unwrap_or_else(|_| "and".to_owned());
     let fx = build_fixture(node_count);
     match mode.as_str() {
-        "verify" => verify(&fx, node_count),
-        "dump" => dump(&fx, node_count),
-        "explain" => explain(&fx),
+        "verify" => verify(&fx, &set, node_count),
+        "dump" => dump(&fx, &set, node_count),
+        "explain" => explain(&fx, &set, node_count),
         _ => {
             let only = std::env::var("LEDGER_ONLY")
                 .ok()
                 .and_then(|s| s.parse().ok());
-            let set = std::env::var("LEDGER_SET").unwrap_or_else(|_| "and".to_owned());
             let work = run_queries(&fx.db, &set, node_count, iters, only);
             println!(
                 "rows={} set={set} nodes={node_count} iters={iters}",

@@ -190,7 +190,7 @@ impl AletheiaDB {
 
         // The current key source + version protect the on-disk ciphertext; record
         // them so a resumed disable can rebuild the decrypt ciphers.
-        let enc_cfg = self.encryption_config.clone().ok_or_else(|| {
+        let enc_cfg = self.encryption_settings().ok_or_else(|| {
             Error::FailedPrecondition(
                 "database reports encrypted but has no retained encryption config to source the \
                  current key from; cannot disable"

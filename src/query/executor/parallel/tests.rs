@@ -177,6 +177,30 @@ fn an_indexed_range_gives_the_same_rows() {
     }
 }
 
+/// The nodes of a value list split in the same way.
+#[test]
+fn an_indexed_value_list_gives_the_same_rows() {
+    let db = graph();
+    let grades = "n.grade IN [0, 1, 2, 3, 4, 5]";
+    let queries = [
+        format!("MATCH (n:Person) WHERE {grades} RETURN n"),
+        format!("MATCH (n:Person) WHERE {grades} AND n.team = 1 RETURN n ORDER BY n.name"),
+        format!("MATCH (n:Person)-[:KNOWS]->(m) WHERE {grades} RETURN m"),
+        format!("MATCH (n:Person) WHERE {grades} RETURN COUNT(*)"),
+    ];
+    let serial = |text: &str| rows(&executor(&db), plan(&db, aql(text), false));
+    let scanned: Vec<_> = queries.iter().map(|text| serial(text)).collect();
+    db.property_index("Person", "grade")
+        .enable()
+        .expect("index");
+    for (text, scanned) in queries.iter().zip(scanned) {
+        same_rows(&db, text, &aql(text), &NamespaceScope::All);
+        assert_eq!(serial(text), scanned, "{text}");
+    }
+    let explain = plan(&db, aql(&queries[0]), true).explain();
+    assert!(explain.contains("PropertyValuesScan"), "{explain}");
+}
+
 #[cfg(feature = "cypher")]
 #[test]
 fn an_aggregate_gives_the_same_values() {

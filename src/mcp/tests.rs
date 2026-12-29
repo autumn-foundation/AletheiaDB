@@ -6686,6 +6686,7 @@ mod retraction_tests {
             node_id,
             valid_time: Some(t_retract),
             detach: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert!(
@@ -6725,6 +6726,7 @@ mod retraction_tests {
             node_id,
             valid_time: Some(rfc3339_hours_ago(now, 1)),
             detach: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert!(
@@ -6790,6 +6792,7 @@ mod retraction_tests {
             node_id: a,
             valid_time: Some(rfc3339_hours_ago(now, 1)),
             detach: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
 
@@ -6839,6 +6842,7 @@ mod retraction_tests {
             node_id: a,
             valid_time: Some(t_retract),
             detach: Some(true),
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert!(
@@ -6875,6 +6879,7 @@ mod retraction_tests {
         let re_retract = server.retract_edge(RetractEdgeRequest {
             edge_id: edge.id,
             valid_time: Some(rfc3339_hours_ago(now, 0)),
+            provenance: None,
         });
         let re_retract: serde_json::Value = serde_json::from_str(&re_retract).unwrap();
         assert!(re_retract.get("error").is_none(), "got {re_retract}");
@@ -6896,6 +6901,7 @@ mod retraction_tests {
             node_id,
             valid_time: Some(rfc3339_hours_ago(now, 2)),
             detach: None,
+            provenance: None,
         });
         let first: serde_json::Value = serde_json::from_str(&first).unwrap();
         assert!(first.get("error").is_none(), "got {first}");
@@ -6906,6 +6912,7 @@ mod retraction_tests {
             node_id,
             valid_time: Some(rfc3339_hours_ago(now, 1)),
             detach: None,
+            provenance: None,
         });
         let second: serde_json::Value = serde_json::from_str(&second).unwrap();
         assert!(second.get("error").is_none(), "got {second}");
@@ -6927,6 +6934,7 @@ mod retraction_tests {
             node_id,
             valid_time: Some("not-a-timestamp".to_string()),
             detach: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(value["error"]["code"], "INVALID_ARGUMENT", "got {value}");
@@ -6954,6 +6962,7 @@ mod retraction_tests {
             node_id,
             valid_time: Some(rfc3339_hours_ago(now, 2)),
             detach: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         // Matches #3221's existing mapping for the
@@ -6970,6 +6979,7 @@ mod retraction_tests {
             node_id: 999_999,
             valid_time: None,
             detach: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(value["error"]["code"], "NOT_FOUND", "got {value}");
@@ -6997,6 +7007,7 @@ mod retraction_tests {
         let response = server.retract_edge(RetractEdgeRequest {
             edge_id: edge.id,
             valid_time: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert!(
@@ -7036,6 +7047,7 @@ mod retraction_tests {
         let response = server.retract_edge(RetractEdgeRequest {
             edge_id: 999_999,
             valid_time: None,
+            provenance: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(value["error"]["code"], "NOT_FOUND", "got {value}");
@@ -7066,6 +7078,7 @@ mod retraction_tests {
             node_id: a,
             valid_time: Some(rfc3339_hours_ago(now, 1)),
             detach: None,
+            provenance: None,
         });
         let refusal: serde_json::Value = serde_json::from_str(&refusal).unwrap();
         assert_eq!(
@@ -7083,6 +7096,7 @@ mod retraction_tests {
             node_id: a,
             valid_time: Some(rfc3339_hours_ago(now, 1)),
             detach: Some(true),
+            provenance: None,
         });
         let detach: serde_json::Value = serde_json::from_str(&detach).unwrap();
         assert!(detach.get("error").is_none(), "got {detach}");
@@ -7129,6 +7143,7 @@ mod retraction_tests {
             node_id: x,
             valid_time: Some(rfc3339_hours_ago(now, 1)),
             detach: None,
+            provenance: None,
         });
         let refusal: serde_json::Value = serde_json::from_str(&refusal).unwrap();
         assert_eq!(
@@ -7142,6 +7157,7 @@ mod retraction_tests {
             node_id: x,
             valid_time: Some(rfc3339_hours_ago(now, 1)),
             detach: Some(true),
+            provenance: None,
         });
         let detach: serde_json::Value = serde_json::from_str(&detach).unwrap();
         assert!(detach.get("error").is_none(), "got {detach}");

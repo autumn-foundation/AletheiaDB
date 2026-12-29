@@ -719,7 +719,7 @@ impl AletheiaDB {
         // durable authority applied, and before anything uses a key (ADR-0073).
         config.crypto_profile.check_config(&config).into_result()?;
         let resume = startup::resolve_resume_ciphers(&mut config)?;
-        let keys = startup::AtRestKeys::build(&config)?;
+        let keys = startup::AtRestKeys::build(&mut config)?;
 
         let persistence = startup::PersistenceParts::build(&config, &resume, &keys);
         let (wal, entries) = startup::open_wal(&config, &resume, &keys, &persistence, &dir_lock)?;
@@ -735,6 +735,11 @@ impl AletheiaDB {
             dir_lock,
         );
         let manager = persistence.manager.as_ref();
+        #[cfg(not(target_arch = "wasm32"))]
+        let rotating_to = manager
+            .map(|manager| crate::db::rotation::pending_rotation_target(manager))
+            .transpose()?
+            .flatten();
 
         // Hold the adjacency worker during replay. Else it can compact a
         // half-replayed index (Issue #3850). Settle on this thread with no
@@ -760,6 +765,10 @@ impl AletheiaDB {
         #[cfg(not(target_arch = "wasm32"))]
         db.finish_cold_tier(&config, manager)?;
         db.finish_subject_keyring_rotation(&config, manager)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(manager), Some(source)) = (manager, rotating_to) {
+            db.adopt_key_if_rotated(manager, source)?;
+        }
 
         seed_startup_current_timestamp(&db)?;
         db.open_provenance_chain(&config.chain, &data_root)?;

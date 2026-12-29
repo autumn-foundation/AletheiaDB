@@ -200,6 +200,24 @@ What changed (2026-07-08):
   does not generate mutants there by default.
 - Both CI paths now run tests via `--test-tool nextest`.
 
+### Addendum (2026-12-28): weekly geometry from measured times (Issue #4268)
+
+The tree grew from about 12,000 to 28,547 mutants, and a mutant costs 6 to 9
+minutes on average, depending on the runner. With 96 shards each weekly job
+had 289 mutants and tested 34 to 56 before the 350-minute limit cancelled it.
+Shards test in module order, so `src/storage`, `src/mcp` and `src/cypher` were
+never reached, and the score was still published as a full estimate.
+
+- **1200 shards**, about 24 mutants each. The slowest runner needs about 4.3
+  hours. That leaves room for timeouts, and for growth to about 40,000 mutants.
+- **The 12 shards of a week are 100 apart**, not adjacent. Adjacent round-robin
+  shards test groups of 12 neighbors: on this tree 28 files a week. Spaced
+  shards test every 100th mutant: 210 files.
+- **A shard that did not test its whole list makes the score partial.** The
+  aggregate compares the outcomes with `mutants.json`.
+- Cost: a full rotation takes 100 weeks. The runner time does not grow. More
+  jobs per week (`JOBS_PER_WEEK`) shorten the rotation.
+
 ## References
 
 - PR #888: Implementation

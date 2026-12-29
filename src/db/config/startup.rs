@@ -20,6 +20,7 @@ use crate::db::AletheiaDB;
 use crate::encryption::EncryptionManager;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::config::EncryptionConfig;
+use crate::encryption::factory::Algorithm;
 use crate::index::temporal::{TemporalIndexConfig, TemporalIndexes};
 use crate::query::planner::Statistics;
 use crate::storage::current::CurrentStorage;
@@ -163,6 +164,9 @@ pub(super) fn apply_encryption_authority(config: &mut AletheiaDBConfig) -> Resul
     if let Some(pinned) = authority.algorithm {
         config.encryption.algorithm = pinned;
     }
+    // Before the key version is read: a leftover ledger names an older one.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::db::rotation::remove_finished_ledger(&config.persistence.data_dir)?;
     Ok(())
 }
 
@@ -234,19 +238,57 @@ pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<Re
     }
 }
 
+/// Where the index files are, when index persistence is on.
+#[cfg(not(target_arch = "wasm32"))]
+fn indexes_dir(config: &AletheiaDBConfig) -> Option<PathBuf> {
+    config
+        .persistence
+        .enabled
+        .then(|| config.persistence.data_dir.join("indexes"))
+}
+
+/// The algorithm that the files of `config` were written with, when the
+/// configured one is `Auto` (Issue #4272).
+fn algorithm_for_files(
+    config: &AletheiaDBConfig,
+    wal_cipher: &dyn Fn(Algorithm) -> Arc<dyn Cipher>,
+) -> Algorithm {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::db::encryption_probe::choose_algorithm(
+        config.encryption.algorithm,
+        &config.wal.wal_dir,
+        indexes_dir(config).as_deref(),
+        wal_cipher,
+    );
+    // The ephemeral wasm profile has no files.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = wal_cipher;
+        config.encryption.algorithm
+    }
+}
+
 impl AtRestKeys {
     /// Builds the encryption manager and the at-rest key settings.
     ///
     /// The key version comes from durable state (index `AEIX` headers, WAL
     /// segment headers, a pending rotation ledger) before the WAL is built, so
     /// that all keyrings start at the same version (Issue #488).
-    pub(super) fn build(config: &AletheiaDBConfig) -> Result<Self> {
+    ///
+    /// This also puts a concrete algorithm in `config` in place of `Auto`, and
+    /// refuses a key that cannot read the files (Issue #4272).
+    pub(super) fn build(config: &mut AletheiaDBConfig) -> Result<Self> {
         let manager = if config.encryption.enabled {
-            let manager = EncryptionManager::from_config(&config.encryption).map_err(
-                |e| -> crate::core::error::Error {
-                    crate::core::error::StorageError::KeyProvider(e.to_string()).into()
-                },
-            )?;
+            let mut algorithm = config.encryption.algorithm;
+            let manager =
+                EncryptionManager::from_config_choosing(&config.encryption, |wal_cipher| {
+                    algorithm = algorithm_for_files(config, wal_cipher);
+                    algorithm
+                })
+                .map_err(|e| -> crate::core::error::Error {
+                    StorageError::KeyProvider(e.to_string()).into()
+                })?;
+            config.encryption.algorithm = algorithm;
             Some(Arc::new(manager))
         } else {
             None
@@ -255,15 +297,24 @@ impl AtRestKeys {
         let wal_cipher = manager.as_ref().map(|mgr| Arc::clone(mgr.wal_cipher()));
 
         #[cfg(not(target_arch = "wasm32"))]
-        let provisioned_key_version = if config.encryption.enabled && config.persistence.enabled {
-            Some(crate::db::rotation::resolve_provisioned_key_version(
-                &config.persistence.data_dir.join("indexes"),
-                &config.wal.wal_dir,
-                &config.persistence.data_dir,
-            )?)
-        } else {
-            None
-        };
+        let provisioned_key_version =
+            if let (Some(manager), Some(indexes_dir)) = (&manager, indexes_dir(config)) {
+                let key_version = crate::db::rotation::resolve_provisioned_key_version(
+                    &indexes_dir,
+                    &config.wal.wal_dir,
+                    &config.persistence.data_dir,
+                )?;
+                crate::db::encryption_probe::check_key(
+                    &config.wal.wal_dir,
+                    &indexes_dir,
+                    key_version,
+                    manager.wal_cipher(),
+                    manager.index_cipher(),
+                )?;
+                Some(key_version)
+            } else {
+                None
+            };
         // The ephemeral wasm profile has no durable key-version state.
         #[cfg(target_arch = "wasm32")]
         let provisioned_key_version: Option<u32> = None;
@@ -423,14 +474,15 @@ pub(super) fn open_wal(
     })?;
 
     // Issue #3420: seed the allocator past every durable LSN before any write.
-    // The read does not see encrypted segments, so with a cipher use the
-    // cipher-aware directory scan (#3430). Without one, use the max LSN of the
-    // read, which includes the entries that it released.
+    // The max LSN of the read includes the entries that it released. With a
+    // cipher, also scan the directory (#3430). The scan knows one key only, so
+    // during a key rotation it can miss the segments that the read decrypts.
     let max_lsn = if keys.wal_cipher.is_some() {
         crate::storage::wal::segment_reader::max_lsn_in_dir(
             wal.wal_dir(),
             keys.wal_cipher.as_ref(),
         )?
+        .max(max_read_lsn)
     } else {
         max_read_lsn
     };
@@ -611,7 +663,7 @@ pub(super) fn assemble(
         persistence_thread_stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         persistence_thread_handle: None,
         encryption_manager: keys.manager.clone(),
-        encryption_config: keys.stored_config.clone(),
+        encryption_config: keys.stored_config.clone().map(RwLock::new),
         // Kept also when encryption is off, so `enable_encryption` pins the
         // configured algorithm (Issue #3616 PR3).
         configured_encryption_algorithm: config.encryption.algorithm,
@@ -1009,6 +1061,13 @@ impl AletheiaDB {
         manager: Option<&Arc<IndexPersistenceManager>>,
     ) -> Result<()> {
         let Some(tiered) = self.historical.read().tiered_storage_arc() else {
+            // This open has no cold tier to finish, but the cold layer of the
+            // rotation can be done already.
+            if let Some(manager) = manager
+                && config.encryption.enabled
+            {
+                crate::db::rotation::finish_rotation_if_settled(manager, &config.encryption)?;
+            }
             return Ok(());
         };
 

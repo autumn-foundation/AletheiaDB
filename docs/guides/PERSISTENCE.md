@@ -63,7 +63,7 @@ let config = AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir("data/wal")
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())
@@ -117,7 +117,7 @@ let config = AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir("data/wal")  // Where to store WAL files
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())
@@ -129,7 +129,7 @@ let config = AletheiaDBConfig::builder()
 | Mode | Latency | Throughput | Durability | Use Case |
 |------|---------|------------|------------|----------|
 | **Synchronous** | ~1.5ms | ~600/sec | Full ACID | Critical data |
-| **GroupCommit** | ~10-50ms | ~100K+/sec | Full ACID | Production (recommended) |
+| **GroupCommit** | ~1ms + fsync | up to ~40K/sec | Full ACID | Production (recommended) |
 | **Async** | <100ns | ~500K+/sec | Eventual | Bulk loading |
 
 ### WAL Directory Structure
@@ -154,7 +154,7 @@ WalConfigBuilder::new()
     .segment_size(64 * 1024 * 1024)        // 64MB segment size
     .segments_to_retain(10)                // Keep last 10 segments
     .durability_mode(DurabilityMode::GroupCommit {
-        max_delay_ms: 10,
+        max_delay_ms: 1,
         max_batch_size: 200,
     })
     .build()
@@ -347,7 +347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .wal(WalConfigBuilder::new()
             .wal_dir(db_path.join("wal"))
             .durability_mode(DurabilityMode::GroupCommit {
-                max_delay_ms: 10,
+                max_delay_ms: 1,
                 max_batch_size: 200,
             })
             .build())
@@ -415,7 +415,7 @@ AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir("data/wal")
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())

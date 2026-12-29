@@ -43,7 +43,7 @@ AletheiaDB uses a **Concurrent WAL with Striped Lock-Free Ring Buffers** for hig
 | Metric | Value | Notes |
 |--------|-------|-------|
 | Append latency (async) | <100ns | Lock-free path |
-| Throughput (GroupCommit) | 100K+/sec | ACID-compliant |
+| Throughput (GroupCommit) | up to ~40K/sec | ACID-compliant; 64 writers, 4 vCPUs |
 | Throughput (Async) | 500K+/sec | Eventual consistency |
 | Concurrent writers | 64 | Linear scaling |
 
@@ -340,7 +340,7 @@ The following table describes recovery behavior for different crash scenarios:
 **GroupCommit Mode:**
 - **Guarantee:** Committed transactions are durable (ACID-compliant)
 - **Mechanism:** Caller blocks until epoch is flushed and fsynced
-- **Trade-off:** ~10-50ms latency (batched), 100K+/sec throughput
+- **Trade-off:** latency of up to `max_delay_ms` (default 1 ms) plus the fsync. See [Choosing `max_delay_ms`](#choosing-max_delay_ms).
 
 **Async Mode:**
 - **Guarantee:** **NO durability guarantee** until background flush completes
@@ -652,7 +652,7 @@ To optimize recovery performance:
    ```rust
    // Use GroupCommit for production (balance of durability + throughput)
    DurabilityMode::GroupCommit {
-       max_delay_ms: 10,
+       max_delay_ms: 1,
        max_batch_size: 200,
    }
    ```
@@ -725,7 +725,7 @@ let config = ConcurrentWalSystemConfig {
     /// Durability mode
     durability_mode: DurabilityMode::GroupCommit {
         max_batch_size: 200,
-        max_delay_ms: 10,
+        max_delay_ms: 1,
     },
 
     /// Write buffer size for segment files (default: 64KB)
@@ -744,9 +744,9 @@ pub enum DurabilityMode {
     Synchronous,
 
     /// Batched fsync with epoch-based waiting - ACID compliant
-    /// Latency: ~10-50ms, Throughput: ~100K/sec
+    /// Latency: up to max_delay_ms + fsync, Throughput: up to ~40K/sec
     GroupCommit {
-        max_delay_ms: u64,      // default: 10
+        max_delay_ms: u64,      // default: 1
         max_batch_size: usize,  // default: 200
     },
 
@@ -762,6 +762,42 @@ pub enum DurabilityMode {
         max_batch_size: usize,
     },
 }
+```
+
+### Choosing `max_delay_ms`
+
+A `GroupCommit` commit waits until the flusher wakes, every `max_delay_ms`, or
+until `max_batch_size` commits wait. Every database that sets no durability mode
+uses `DurabilityMode::group_commit_default()`: 1 ms and 200 commits. Up to
+0.6.0, a database opened by path waited 10 ms.
+
+Measured on 4 vCPUs, one small node per commit (Issue #4267):
+
+| Writers | Disk | Commits/sec, 10 ms → 1 ms | Median latency | p99 latency |
+|---|---|---|---|---|
+| 1 | fast | 97 → 823 | 10.3 → 1.2 ms | 10.5 → 1.4 ms |
+| 64 | fast | 6,107 → 40,309 | 10.4 → 1.5 ms | 11.8 → 3.6 ms |
+| 256 | fast | 19,307 → 19,194 | 11.5 → 8.7 ms | 33.4 → 46.6 ms |
+| 1 | +2 ms per fsync | 81 → 303 | 12.3 → 3.3 ms | 12.6 → 3.5 ms |
+| 64 | +2 ms per fsync | 5,098 → 16,334 | 12.5 → 3.6 ms | 13.9 → 7.5 ms |
+
+Windows was not measured. Its default timer can be coarser than 1 ms.
+
+Set a longer wait when one of these matters more than latency:
+
+- **Disk operations.** At 1 ms, a busy database does up to 8.5 times as many
+  fsyncs per second. That counts on a disk with a low operations quota, or for
+  flash wear.
+- **Many idle databases in one process.** The flusher wakes every
+  `max_delay_ms`, also with no work. 50 idle databases used 12.6% of a core at
+  1 ms, and 4.1% at 10 ms.
+- **p99 latency at about 256 writers or more**, which was up to 1.4 times higher
+  at 1 ms on disks with a short fsync.
+
+```toml
+[wal.durability_mode.GroupCommit]
+max_delay_ms = 10
+max_batch_size = 200
 ```
 
 ### Production Recommendations

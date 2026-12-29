@@ -12,7 +12,7 @@ Striped lock-free ring buffer architecture for high-throughput concurrent writes
 
 **Performance:**
 - **Synchronous**: ~1.5ms latency, ~600/sec throughput, Full ACID
-- **GroupCommit**: ~10-50ms latency, ~100K+/sec throughput, Full ACID
+- **GroupCommit**: ~1ms + fsync latency, up to ~40K/sec throughput, Full ACID
 - **Async**: <100ns latency, ~500K+/sec throughput, Eventual durability
 
 **Batch Append API (Issue #219):**
@@ -30,7 +30,7 @@ AletheiaDB provides four persistence layers for different needs:
 **1. WAL (Write-Ahead Log)**
 - Transaction durability and crash recovery
 - Required for data safety
-- ~100K+/sec throughput (GroupCommit mode)
+- Up to ~40K commits/sec (GroupCommit mode)
 
 **2. Index Persistence**
 - Fast cold starts (6-30x faster than WAL replay)
@@ -535,7 +535,8 @@ retraction's commit still shows it open-ended (append-only). `retract_node`
 mirrors the #3209 safe-by-default contract (refuses with `connected_edges`
 unless `detach: true`, which co-retracts edges and reports
 `edges_retracted`); re-retraction is an idempotent no-op returning the
-existing `[valid_from, valid_to)` interval. Rust API:
+existing `[valid_from, valid_to)` interval. An optional `provenance` records who
+said that the fact ended (Issue #4265). Rust API:
 `retract_node(_detach)` / `retract_edge` on `AletheiaDB`. See
 [docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#retracting-a-fact-closing-valid-time).
 
@@ -1482,7 +1483,7 @@ let config = AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir(db_path.join("wal"))
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())

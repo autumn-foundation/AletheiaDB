@@ -859,7 +859,10 @@ fn test_max_delay() {
 #[test]
 fn test_with_defaults() {
     let coord = GroupCommitCoordinator::with_defaults();
-    assert_eq!(coord.max_delay(), Duration::from_millis(10));
+    assert_eq!(
+        coord.max_delay(),
+        Duration::from_millis(DEFAULT_GROUP_COMMIT_MAX_DELAY_MS)
+    );
     // Can't easily test max_batch_size without registering 200 transactions
 }
 

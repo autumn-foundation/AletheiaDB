@@ -543,7 +543,7 @@ impl<'a> Hindsight<'a> {
         let db_results = if self.db.has_vector_index(property) {
             if let Some((vt, _)) = self.base_time {
                 // Temporal vector search does not support predicates, so we over-fetch and filter
-                let fetch_k = k + exclude_ids.len();
+                let fetch_k = k.saturating_add(exclude_ids.len());
                 let results = self
                     .db
                     .find_similar_as_of_in(property, vector, fetch_k, vt)?;

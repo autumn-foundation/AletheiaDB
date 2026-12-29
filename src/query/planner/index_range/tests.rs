@@ -207,3 +207,110 @@ fn a_plan_outlives_its_index() {
     });
     assert_eq!(ages, [vec![98, 99], vec![99, 98]]);
 }
+
+/// The full `EXPLAIN` of a filtered scan with `ops` above it.
+fn limited(kinds: &[(&str, PropertyIndexKind)], predicate: Predicate, ops: &[QueryOp]) -> String {
+    let mut query = scan().filter(predicate).build();
+    query.ops.extend_from_slice(ops);
+    let storage = with_index(kinds);
+    QueryPlanner::new(Arc::new(Statistics::default()), storage)
+        .plan(query)
+        .expect("plan")
+        .explain()
+}
+
+fn one_of(key: &str, values: &[&str]) -> Predicate {
+    Predicate::In {
+        key: key.into(),
+        values: values.iter().map(|v| (*v).into()).collect(),
+    }
+}
+
+#[test]
+fn an_order_scan_replaces_a_list_that_keeps_many_nodes() {
+    let kinds = [("city", Equality), ("email", Equality), ("age", Ordered)];
+    let top = |count| {
+        let key = SortKey::Property("age".into());
+        [
+            QueryOp::Sort {
+                key,
+                descending: true,
+            },
+            QueryOp::Limit(count),
+        ]
+    };
+    // 50 nodes pass. The first 5 are in about 10 entries of the order.
+    let plan = limited(&kinds, one_of("city", &["a"]), &top(5));
+    assert!(plan.contains("PropertyOrderScan"), "{plan}");
+    // The first 25 are in about 50 entries, which is no better.
+    let plan = limited(&kinds, one_of("city", &["a"]), &top(25));
+    assert!(plan.contains("PropertyValuesScan"), "{plan}");
+    // 30 of the 50 are in about 60 entries.
+    let plan = limited(&kinds, one_of("city", &["a"]), &top(30));
+    assert!(plan.contains("PropertyValuesScan"), "{plan}");
+    let plan = limited(&kinds, one_of("email", &["u1", "u2"]), &top(1));
+    assert!(plan.contains("PropertyValuesScan"), "{plan}");
+    // The range of the sorted property stays a bound of the order scan. The
+    // list keeps fewer nodes than the range.
+    let both = one_of("city", &["a"]).and(Predicate::gt("age", 20));
+    let plan = limited(&kinds, both, &top(2));
+    assert!(
+        plan.contains("PropertyOrderScan") && plan.contains("range=(Int(20)"),
+        "{plan}"
+    );
+    // No ordered index on the sort key.
+    let plan = limited(&kinds[..2], one_of("city", &["a"]), &top(5));
+    assert!(plan.contains("PropertyValuesScan"), "{plan}");
+}
+
+#[test]
+fn a_limit_without_a_sort_reads_the_label_until_it_has_its_rows() {
+    let kinds = [("city", Equality), ("email", Equality)];
+    let plan = |predicate, ops: &[QueryOp]| limited(&kinds, predicate, ops);
+    let list = || one_of("city", &["a"]);
+    assert!(plan(list(), &[]).contains("PropertyValuesScan"));
+    assert!(plan(list(), &[QueryOp::Limit(5)]).contains("NodeScan"));
+    assert!(plan(list(), &[QueryOp::Limit(25)]).contains("PropertyValuesScan"));
+    assert!(plan(list(), &[QueryOp::Limit(30)]).contains("PropertyValuesScan"));
+    let skipped = [QueryOp::Skip(28), QueryOp::Limit(2)];
+    assert!(plan(list(), &skipped).contains("PropertyValuesScan"));
+    let few = one_of("email", &["u1", "u2"]);
+    assert!(plan(few, &[QueryOp::Limit(1)]).contains("PropertyValuesScan"));
+}
+
+#[test]
+fn a_limit_reaches_the_scan_through_each_projection() {
+    let storage = with_index(&[("city", Equality)]);
+    let plan = |returned: &str| {
+        let text = format!("MATCH (n:P) WHERE n.city IN ['a'] RETURN {returned} LIMIT 5");
+        plan_query(
+            &storage,
+            crate::query::parse_query(&text).unwrap_or_else(|e| panic!("{text}: {e}")),
+        )
+    };
+    for (returned, operator) in [
+        ("n", "Filter"),
+        ("n.email", "Project"),
+        ("n, source(n)", "ProjectProvenance"),
+    ] {
+        let plan = plan(returned);
+        assert!(plan.contains(operator), "{plan}");
+        assert!(plan.contains("NodeScan"), "{plan}");
+    }
+    let values_scan = PhysicalOp::PropertyValuesScan {
+        label: "P".into(),
+        key: "city".into(),
+        values: vec!["a".into()],
+        estimated_rows: 50,
+    };
+    let mut limited = PhysicalOp::Limit {
+        input: Box::new(PhysicalOp::Variables {
+            input: Box::new(values_scan),
+            op: VariableOp::Save("n".into()),
+        }),
+        count: 5,
+        offset: 0,
+    };
+    keep_early_limits(&storage, &mut limited);
+    assert!(limited.explain().contains("NodeScan"));
+}

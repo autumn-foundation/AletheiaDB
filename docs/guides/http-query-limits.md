@@ -24,8 +24,7 @@ and an **operator hard ceiling**.
 
 The **result-row cap** and **result-byte cap** apply to **read-class**
 operations only. A write (`create_node`, `bulk_create_nodes`,
-`bulk_update_nodes`, `bulk_delete_nodes`, and mutating `execute_query` /
-`bulk_execute_query` statements) has already committed by the time its
+`bulk_update_nodes`, `bulk_delete_nodes`) has already committed by the time its
 acknowledgement is shaped, so truncating or `413`-ing that acknowledgement would
 misrepresent durability — the write took effect but the caller would read a
 failure. Writes therefore always return their full acknowledgement (ids /
@@ -38,6 +37,31 @@ response deadline elapsed; a naive retry would duplicate it. A read timeout, by
 contrast, is `retriable: true` — re-running a read is safe. In both cases the
 `429` carries a `Retry-After: 1` header; for the write case the flag tells a
 disciplined client to reconcile (re-read) rather than blindly retry.
+
+A query string (`execute_query`, `bulk_execute_query`) cannot write, so the row
+cap always applies to it. This includes a read that the read-only guard takes
+for a write, for example one with a variable named `set`.
+
+### The row cap on `bulk_execute_query`
+
+The row cap applies to the rows of **each statement**. Every statement of the
+request has an entry in `data`. An entry whose rows were cut has
+`"truncated": true`, and the response has it too:
+
+```json
+{
+  "success": true,
+  "data": [
+    { "query": "MATCH (n:Team) RETURN n", "rows": [ /* all rows */ ] },
+    { "query": "MATCH (n:Person) RETURN n", "rows": [ /* first rows */ ], "truncated": true }
+  ],
+  "truncated": true
+}
+```
+
+A request also has a budget for the total rows of its statements: 20,000, or the
+effective row cap when that is higher. A request over it is `400
+INVALID_ARGUMENT`. With an unlimited row cap there is no budget.
 
 The byte cap is measured on the **fully-serialized response envelope** (the
 `{success, data, truncated?}` wire body), not the inner `data`, so
@@ -192,7 +216,9 @@ Since the #3234 HTTP error-envelope unification the body is the nested
 ```
 
 For the row-cap `Reject` policy, `details.dimension` is `"result_rows"` and
-`details` carries `limit` + `consumed` (the row count produced).
+`details` carries `limit` + `consumed` (the row count produced). A query string
+stops one row past the cap, so its `consumed` is `limit + 1`, not the size of the
+full result.
 
 ### `200` — result truncated (row `Truncate` policy, the default)
 

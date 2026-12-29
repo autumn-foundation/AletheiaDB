@@ -1007,40 +1007,35 @@ fn anonymous_destructive_ops_record_no_principal() {
     );
 }
 
-/// A caller attempting to smuggle a `provenance` / `principal` field into a
-/// destructive-op request must NOT have it honored: these tools take no
-/// caller provenance (serde ignores the unknown field), and the recorded
-/// principal is always the verified SESSION principal, never the forged
-/// value. Unforgeability holds regardless of what the request JSON contains.
+/// A caller cannot choose the principal of a destructive write. The delete
+/// tools take no provenance, so they refuse one. The retract tools keep the
+/// caller's bundle, but its `principal` is always the session's.
 #[test]
-fn forged_principal_on_destructive_op_is_ignored() {
+fn forged_principal_on_destructive_op_is_not_honored() {
     let (server, _store, _id) = server_with_role(Role::Writer);
     let (created, _) = dispatch(&server, "create_node", json!({"label": "Doc"}));
     let node_id = created["id"].as_u64().expect("node id");
+    let forged = json!({"source": "hr", "principal": "forged-admin"});
 
-    // Inject bogus provenance/principal fields the tool schema does not accept.
-    let (deleted, is_error) = dispatch(
+    let (refused, is_error) = dispatch(
         &server,
         "delete_node",
-        json!({
-            "node_id": node_id,
-            "provenance": {"source": "forged", "principal": "forged-admin"},
-            "principal": "forged-admin"
-        }),
+        json!({"node_id": node_id, "provenance": forged}),
     );
-    assert!(!is_error, "delete_node must still succeed: {deleted}");
+    assert!(is_error, "delete_node takes no provenance: {refused}");
+    assert_eq!(refused["error"]["details"]["field"], "provenance");
+    let (node, is_error) = dispatch(&server, "get_node", json!({"node_id": node_id}));
+    assert!(!is_error, "a refused delete keeps the node: {node}");
 
-    let tombstone = last_node_version(&server, node_id);
-    assert_eq!(
-        tombstone["provenance"]["principal"],
-        json!("test-writer"),
-        "principal must be the verified session's, never the forged value: {tombstone}"
+    let (retracted, is_error) = dispatch(
+        &server,
+        "retract_node",
+        json!({"node_id": node_id, "provenance": forged}),
     );
-    // The forged `source` must not have been honored either (these tools
-    // carry no caller provenance at all).
-    assert!(
-        tombstone["provenance"].get("source").is_none(),
-        "destructive tools accept no caller provenance source: {tombstone}"
+    assert!(!is_error, "retract_node must succeed: {retracted}");
+    assert_eq!(
+        last_node_version(&server, node_id)["provenance"],
+        json!({"source": "hr", "principal": "test-writer"}),
     );
 }
 

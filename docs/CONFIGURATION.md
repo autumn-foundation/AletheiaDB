@@ -129,13 +129,15 @@ Synchronous = {}
 ```toml
 [wal]
 [wal.durability_mode.GroupCommit]
-max_delay_ms = 10
+max_delay_ms = 1
 max_batch_size = 200
 ```
 
 **Characteristics:**
-- Latency: ~2-10ms per write
-- Throughput: ~100K+ writes/sec
+- Latency: up to `max_delay_ms`, plus the fsync
+- Throughput: up to ~40K commits/sec (64 writers, 4 vCPUs)
+- Default: this mode with the values above. A longer `max_delay_ms` gives fewer
+  fsyncs and slower commits. See [WAL.md](WAL.md#choosing-max_delay_ms).
 - ACID: ✅ Full
 - Use case: Production workloads, high write rates
 

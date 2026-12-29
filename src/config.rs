@@ -95,7 +95,7 @@ pub struct WalConfig {
 
     /// Durability mode controlling when data is synced to disk.
     /// This determines the tradeoff between durability guarantees and performance.
-    /// Default: GroupCommit (10ms delay, 200 batch size)
+    /// Default: [`DurabilityMode::group_commit_default`](crate::storage::wal::DurabilityMode::group_commit_default)
     pub durability_mode: crate::storage::wal::DurabilityMode,
 
     /// Recovery policy for a crash-torn trailing entry (Issue #3433).
@@ -1536,10 +1536,7 @@ pub fn durable_config_for_data_dir(data_dir: impl Into<std::path::PathBuf>) -> A
         .wal(
             WalConfigBuilder::new()
                 .wal_dir(data_dir.join("wal"))
-                .durability_mode(DurabilityMode::GroupCommit {
-                    max_delay_ms: 10,
-                    max_batch_size: 200,
-                })
+                .durability_mode(DurabilityMode::group_commit_default())
                 .build(),
         )
         .persistence(PersistenceConfig {

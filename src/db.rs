@@ -59,6 +59,9 @@ pub mod encryption_disable;
 /// absent on the wasm32 ephemeral profile.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod encryption_enable;
+/// What the encrypted files say about the cipher and the key (Issue #4272).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod encryption_probe;
 /// Durable encryption-state authority — `{data_dir}/encryption.state` (Issue #3616).
 pub(crate) mod encryption_state;
 /// Queryable bi-temporal extent of the dataset (Issue #3238).
@@ -338,12 +341,13 @@ pub struct AletheiaDB {
     pub(crate) persistence_thread_handle: Option<std::thread::JoinHandle<()>>,
     /// Encryption manager (if encryption at rest is enabled)
     pub(crate) encryption_manager: Option<Arc<crate::encryption::EncryptionManager>>,
-    /// Encryption configuration used at startup (retained for key rotation,
-    /// Issue #488: re-sourcing the current MEK to guard against rotating to the
-    /// same key). `None` when encryption is disabled.
+    /// The encryption settings, with the source of the current master key. `None`
+    /// when encryption was off at open. A finished key rotation replaces the key
+    /// source. A leaf lock.
     // Read only by the native-only key-rotation / encryption-enable-disable engines.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) encryption_config: Option<crate::encryption::config::EncryptionConfig>,
+    pub(crate) encryption_config:
+        Option<parking_lot::RwLock<crate::encryption::config::EncryptionConfig>>,
     /// The AEAD algorithm from `config.encryption.algorithm`, retained REGARDLESS
     /// of whether encryption is currently enabled (Issue #3616 PR3). A plaintext
     /// database has no `encryption_config`, but `enable_encryption` must still write

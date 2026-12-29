@@ -2893,12 +2893,11 @@ impl CurrentStorage {
         // Bounded max-heap keeping the `limit` smallest ids seen so far that are
         // strictly greater than `after`. The heap's max is the current page
         // boundary; a smaller candidate evicts it. The heap never exceeds
-        // `limit` (it pops before pushing once full), so `with_capacity(limit)`
-        // is exact and avoids the `limit + 1` overflow risk when `limit` is at
-        // the top of `usize`'s range.
+        // `limit` (it pops before pushing once full). The node count bounds the
+        // allocation, because `limit` can be at the top of `usize`'s range.
         let mut examined: u64 = 0;
         let mut heap: std::collections::BinaryHeap<u64> =
-            std::collections::BinaryHeap::with_capacity(limit);
+            std::collections::BinaryHeap::with_capacity(limit.min(self.node_count()));
         let mut consider = |id: NodeId| {
             // Count every candidate the enumeration inspected: this is the
             // per-page scan cost the paged strategy pays.
@@ -3099,6 +3098,46 @@ impl CurrentStorage {
             }
         }
         ids
+    }
+
+    /// Ids of the nodes with `label` for which the query predicate
+    /// `property_key IN values` is true, by ascending id. Numbers compare by
+    /// value, as in [`find_nodes_by_query_eq`](Self::find_nodes_by_query_eq).
+    ///
+    /// `None` if the equality index cannot answer it: there is no index, a value
+    /// is one that it does not hold (an array, `null`), or writes keep moving
+    /// nodes between the values. The caller then reads the label.
+    pub(crate) fn find_nodes_by_query_in(
+        &self,
+        label: &str,
+        property_key: &str,
+        values: &[PropertyValue],
+    ) -> Option<Vec<NodeId>> {
+        let (Some(label_id), Some(key_id)) = (
+            GLOBAL_INTERNER.get_id(label),
+            GLOBAL_INTERNER.get_id(property_key),
+        ) else {
+            return Some(Vec::new());
+        };
+        let mut keys = Vec::with_capacity(values.len());
+        for value in values {
+            if matches!(value, PropertyValue::Float(f) if f.is_nan()) {
+                // NaN equals nothing.
+                continue;
+            }
+            let key = crate::index::property_index::value_key(value)?;
+            keys.extend(key.numeric_twin());
+            keys.push(key);
+        }
+        self.indexes
+            .find_nodes_by_property_values(label_id, key_id, &keys)
+    }
+
+    /// How many nodes have `label`.
+    pub(crate) fn label_node_count(&self, label: &str) -> usize {
+        GLOBAL_INTERNER
+            .get_id(label)
+            .map_or(0, |label| self.indexes.label_node_count(label))
     }
 
     /// How many nodes the query predicate `label.property_key =
@@ -3696,7 +3735,11 @@ impl CurrentStorage {
             results
         } else {
             // If we need to exclude a node, we might need one more result
-            let search_k = if exclude_node.is_some() { k + 1 } else { k };
+            let search_k = if exclude_node.is_some() {
+                k.saturating_add(1)
+            } else {
+                k
+            };
             let mut results = index.search(query, search_k)?;
 
             if let Some(exclude_id) = exclude_node {

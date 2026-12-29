@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::NodeId;
+use crate::core::temporal::{TimeRange, Timestamp};
 use crate::query::builder::QueryBuilder;
 use crate::query::ir::{Direction, Predicate, TraversalDepth};
 use crate::query::plan::QueryHints;
@@ -1523,6 +1524,58 @@ fn test_plan_edge_scan_no_type() {
         explain.contains("EdgeScan"),
         "Plan should contain EdgeScan: {explain}"
     );
+}
+
+/// Issue #4261: an edge scan with a time clause reads history, and a
+/// transaction-time range is refused.
+#[test]
+fn an_edge_scan_under_a_temporal_context_reads_history() {
+    let planner = test_planner();
+    let plan = |temporal_context| {
+        planner.plan(Query {
+            ops: vec![QueryOp::ScanEdges {
+                edge_type: Some("KNOWS".to_string()),
+            }],
+            temporal_context: Some(temporal_context),
+            hints: QueryHints::default(),
+            scope: None,
+            limits: None,
+            time_range_error: None,
+        })
+    };
+    let (t1, t2) = (Timestamp::from(1_000), Timestamp::from(2_000));
+    let range = TimeRange::new(t1, t2).unwrap();
+
+    let point = plan(TemporalContext::as_of(t1, t2)).unwrap().root;
+    assert!(
+        matches!(
+            &point,
+            PhysicalOp::TemporalEdgeScan { edge_type: Some(t), read_time: ReadTime::At { valid_time, transaction_time } }
+                if t == "KNOWS" && *valid_time == t1 && *transaction_time == t2
+        ),
+        "{point:?}"
+    );
+
+    let during = plan(TemporalContext {
+        valid_time_between: Some(range),
+        transaction_time_as_of: Some(t2),
+        ..TemporalContext::default()
+    });
+    let during = during.unwrap().root;
+    assert!(
+        matches!(
+            &during,
+            PhysicalOp::TemporalEdgeScan { read_time: ReadTime::During { valid_range, .. }, .. }
+                if *valid_range == range
+        ),
+        "{during:?}"
+    );
+
+    let refused = plan(TemporalContext {
+        transaction_time_between: Some(range),
+        ..TemporalContext::default()
+    });
+    assert!(refused.is_err());
 }
 
 // ==================== OPTIONAL MATCH (OptionalApply) Tests ====================

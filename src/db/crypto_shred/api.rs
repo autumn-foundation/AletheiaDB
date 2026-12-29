@@ -35,7 +35,9 @@ impl AletheiaDB {
         let cfg = self
             .encryption_config
             .as_ref()
-            .ok_or(CryptoShredError::EncryptionNotConfigured)?;
+            .ok_or(CryptoShredError::EncryptionNotConfigured)?
+            .read()
+            .clone();
         let provider = cfg
             .key_provider
             .build_provider()
@@ -199,15 +201,17 @@ impl AletheiaDB {
 
     /// The memoized cipher that seals and unseals values.
     fn subject_cipher(&self) -> Result<SubjectCipher, CryptoShredError> {
-        let cfg = self
+        let algorithm = self
             .encryption_config
             .as_ref()
-            .ok_or(CryptoShredError::EncryptionNotConfigured)?;
+            .ok_or(CryptoShredError::EncryptionNotConfigured)?
+            .read()
+            .algorithm;
         Ok(SubjectCipher {
             wrap: self
                 .crypto_shred
                 .cached_wrap_cipher(|| self.subject_wrap_cipher())?,
-            algorithm: cfg.algorithm,
+            algorithm,
         })
     }
 

@@ -62,15 +62,37 @@ describe('route + wire param fidelity (mirrors *_tools.rs)', () => {
     expect(req.body).toEqual({ node_id: 3 });
   });
 
-  it('retractNode -> POST /nodes/retract with valid_time + detach', async () => {
+  it('retractNode -> POST /nodes/retract with valid_time, detach + provenance', async () => {
     const req = await capture({ retracted: true }, (db) =>
-      db.retractNode({ nodeId: 3, validTime: '2024-01-15T10:00:00Z', detach: true }),
+      db.retractNode({
+        nodeId: 3,
+        validTime: '2024-01-15T10:00:00Z',
+        detach: true,
+        provenance: { source: 'hr' },
+      }),
     );
     expect(req.path).toBe('/nodes/retract');
     expect(req.body).toMatchObject({
       node_id: 3,
       valid_time: toWireTime('2024-01-15T10:00:00Z'),
       detach: true,
+      provenance: { source: 'hr' },
+    });
+  });
+
+  it('retractEdge -> POST /edges/retract with valid_time + provenance', async () => {
+    const req = await capture({ retracted: true }, (db) =>
+      db.retractEdge({
+        edgeId: 4,
+        validTime: '2024-01-15T10:00:00Z',
+        provenance: { source: 'hr', confidence: 0.9 },
+      }),
+    );
+    expect(req.path).toBe('/edges/retract');
+    expect(req.body).toEqual({
+      edge_id: 4,
+      valid_time: toWireTime('2024-01-15T10:00:00Z'),
+      provenance: { source: 'hr', confidence: 0.9 },
     });
   });
 

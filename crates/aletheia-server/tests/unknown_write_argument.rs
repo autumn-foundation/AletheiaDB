@@ -1,4 +1,4 @@
-//! A create or update route refuses an argument that its tool does not take,
+//! A write route refuses an argument that its tool does not take,
 //! over plain HTTP and over `/mcp`. The routes deserialize into typed structs,
 //! which drop unknown keys, so the check runs on the raw body.
 
@@ -27,7 +27,7 @@ fn setup() -> (Arc<AletheiaDB>, TestClient) {
 }
 
 /// Each write: the route, the tool, and arguments that the tool takes.
-fn writes() -> [(&'static str, &'static str, Value); 5] {
+fn writes() -> [(&'static str, &'static str, Value); 10] {
     [
         ("/nodes", "create_node", json!({"label": "P"})),
         (
@@ -49,6 +49,23 @@ fn writes() -> [(&'static str, &'static str, Value); 5] {
             "/batch",
             "apply_batch",
             json!({"operations": [{"op": "create_node", "label": "P"}]}),
+        ),
+        (
+            "/nodes/retract",
+            "retract_node",
+            json!({"node_id": 0, "detach": true}),
+        ),
+        ("/edges/retract", "retract_edge", json!({"edge_id": 0})),
+        (
+            "/nodes/delete",
+            "delete_node",
+            json!({"node_id": 0, "detach": true}),
+        ),
+        ("/edges/delete", "delete_edge", json!({"edge_id": 0})),
+        (
+            "/nodes/delete_cascade",
+            "delete_node_cascade",
+            json!({"node_id": 0}),
         ),
     ]
 }
@@ -94,12 +111,12 @@ async fn every_write_route_refuses_an_unknown_argument_and_writes_nothing() {
 
 #[tokio::test]
 async fn the_same_writes_pass_with_the_arguments_the_tool_takes() {
-    let (_db, c) = setup();
     for (path, tool, args) in writes() {
+        // A database for each call: a second delete finds nothing.
         for value in [
-            post(&c, path, &args).await,
-            call_tool(&c, tool, &args).await,
-            call_tool(&c, tool, &json!({ "body": args })).await,
+            post(&setup().1, path, &args).await,
+            call_tool(&setup().1, tool, &args).await,
+            call_tool(&setup().1, tool, &json!({ "body": args })).await,
         ] {
             assert!(value.get("error").is_none(), "{tool}: {value}");
         }

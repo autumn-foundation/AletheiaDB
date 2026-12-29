@@ -290,22 +290,34 @@ path = "/etc/aletheiadb/master.key"
 
 | Algorithm | When to Use |
 |-----------|-------------|
-| `auto` | **Recommended.** Selects AES-256-GCM on x86/x86_64 with AES-NI hardware, ChaCha20-Poly1305 otherwise. |
+| `auto` | **Recommended.** For a new database, selects AES-256-GCM on x86/x86_64 with AES-NI hardware, ChaCha20-Poly1305 otherwise. An existing database keeps its cipher. |
 | `aes-256-gcm` | Force AES-256-GCM. Best performance on CPUs with AES-NI. |
 | `chacha20-poly1305` | Force ChaCha20-Poly1305. Consistent performance without hardware acceleration. |
 
 Both algorithms provide authenticated encryption (AEAD), ensuring both
 confidentiality and integrity of encrypted data.
 
-> **Name the algorithm if the data directory can move to another CPU type.**
-> `auto` is resolved again at each open. A directory written on x86_64 uses
-> AES-256-GCM, but `auto` on ARM (Apple Silicon, Graviton) selects
-> ChaCha20-Poly1305 and cannot read it. When the WAL has one segment, that open
-> does not fail: the database is empty, and it replaces the index snapshot.
-> Close it, do not write to it, and open it again with
-> `algorithm = "aes-256-gcm"`. A database that `encryption enable` encrypted, or
-> that was restored from an encrypted backup, keeps its algorithm in
-> `encryption.state` and is not affected.
+> **`auto` keeps the cipher of an existing database.** The choice for the CPU
+> applies to a new database only. For an existing one, `auto` uses the cipher
+> that decrypts the WAL, or else the one that the index file headers name, so a
+> data directory can move between x86_64 and ARM. In 0.6.0 and earlier, `auto`
+> is resolved from the CPU at each open: name the algorithm there if the
+> directory can move.
+
+### Wrong Key or Cipher
+
+Open fails with an encryption error, and changes no index file, when:
+
+- no index file and no WAL entry decrypts with the key, or
+- a WAL segment has two or more whole entries and none decrypts. Each commit
+  writes three or more, so one unreadable entry alone is taken for a write that
+  a crash cut off.
+
+If a segment fails this check but the rest of the database is readable, the
+segment was written with another key or cipher. That is possible in a directory
+that 0.6.0 or earlier opened and wrote to with the wrong one. Keep a copy of the
+segment: the commits in it are readable only with the key and cipher that wrote
+them.
 
 ### Programmatic Configuration
 
@@ -436,20 +448,10 @@ let new_version = rotation.begin_rotation()?; // 2
 rotation.complete_rotation()?;
 ```
 
-**Note:** Background re-encryption of existing data written with the old key is
-planned for a future phase. Currently, rotation applies only to new writes.
-
-**Rotating _to_ passphrase/KMS/Vault sources is not yet supported (fail-closed).**
-Index-key rotation (`rotate_index_keys`) refuses — on the target source's variant
-alone, before any key-source/network call — to rotate _to_ a `passphrase_file`,
-`kms`, or `vault` key source, returning a typed "not yet supported" error. The
-durable rotation breadcrumb records only a single non-secret reference (a file
-path or env-var name) so an interrupted rotation can resume; passphrase/KMS/Vault
-sources carry secrets (passphrase/token env vars) or multi-field config the
-line-based breadcrumb cannot round-trip. This refusal is checked statically, so
-rotating _to_ an unreachable KMS/Vault endpoint surfaces the clean refusal rather
-than a transport error. Full-MEK rotation across every layer (which would also
-re-key the WAL/checkpoint/cold files) is the tracked follow-up.
+`KeyRotationManager` only tracks versions. To move a database to a new key, use
+`AletheiaDB::rotate_index_keys` or [`keys rotate`](#keys-rotate--master-key-rotation),
+which re-encrypt the stored data. The new key can come from any
+[key source](#key-management).
 
 ## Audit Logging
 
@@ -572,11 +574,12 @@ This can happen after:
 Verify that the current key matches the key used when the data was written.
 
 A single **unreadable index file never bricks startup.** An encrypted index
-file that cannot be decrypted (wrong/missing key, corruption, or a truncated
-crash-during-save) is treated exactly like a corrupt *plaintext* index file:
+file that cannot be decrypted (corruption, or a truncated crash-during-save) is treated exactly like a corrupt *plaintext* index file:
 the loader logs a warning (`index '<name>' load failed, recovering from WAL`)
 and falls back to reconstructing that component from the Write-Ahead Log. The
-warning text never contains key material.
+warning text never contains key material. If no index file and no WAL entry
+decrypts, the key or the cipher is wrong, and open fails (see
+[Wrong Key or Cipher](#wrong-key-or-cipher)).
 
 > **Recovery property (pre-existing, not an encryption regression).** Index
 > recovery is differential: the manifest records the LSN floor from which WAL
@@ -643,21 +646,11 @@ aletheia keys status --key-file /etc/aletheiadb/master.key
 aletheia keys verify --key-file /etc/aletheiadb/master.key
 ```
 
-### `keys rotate` — index key rotation (engine: Issue #488)
+### `keys rotate` — master key rotation
 
-**Read this first:** the shipped engine performs an *index-only* rotation and
-**safely refuses** on any uniformly-encrypted database — i.e. any database
-created the normal way, because enabling encryption encrypts the WAL (and
-cold/checkpoint) under the same master key too, and rotating the index alone
-would strand those layers. In practice `keys rotate --new-key` against a
-config-encrypted database therefore refuses (see the cross-layer note below);
-`--status`, `--resume`, and `--cancel` remain useful for inspecting and
-finishing an in-flight rotation. Full-MEK (all-layer) rotation is a documented
-follow-up.
-
-Rotates the index-encryption key, re-encrypting every persisted index file from
-the old key to the new one. All modes require an **encrypted, index-persistent**
-database opened via `ALETHEIADB_CONFIG`.
+Moves a database to a new master key. It re-encrypts the index files, the
+checkpoint, the WAL, cold storage and the crypto-shred subject keyring. All modes
+require an **encrypted, index-persistent** database opened via `ALETHEIADB_CONFIG`.
 
 ```bash
 export ALETHEIADB_CONFIG=/etc/aletheiadb/aletheia.toml
@@ -676,6 +669,22 @@ aletheia keys rotate --cancel
 
 A successful start prints an old→new key-version summary and per-file counts;
 progress is written to **stderr** so it can be separated from the report.
+
+**Which key the next open uses.** It depends on where the database gets its key:
+
+| Key source | After a rotation |
+|---|---|
+| `encryption.state` (written by `encryption enable`, or by a restore of an encrypted backup) | The rotation records the new key there. Do nothing. |
+| The config only (encrypted when it was created) | Set `encryption.key_provider` to the new key before the next open. |
+
+Keep the old key until the rotation is finished. If a rotation stops early, the
+next open with the old key finishes it.
+
+AletheiaDB 0.6.0 and earlier did not record the new key in `encryption.state`, so
+the next open used the old key and could not decrypt the data. To open such a
+database, put the new key in the place that `encryption.state` names: copy the
+new key file over the old one, or set the old environment variable to the new
+key. Keep a copy of the old key until the database opens.
 
 `--cancel` rolls the dataset back to the key generation the interrupted
 rotation *started from*, read out of the durable rotation ledger — so it is
@@ -709,21 +718,6 @@ resume path.
 >
 > An **index-only** rotation (every non-index layer `skipped`) is exactly what
 > the reverse pass does cover, so it still cancels normally.
-
-> **Important — cross-layer refusal.** The shipped engine performs an
-> *index-only* rotation and **safely refuses** while any *other* at-rest layer
-> (WAL, cold storage, checkpoint) is encrypted under the same master key —
-> rotating the index alone would strand those layers. Because AletheiaDB
-> encrypts **uniformly** (enabling encryption encrypts the WAL too), a normally
-> configured encrypted database has an encrypted WAL, so `keys rotate --new-key`
-> will correctly report:
->
-> ```
-> error: index-only key rotation is unsupported while other encrypted-at-rest layers are present (wal); rotating the index alone to a new key would leave those layers undecryptable
-> ```
->
-> Full-MEK (all-layer) rotation, which re-keys the WAL/cold/checkpoint too, is a
-> documented follow-up.
 
 ### `encryption` — at-rest status & verification
 

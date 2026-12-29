@@ -212,7 +212,7 @@ Three durability modes trade off latency vs. throughput vs. safety:
 | Mode | Latency | Throughput | Safety |
 |------|---------|------------|--------|
 | `Synchronous` | ~1.5ms | ~600/sec | Full ACID, fsync per commit |
-| `GroupCommit` | ~10–50ms | ~100K+/sec | Full ACID, batched fsync |
+| `GroupCommit` | ~1ms + fsync | up to ~40K/sec | Full ACID, batched fsync |
 | `Async` | <100ns | ~500K+/sec | Eventual (data may be lost on crash) |
 
 For most use cases, `GroupCommit` is the right default. See [WAL docs](../WAL.md).

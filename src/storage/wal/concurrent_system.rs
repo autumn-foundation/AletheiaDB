@@ -271,8 +271,8 @@ const FLUSH_ERROR_WARNING_THRESHOLD: u64 = 3;
 /// short flush interval gets at least this much slack before the flush thread
 /// is judged stalled, so a scheduling hiccup never reads as a dead flusher.
 ///
-/// Five seconds, not one: at the default 10ms interval the floor IS the
-/// threshold, and a single slow fsync, a heavily oversubscribed CI runner, or
+/// Five seconds, not one: at the default intervals (1ms for GroupCommit, 10ms
+/// otherwise) the floor IS the threshold, and a single slow fsync, a heavily oversubscribed CI runner, or
 /// a `cargo llvm-cov` run can starve a background thread for well over a
 /// second. A stalled flusher stays stalled, so waiting a few seconds longer to
 /// say so costs nothing, while a false "unhealthy" costs an operator a page.

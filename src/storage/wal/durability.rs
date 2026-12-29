@@ -3,6 +3,7 @@
 //! This module provides the [`DurabilityMode`] enum which controls when data
 //! is synced to disk, and [`WriteOptions`] for per-transaction overrides.
 
+use super::group_commit::{DEFAULT_GROUP_COMMIT_MAX_BATCH_SIZE, DEFAULT_GROUP_COMMIT_MAX_DELAY_MS};
 use crate::core::error::{Result, StorageError};
 use std::time::Duration;
 
@@ -75,8 +76,9 @@ pub enum DurabilityMode {
     /// across all transactions in the batch. This achieves both ACID durability
     /// AND high throughput - the "holy grail" of database durability.
     ///
-    /// - **Latency**: ~2-10ms per commit (wait for batch + fsync)
-    /// - **Throughput**: High (1,000-10,000+ tx/sec depending on config)
+    /// - **Latency**: up to `max_delay_ms`, plus the fsync
+    /// - **Throughput**: grows with the number of concurrent writers. One
+    ///   writer gets about one commit per `max_delay_ms` + fsync
     /// - **Durability**: Full ACID - no data loss on crash
     /// - **Use case**: High-throughput OLTP workloads
     GroupCommit {
@@ -207,8 +209,10 @@ impl DurabilityMode {
     ///
     /// # Arguments
     ///
-    /// * `max_delay_ms` - Maximum wait time for batching (default: 10ms)
-    /// * `max_batch_size` - Maximum transactions per batch (default: 200)
+    /// * `max_delay_ms` - Maximum wait time for batching (default:
+    ///   [`DEFAULT_GROUP_COMMIT_MAX_DELAY_MS`])
+    /// * `max_batch_size` - Maximum transactions per batch (default:
+    ///   [`DEFAULT_GROUP_COMMIT_MAX_BATCH_SIZE`])
     ///
     /// # Panics
     ///
@@ -270,19 +274,23 @@ impl DurabilityMode {
         })
     }
 
-    /// Returns the default GroupCommit configuration (2ms, 200 transactions).
+    /// Returns the default GroupCommit configuration (1ms, 200 transactions).
+    ///
+    /// Every database that sets no durability mode uses this, including one
+    /// opened by path with `AletheiaDB::open`.
     ///
     /// This provides a good balance between latency and throughput for
     /// typical OLTP workloads, offering ACID guarantees with much better
     /// performance than Synchronous mode.
     ///
-    /// - **Latency**: ~2-4ms per transaction (vs 1-5ms for Synchronous)
-    /// - **Throughput**: 10-100x higher than Synchronous
+    /// - **Latency**: up to 1ms of waiting, plus the fsync
+    /// - **Throughput**: grows with the number of concurrent writers, where
+    ///   Synchronous stays at one commit per fsync
     /// - **ACID**: Fully durable, no data loss on crash
     pub const fn group_commit_default() -> Self {
         DurabilityMode::GroupCommit {
-            max_delay_ms: 2,
-            max_batch_size: 200,
+            max_delay_ms: DEFAULT_GROUP_COMMIT_MAX_DELAY_MS,
+            max_batch_size: DEFAULT_GROUP_COMMIT_MAX_BATCH_SIZE,
         }
     }
 

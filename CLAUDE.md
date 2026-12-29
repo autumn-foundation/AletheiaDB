@@ -42,7 +42,7 @@ Recovery Flow:
 
 **Durability & Recovery:**
 - **Synchronous Mode**: fsync on every commit, no data loss
-- **GroupCommit Mode**: batched fsync with waiting, ACID-compliant, ~100K+/sec
+- **GroupCommit Mode**: batched fsync with waiting, ACID-compliant, up to ~40K/sec (default: 1 ms wait, 200 commits)
 - **Async Mode**: background fsync, eventual consistency, ~500K+/sec
 - **Recovery**: Checkpoint-based WAL replay, <5s for 10K nodes/50K edges
 - **Checkpoints**: Periodic snapshots for fast startup without full WAL replay

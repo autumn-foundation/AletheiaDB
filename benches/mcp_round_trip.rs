@@ -62,12 +62,12 @@ use serde_json::{Value, json};
 /// The benchmark deliberately measures under **`Async`** durability so the
 /// reported latencies isolate MCP round-trip + dispatch cost from the
 /// operator's fsync/durability choice. A `GroupCommit`/`Synchronous` deployment
-/// adds a fixed per-commit fsync/batch-wait latency (~2-10ms) that is a
+/// adds a fixed per-commit fsync/batch-wait latency (~1ms plus the fsync) that is a
 /// durability tradeoff, **not** MCP overhead (it is paid equally by the
 /// in-process direct-call floor, so it cancels out of the overhead sub-metric).
 ///
 /// `MCP_BENCH_DURABILITY=group_commit` overrides this to the default durable
-/// `GroupCommit { max_delay_ms: 10 }` profile, used ONLY to capture the
+/// `GroupCommit` profile, used ONLY to capture the
 /// **observational** (ungated) durable-write round-trip number documented
 /// alongside the Async-profile gated numbers — it is durability-bound, not an
 /// MCP-layer cost.
@@ -77,10 +77,7 @@ fn bench_config(dir: &std::path::Path) -> AletheiaDBConfig {
         .to_ascii_lowercase()
         .as_str()
     {
-        "group_commit" | "groupcommit" => DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
-            max_batch_size: 200,
-        },
+        "group_commit" | "groupcommit" => DurabilityMode::group_commit_default(),
         _ => DurabilityMode::Async {
             flush_interval_ms: 50,
         },

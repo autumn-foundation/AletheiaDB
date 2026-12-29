@@ -28,6 +28,7 @@
 use std::sync::Arc;
 
 use crate::core::NodeId;
+use crate::core::property::PropertyValue;
 use crate::core::temporal::{TimeRange, Timestamp};
 use crate::core::vector::DistanceMetric as VectorMetric;
 use crate::index::ordered_property_index::ValueRange;
@@ -278,6 +279,15 @@ impl PhysicalPlan {
                     line.push_str(&format!(" [label={l}]"));
                 }
             }
+            PhysicalOp::TemporalEdgeScan {
+                edge_type,
+                read_time,
+            } => {
+                line.push_str(&format!(" ({read_time})"));
+                if let Some(t) = edge_type {
+                    line.push_str(&format!(" [type={t}]"));
+                }
+            }
             PhysicalOp::TemporalNodeRangeLookup {
                 node_ids,
                 valid_range,
@@ -320,6 +330,17 @@ impl PhysicalPlan {
             } => {
                 line.push_str(&format!(
                     " (rows: ~{estimated_rows}) [label={label}, key={key}, range={range}]"
+                ));
+            }
+            PhysicalOp::PropertyValuesScan {
+                label,
+                key,
+                values,
+                estimated_rows,
+            } => {
+                line.push_str(&format!(
+                    " (rows: ~{estimated_rows}) [label={label}, key={key}, values={}]",
+                    values.len()
                 ));
             }
             PhysicalOp::PropertyOrderScan {
@@ -589,6 +610,17 @@ pub enum PhysicalOp {
         transaction_time: Timestamp,
     },
 
+    /// Edge scan over a past time (`AS OF`, `BETWEEN`): the temporal analogue
+    /// of [`EdgeScan`](PhysicalOp::EdgeScan). It gives the edges as they were at
+    /// `read_time`, with those that are deleted now and without those that came
+    /// later (Issue #4261).
+    TemporalEdgeScan {
+        /// Optional edge type filter
+        edge_type: Option<String>,
+        /// The point or valid-time range the scan reads
+        read_time: ReadTime,
+    },
+
     /// Node lookup by id over a valid-time range (`BETWEEN ... AND ...`,
     /// Issue #4149): the versions [`PhysicalOp::TemporalNodeRangeScan`] gives
     /// for these nodes. A node with no version in the range gives no row.
@@ -640,6 +672,20 @@ pub enum PhysicalOp {
         key: String,
         /// The values to read
         range: ValueRange,
+        /// Estimated number of rows
+        estimated_rows: usize,
+    },
+
+    /// The nodes of a label that hold one of several values of a property, by
+    /// ascending id, from an equality index. The filter above it checks the
+    /// whole `WHERE`.
+    PropertyValuesScan {
+        /// Label to filter by
+        label: String,
+        /// The indexed property
+        key: String,
+        /// The values to read
+        values: Vec<PropertyValue>,
         /// Estimated number of rows
         estimated_rows: usize,
     },
@@ -934,6 +980,26 @@ pub enum ReadTime {
     },
 }
 
+impl std::fmt::Display for ReadTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::At {
+                valid_time,
+                transaction_time,
+            } => write!(f, "vt={valid_time}, tt={transaction_time}"),
+            Self::During {
+                valid_range,
+                transaction_time,
+            } => write!(
+                f,
+                "valid=[{}, {}), tt={transaction_time}",
+                valid_range.start(),
+                valid_range.end()
+            ),
+        }
+    }
+}
+
 /// A single step inside a [`PhysicalOp::OptionalApply`] sub-pipeline.
 #[derive(Debug, Clone)]
 pub enum OptionalPhysicalStep {
@@ -981,10 +1047,12 @@ impl PhysicalOp {
             PhysicalOp::TemporalVectorSearch { .. } => "TemporalVectorSearch",
             PhysicalOp::TemporalNodeScan { .. } => "TemporalNodeScan",
             PhysicalOp::TemporalNodeRangeScan { .. } => "TemporalNodeRangeScan",
+            PhysicalOp::TemporalEdgeScan { .. } => "TemporalEdgeScan",
             PhysicalOp::TemporalNodeRangeLookup { .. } => "TemporalNodeRangeLookup",
             PhysicalOp::SimilarToNode { .. } => "SimilarToNode",
             PhysicalOp::PropertyScan { .. } => "PropertyScan",
             PhysicalOp::PropertyRangeScan { .. } => "PropertyRangeScan",
+            PhysicalOp::PropertyValuesScan { .. } => "PropertyValuesScan",
             PhysicalOp::PropertyOrderScan { .. } => "PropertyOrderScan",
             PhysicalOp::IndexedTraversal { .. } => "IndexedTraversal",
             PhysicalOp::HashJoin { .. } => "HashJoin",
@@ -1025,10 +1093,12 @@ impl PhysicalOp {
                 | PhysicalOp::TemporalVectorSearch { .. }
                 | PhysicalOp::TemporalNodeScan { .. }
                 | PhysicalOp::TemporalNodeRangeScan { .. }
+                | PhysicalOp::TemporalEdgeScan { .. }
                 | PhysicalOp::TemporalNodeRangeLookup { .. }
                 | PhysicalOp::SimilarToNode { .. }
                 | PhysicalOp::PropertyScan { .. }
                 | PhysicalOp::PropertyRangeScan { .. }
+                | PhysicalOp::PropertyValuesScan { .. }
                 | PhysicalOp::PropertyOrderScan { .. }
                 | PhysicalOp::Empty
         )
@@ -1046,10 +1116,12 @@ impl PhysicalOp {
             | PhysicalOp::TemporalVectorSearch { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalEdgeScan { .. }
             | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::PropertyRangeScan { .. }
+            | PhysicalOp::PropertyValuesScan { .. }
             | PhysicalOp::PropertyOrderScan { .. }
             | PhysicalOp::Empty => 1,
 
@@ -1157,6 +1229,12 @@ impl PhysicalOp {
                 format!(
                     "{prefix}{name} (label: {label:?}, valid: [{valid_from}, {valid_to}), tt: {transaction_time})"
                 )
+            }
+            PhysicalOp::TemporalEdgeScan {
+                edge_type,
+                read_time,
+            } => {
+                format!("{prefix}{name} (edge_type: {edge_type:?}, {read_time})")
             }
             PhysicalOp::TemporalNodeRangeLookup {
                 node_ids,

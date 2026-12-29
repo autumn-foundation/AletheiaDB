@@ -255,7 +255,60 @@ pub struct CurrentIndexes {
     /// Maintained where `prop_index` is. See
     /// [`crate::index::ordered_property_index`].
     ordered_indexes: ArcSwap<OrderedIndexRegistry>,
+    /// Lets a read of several `prop_index` buckets see that no node moved from
+    /// one bucket to another during the read. See [`BucketMoves`].
+    prop_index_moves: BucketMoves,
 }
+
+/// Counts the moves of nodes between property-index buckets.
+///
+/// A move removes the id from one bucket and adds it to another. A reader that
+/// probes several buckets one after the other can miss such a node, although
+/// the node matched the whole time. A reader avoids this if it takes
+/// [`settled`](Self::settled) before the probes and finds
+/// [`unchanged_since`](Self::unchanged_since) after them.
+///
+/// Why this is enough: `finished` is read before `started`, and `started` is
+/// never below `finished`, so equal values mean that no move was open at the
+/// first read. A move that changes a bucket which the reader then sees has
+/// raised `started` before it took the lock of that bucket, so the reader's
+/// last read of `started` sees it.
+#[derive(Debug, Default)]
+struct BucketMoves {
+    started: AtomicU64,
+    finished: AtomicU64,
+}
+
+/// An open move. The drop ends it, also on a panic: a move that never ends
+/// would turn every later read of several buckets into a label scan.
+struct BucketMove<'a>(&'a BucketMoves);
+
+impl BucketMoves {
+    fn begin(&self) -> BucketMove<'_> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        BucketMove(self)
+    }
+
+    /// How many moves there were, or `None` while one is open.
+    fn settled(&self) -> Option<u64> {
+        let finished = self.finished.load(Ordering::SeqCst);
+        (self.started.load(Ordering::SeqCst) == finished).then_some(finished)
+    }
+
+    fn unchanged_since(&self, settled: u64) -> bool {
+        self.started.load(Ordering::SeqCst) == settled
+    }
+}
+
+impl Drop for BucketMove<'_> {
+    fn drop(&mut self) {
+        self.0.finished.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// How often a read of several buckets starts again when a node moves during
+/// it. After that the caller reads the label.
+const BUCKET_READ_TRIES: usize = 8;
 
 impl CurrentIndexes {
     /// Create new empty indexes with incremental adjacency.
@@ -295,6 +348,7 @@ impl CurrentIndexes {
             prop_index_enabled: ArcSwap::from_pointee(PropIndexRegistry::default()),
             prop_index: DashMap::new(),
             ordered_indexes: ArcSwap::from_pointee(OrderedIndexRegistry::default()),
+            prop_index_moves: BucketMoves::default(),
         }
     }
 
@@ -334,6 +388,7 @@ impl CurrentIndexes {
             prop_index_enabled: ArcSwap::from_pointee(PropIndexRegistry::default()),
             prop_index: DashMap::new(),
             ordered_indexes: ArcSwap::from_pointee(OrderedIndexRegistry::default()),
+            prop_index_moves: BucketMoves::default(),
         }
     }
 
@@ -503,10 +558,16 @@ impl CurrentIndexes {
                 if same_value_key(old_v, new_v) {
                     continue;
                 }
-                if let Some(ov) = old_v.and_then(value_key) {
+                let (old_key, new_key) = (old_v.and_then(value_key), new_v.and_then(value_key));
+                // Only a node that leaves one bucket for another is a move.
+                let _move = old_key
+                    .as_ref()
+                    .zip(new_key.as_ref())
+                    .map(|_| self.prop_index_moves.begin());
+                if let Some(ov) = old_key {
                     self.prop_index_remove((new_label, *key, ov), id);
                 }
-                if let Some(nv) = new_v.and_then(value_key) {
+                if let Some(nv) = new_key {
                     self.prop_index_add((new_label, *key, nv), id);
                 }
             }
@@ -1185,6 +1246,9 @@ impl CurrentIndexes {
         if self.prop_index_enabled.load().contains(label, prop_key) {
             return false;
         }
+        // A reader that found the old index must not take the buckets of a
+        // half-built one for its answer.
+        let _move = self.prop_index_moves.begin();
         // Defensively clear any stale buckets a prior disable may have left for
         // this pair if it raced a concurrent writer (belt-and-suspenders for the
         // #S3 race; the caller's snapshot_lock.write() already excludes writers).
@@ -1218,6 +1282,7 @@ impl CurrentIndexes {
     /// Disable the equality index for `(label, prop_key)` and purge its buckets.
     /// Returns `false` if no index was enabled for the pair.
     pub fn disable_property_index(&self, label: InternedString, prop_key: InternedString) -> bool {
+        let _move = self.prop_index_moves.begin();
         let prev = self.prop_index_enabled.rcu(|cur| {
             cur.without(label, prop_key)
                 .map_or_else(|| Arc::clone(cur), Arc::new)
@@ -1259,6 +1324,43 @@ impl CurrentIndexes {
             // (Issue #3821).
             .map(|set| set.iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// The nodes that hold any of `values` under `(label, prop_key)`, by
+    /// ascending id and each once.
+    ///
+    /// The probes act as one read: a node that holds one of `values` the whole
+    /// time is in the result, also if a write changes which one. `None` if there
+    /// is no index, or if writes keep moving nodes between buckets. The caller
+    /// then reads the label.
+    pub(crate) fn find_nodes_by_property_values(
+        &self,
+        label: InternedString,
+        prop_key: InternedString,
+        values: &[ValueKey],
+    ) -> Option<Vec<NodeId>> {
+        for _ in 0..BUCKET_READ_TRIES {
+            let Some(settled) = self.prop_index_moves.settled() else {
+                std::thread::yield_now();
+                continue;
+            };
+            if !self.has_property_index(label, prop_key) {
+                return None;
+            }
+            let mut ids = Vec::new();
+            for value in values {
+                if let Some(bucket) = self.prop_index.get(&(label, prop_key, value.clone())) {
+                    ids.extend(bucket.iter().copied());
+                }
+            }
+            if self.prop_index_moves.unchanged_since(settled) {
+                ids.sort_unstable();
+                // A list can repeat a value.
+                ids.dedup();
+                return Some(ids);
+            }
+        }
+        None
     }
 
     /// How many node ids the equality index holds for `value` under
