@@ -6,7 +6,51 @@
 
 use crate::core::error::{Result, StorageError};
 use crate::storage::redb_cold_storage::ColdStorageConfig;
+use std::cell::RefCell;
 use std::io::Read;
+
+/// The largest content size of a frame header that [`decompress_frame`] trusts
+/// for its allocation: 64 MiB. A larger frame goes through the streaming
+/// decoder, which allocates as the data arrives.
+const MAX_TRUSTED_CONTENT_SIZE: u64 = 64 * 1024 * 1024;
+
+thread_local! {
+    // Cold records are small (some hundred bytes), and the set-up of a zstd
+    // context is not: a new one clears about 800 KB of match tables. So each
+    // thread keeps one of each kind. zstd makes a context smaller again after
+    // many records that need less.
+    static COMPRESSOR: RefCell<zstd::bulk::Compressor<'static>> = RefCell::default();
+    static DECOMPRESSOR: RefCell<zstd::bulk::Decompressor<'static>> = RefCell::default();
+}
+
+/// Compress `data` into one zstd frame that states its content size.
+fn compress_frame(data: &[u8], level: i32) -> std::io::Result<Vec<u8>> {
+    COMPRESSOR.with_borrow_mut(|compressor| {
+        compressor.set_compression_level(level)?;
+        compressor.compress(data)
+    })
+}
+
+/// The content size of a frame, if its header states one that is small enough to
+/// allocate at once.
+fn trusted_content_size(frame: &[u8]) -> Option<usize> {
+    let size = zstd::zstd_safe::get_frame_content_size(frame).ok()??;
+    if size > MAX_TRUSTED_CONTENT_SIZE {
+        return None;
+    }
+    usize::try_from(size).ok()
+}
+
+/// Decompress what [`compress_frame`] or an older build wrote. Older builds used
+/// the streaming encoder, so their frames do not state a content size.
+fn decompress_frame(frame: &[u8]) -> std::io::Result<Vec<u8>> {
+    match trusted_content_size(frame) {
+        Some(size) => {
+            DECOMPRESSOR.with_borrow_mut(|decompressor| decompressor.decompress(frame, size))
+        }
+        None => zstd::decode_all(frame),
+    }
+}
 
 /// Compress data according to the configuration.
 ///
@@ -18,7 +62,7 @@ pub fn compress(data: &[u8], config: &ColdStorageConfig) -> Result<Vec<u8>> {
         Some(level) => {
             // Compress with Zstd
             let compressed =
-                zstd::encode_all(data, level).map_err(|e| -> crate::core::error::Error {
+                compress_frame(data, level).map_err(|e| -> crate::core::error::Error {
                     StorageError::io_error(e.to_string()).into()
                 })?;
 
@@ -78,7 +122,7 @@ pub fn decompress(data: &[u8], config: &ColdStorageConfig) -> Result<Vec<u8>> {
 
     // Decompress based on algorithm
     match config.compression.zstd_level() {
-        Some(_) => zstd::decode_all(data_to_decompress).map_err(|e| -> crate::core::error::Error {
+        Some(_) => decompress_frame(data_to_decompress).map_err(|e| -> crate::core::error::Error {
             StorageError::io_error(e.to_string()).into()
         }),
         None => Ok(data_to_decompress.to_vec()),

@@ -31,6 +31,18 @@
 //!
 //! The last line has a digest of everything that the reads returned. Compare it
 //! between two builds to prove that no answer changed.
+//!
+//! Recorded on trunk `de63a0d`, and after each thread keeps its zstd contexts
+//! (`src/storage/compression.rs`). The digest is `f1497319b899c779` for both.
+//!
+//! | Phase | Counter | Before | After |
+//! |-------|---------|-------:|------:|
+//! | flush | callgrind `Ir` | 13,634,817,720 | 1,204,443,840 |
+//! | flush | DHAT bytes | 57,642,842,255 | 59,115,576 |
+//! | read | callgrind `Ir` | 392,423,258 | 263,227,680 |
+//! | read | DHAT bytes | 29,478,027,404 | 20,336,653 |
+//! | reopen | callgrind `Ir` | 644,567,695 | 539,176,497 |
+//! | reopen | DHAT bytes | 23,987,801,545 | 73,614,795 |
 
 use aletheiadb::config::durable_config_for_data_dir;
 use aletheiadb::core::graph::{Edge, Node};
@@ -152,8 +164,8 @@ fn write_history(db: &AletheiaDB, symbols: usize, revisions: usize) -> Repositor
             for symbol in (revision % 3..symbols).step_by(3) {
                 tx.update_node(symbol_ids[symbol], symbol_properties(symbol, revision))?;
             }
-            for file in 0..files {
-                tx.update_node(file_ids[file], file_properties(file, revision))?;
+            for (file, id) in file_ids.iter().enumerate() {
+                tx.update_node(*id, file_properties(file, revision))?;
             }
             for call in (revision % 8..calls.len()).step_by(8) {
                 tx.update_edge(calls[call], call_properties(call, revision))?;
