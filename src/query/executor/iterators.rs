@@ -2061,15 +2061,18 @@ impl ResultIterator for TraversalIterator {
                 // Expansion and yielding are INDEPENDENT so a range like `*1..3`
                 // both emits intermediate-depth nodes AND keeps exploring to the
                 // maximum depth. First expand (if we have not reached the max
-                // depth), enqueuing unvisited neighbors one hop deeper. The
-                // input row already proves that the start node exists.
-                if current_depth < self.depth && (current_depth == 0 || self.node_exists(node_id)) {
+                // depth), enqueuing unvisited neighbors one hop deeper.
+                if current_depth < self.depth {
                     // Borrow the scratch buffer out of `self` for the loop
                     // (the loop body needs `&mut self`), then hand it back
                     // with its capacity for the next expansion.
                     let mut neighbors = std::mem::take(&mut self.neighbor_buf);
                     neighbors.clear();
-                    self.get_neighbors(node_id, &mut neighbors);
+                    // No hop goes through a node that does not exist (Issue
+                    // #4263). The input row proves that the start node does.
+                    if current_depth == 0 || self.node_exists(node_id) {
+                        self.get_neighbors(node_id, &mut neighbors);
+                    }
                     let single_hop = self.is_single_hop();
                     for &(target, edge_id) in &neighbors {
                         // Namespace scope boundary (Issue #3349, PR2): skip this
