@@ -54,23 +54,19 @@ kept in lockstep with the code by CI conformance tests.
   ends, and a pending `await_changes` long-poll answers `401` instead
   of the changes (see
   [reacting-to-change.md](reacting-to-change.md)).
-- **Writes are attributed — on the structured write paths.** A write
-  made with an authenticated key stamps the principal's name into that
-  version's provenance (`provenance.principal`), composing with any
-  caller-supplied provenance `source` — "who wrote this fact" stays
-  answerable from bi-temporal history. The stamped paths are the
-  structured create/update operations: MCP `create_node` /
-  `update_node` / `create_edge` / `update_edge`, and HTTP `/query`
-  `create_node` / `bulk_create_nodes` / `bulk_update_nodes`.
-  **Not stamped (known gap, tracked as Issue #3427)**: deletes and
-  retracts — the delete/retract WAL entries carry no provenance slot,
-  so a stamp would not survive WAL-replay crash recovery; durable
-  destructive-op attribution needs a WAL payload extension and is
-  deliberately deferred rather than shipped half-durable — and
-  mutating AQL statements via HTTP `execute_query` /
-  `bulk_execute_query` (identity is not yet threaded into the query
-  executor; also noted in #3427). Those writes are still authorized by
-  role; they just aren't attributed in provenance.
+- **Writes are attributed.** A write made with an authenticated key
+  stamps the key's name into that version's provenance
+  (`provenance.principal`), composing with any caller-supplied
+  provenance `source`, so "who wrote this fact" stays answerable from
+  bi-temporal history. This covers creates, updates, deletes and
+  retracts, one at a time or in `apply_batch`, on the stdio MCP server,
+  the daemon (`aletheia-daemon`, REST and `/mcp`) and HTTP `/query`. The
+  name comes from the verified key, and a request cannot set it.
+  - Versions that the daemon wrote in 0.6.0 or earlier have no
+    principal, and neither do deletes made through `apply_batch` on any
+    server. Attribution is not added to them later.
+  - `resolve_drift_alarm` (experimental) does not stamp the version it
+    writes.
 
 ## Step 1 — Bootstrap the first admin credential
 

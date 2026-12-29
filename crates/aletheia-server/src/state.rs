@@ -12,7 +12,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use std::sync::Arc;
 
-use crate::security::SecurityConfig;
+use crate::security::{Authorized, SecurityConfig};
 
 /// Per-request handle to the shared database.
 ///
@@ -24,7 +24,9 @@ use crate::security::SecurityConfig;
 /// could never be resumed on the next. Holding one shared instance keeps the
 /// secret + registry stable so continuation works. The shared server is
 /// anonymous (its built-in tool authorization is a no-op); the autumn-web
-/// `Authorized<C>` extractor remains the real access-control gate.
+/// `Authorized<C>` extractor remains the real access-control gate. A write
+/// handler takes [`mcp_server_for`](Self::mcp_server_for), so that the version
+/// names the key that made it.
 #[derive(Clone)]
 pub struct ServerState {
     db: Arc<AletheiaDB>,
@@ -76,6 +78,19 @@ impl ServerState {
     #[must_use]
     pub fn mcp_server(&self) -> Arc<AletheiaMcpServer> {
         self.mcp.clone()
+    }
+
+    /// The shared server, acting for the caller of this request.
+    ///
+    /// Every write handler must use this one: [`mcp_server`](Self::mcp_server)
+    /// does not know the caller, so a version that it writes carries no
+    /// `provenance.principal`.
+    #[must_use]
+    pub fn mcp_server_for<C>(&self, auth: &Authorized<C>) -> Arc<AletheiaMcpServer> {
+        match auth.key_principal() {
+            Some(principal) => Arc::new(self.mcp.for_principal(principal.clone())),
+            None => self.mcp_server(),
+        }
     }
 }
 

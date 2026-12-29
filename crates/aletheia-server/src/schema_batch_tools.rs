@@ -280,10 +280,10 @@ pub async fn database_stats(auth: Authorized<MetricsClass>, state: ServerState) 
     mcp
 )]
 pub async fn apply_batch(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<ApplyBatchRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.apply_batch(req))
 }

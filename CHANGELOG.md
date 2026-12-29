@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order do not change. This applies to AQL, Cypher (also to the first node of a
   pattern with several variables), SQL and the query builder, with both kinds of
   index. See `docs/guides/property-indexes.md`.
+- Moving history to the cold tier takes about a tenth of the CPU instructions,
+  and a read of an old version from disk about two thirds. Each record set up a
+  new zstd context, which cost much more than the compression. Records are still
+  zstd frames, so files from before this change open, and older builds read the
+  new records.
 
 ### Fixed
 
@@ -24,6 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered `404` and wrote nothing, so the key came back at the next restart. It
   now writes the file. If a revoke answered `500` on an earlier version, look for
   the key in `GET /admin/keys` after the next restart, and revoke it again.
+- **The daemon records which API key made a write.** `aletheia-daemon` checked
+  the key and then stored the version without `provenance.principal`, on every
+  write route and `/mcp` write tool, so history and a signed audit export could
+  not say who made a change. Creates, updates, deletes and retracts now carry
+  the key's name, as on the stdio MCP server. Versions already stored stay
+  without one.
+- `apply_batch` records the caller on the nodes and edges that it deletes. No
+  MCP server did.
 - **Vector index: a process that died during a save no longer blocks the
   index.** The save writes the usearch file, then the id mappings. A process
   that died between the two left vectors that no node owns. Then
