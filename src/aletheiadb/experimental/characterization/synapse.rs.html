@@ -38,7 +38,7 @@
 <a href=#38 id=38 data-nosnippet>38</a>//! ```
 <a href=#39 id=39 data-nosnippet>39</a>
 <a href=#40 id=40 data-nosnippet>40</a></span><span class="kw">use </span><span class="kw">crate</span>::AletheiaDB;
-<a href=#41 id=41 data-nosnippet>41</a><span class="kw">use </span><span class="kw">crate</span>::core::error::{Error, <span class="prelude-ty">Result</span>};
+<a href=#41 id=41 data-nosnippet>41</a><span class="kw">use </span><span class="kw">crate</span>::core::error::{Error, <span class="prelude-ty">Result</span>, existing_node};
 <a href=#42 id=42 data-nosnippet>42</a><span class="comment">// `IdHashBuilder` for the DashMap below (its shard selector reads the high bits
 <a href=#43 id=43 data-nosnippet>43</a>// of the hash, so an identity hash collapses every entry into shard 0);
 <a href=#44 id=44 data-nosnippet>44</a>// `IdentityHasher` for the plain `HashMap`s in the pathfinding code, which have
@@ -241,64 +241,66 @@
 <a href=#241 id=241 data-nosnippet>241</a>            <span class="kw">for </span>edge_id <span class="kw">in </span><span class="self">self</span>.db.get_outgoing_edges(current) {
 <a href=#242 id=242 data-nosnippet>242</a>                <span class="kw">let </span>neighbor = <span class="self">self</span>.db.get_edge_target(edge_id)<span class="question-mark">?</span>;
 <a href=#243 id=243 data-nosnippet>243</a>
-<a href=#244 id=244 data-nosnippet>244</a>                <span class="kw">let </span>neighbor_node = <span class="self">self</span>.db.get_node(neighbor)<span class="question-mark">?</span>;
-<a href=#245 id=245 data-nosnippet>245</a>                <span class="kw">let </span>neighbor_vec = neighbor_node
-<a href=#246 id=246 data-nosnippet>246</a>                    .properties
-<a href=#247 id=247 data-nosnippet>247</a>                    .get(vector_prop)
-<a href=#248 id=248 data-nosnippet>248</a>                    .and_then(|v| v.as_arc_vector());
-<a href=#249 id=249 data-nosnippet>249</a>
-<a href=#250 id=250 data-nosnippet>250</a>                <span class="comment">// 1. Calculate Semantic Cost (Base Cost)
-<a href=#251 id=251 data-nosnippet>251</a>                </span><span class="kw">let </span>semantic_cost = <span class="kw">match </span>(<span class="kw-2">&amp;</span>current_vec, <span class="kw-2">&amp;</span>neighbor_vec) {
-<a href=#252 id=252 data-nosnippet>252</a>                    (<span class="prelude-val">Some</span>(a), <span class="prelude-val">Some</span>(b)) =&gt; (<span class="number">1.0 </span>- cosine_similarity(a, b)<span class="question-mark">?</span>).max(<span class="number">0.001</span>), <span class="comment">// Ensure &gt; 0
-<a href=#253 id=253 data-nosnippet>253</a>                    </span><span class="kw">_ </span>=&gt; <span class="number">1.0</span>, <span class="comment">// Penalize missing vectors
-<a href=#254 id=254 data-nosnippet>254</a>                </span>};
-<a href=#255 id=255 data-nosnippet>255</a>
-<a href=#256 id=256 data-nosnippet>256</a>                <span class="comment">// 2. Calculate Synaptic Modulator (Popularity Bonus)
-<a href=#257 id=257 data-nosnippet>257</a>                </span><span class="kw">let </span>usage = <span class="self">self</span>.context.get_usage(edge_id);
-<a href=#258 id=258 data-nosnippet>258</a>                <span class="comment">// Formula: 1.0 / (1.0 + log2(1 + usage))
-<a href=#259 id=259 data-nosnippet>259</a>                // Usage 0 -&gt; 1.0
-<a href=#260 id=260 data-nosnippet>260</a>                // Usage 1 -&gt; 1.0 / (1 + 1) = 0.5
-<a href=#261 id=261 data-nosnippet>261</a>                // Usage 3 -&gt; 1.0 / (1 + 2) = 0.33
-<a href=#262 id=262 data-nosnippet>262</a>                </span><span class="kw">let </span>weight_factor = <span class="number">1.0 </span>/ (<span class="number">1.0 </span>+ ((<span class="number">1 </span>+ usage) <span class="kw">as </span>f32).log2());
-<a href=#263 id=263 data-nosnippet>263</a>
-<a href=#264 id=264 data-nosnippet>264</a>                <span class="kw">let </span>edge_cost = semantic_cost * weight_factor;
+<a href=#244 id=244 data-nosnippet>244</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(neighbor_node) = existing_node(<span class="self">self</span>.db.get_node(neighbor))<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#245 id=245 data-nosnippet>245</a>                    <span class="kw">continue</span>; <span class="comment">// orphaned edge
+<a href=#246 id=246 data-nosnippet>246</a>                </span>};
+<a href=#247 id=247 data-nosnippet>247</a>                <span class="kw">let </span>neighbor_vec = neighbor_node
+<a href=#248 id=248 data-nosnippet>248</a>                    .properties
+<a href=#249 id=249 data-nosnippet>249</a>                    .get(vector_prop)
+<a href=#250 id=250 data-nosnippet>250</a>                    .and_then(|v| v.as_arc_vector());
+<a href=#251 id=251 data-nosnippet>251</a>
+<a href=#252 id=252 data-nosnippet>252</a>                <span class="comment">// 1. Calculate Semantic Cost (Base Cost)
+<a href=#253 id=253 data-nosnippet>253</a>                </span><span class="kw">let </span>semantic_cost = <span class="kw">match </span>(<span class="kw-2">&amp;</span>current_vec, <span class="kw-2">&amp;</span>neighbor_vec) {
+<a href=#254 id=254 data-nosnippet>254</a>                    (<span class="prelude-val">Some</span>(a), <span class="prelude-val">Some</span>(b)) =&gt; (<span class="number">1.0 </span>- cosine_similarity(a, b)<span class="question-mark">?</span>).max(<span class="number">0.001</span>), <span class="comment">// Ensure &gt; 0
+<a href=#255 id=255 data-nosnippet>255</a>                    </span><span class="kw">_ </span>=&gt; <span class="number">1.0</span>, <span class="comment">// Penalize missing vectors
+<a href=#256 id=256 data-nosnippet>256</a>                </span>};
+<a href=#257 id=257 data-nosnippet>257</a>
+<a href=#258 id=258 data-nosnippet>258</a>                <span class="comment">// 2. Calculate Synaptic Modulator (Popularity Bonus)
+<a href=#259 id=259 data-nosnippet>259</a>                </span><span class="kw">let </span>usage = <span class="self">self</span>.context.get_usage(edge_id);
+<a href=#260 id=260 data-nosnippet>260</a>                <span class="comment">// Formula: 1.0 / (1.0 + log2(1 + usage))
+<a href=#261 id=261 data-nosnippet>261</a>                // Usage 0 -&gt; 1.0
+<a href=#262 id=262 data-nosnippet>262</a>                // Usage 1 -&gt; 1.0 / (1 + 1) = 0.5
+<a href=#263 id=263 data-nosnippet>263</a>                // Usage 3 -&gt; 1.0 / (1 + 2) = 0.33
+<a href=#264 id=264 data-nosnippet>264</a>                </span><span class="kw">let </span>weight_factor = <span class="number">1.0 </span>/ (<span class="number">1.0 </span>+ ((<span class="number">1 </span>+ usage) <span class="kw">as </span>f32).log2());
 <a href=#265 id=265 data-nosnippet>265</a>
-<a href=#266 id=266 data-nosnippet>266</a>                <span class="kw">let </span>tentative_g = g_score.get(<span class="kw-2">&amp;</span>current).unwrap_or(<span class="kw-2">&amp;</span>f32::INFINITY) + edge_cost;
+<a href=#266 id=266 data-nosnippet>266</a>                <span class="kw">let </span>edge_cost = semantic_cost * weight_factor;
 <a href=#267 id=267 data-nosnippet>267</a>
-<a href=#268 id=268 data-nosnippet>268</a>                <span class="kw">if </span>tentative_g &lt; <span class="kw-2">*</span>g_score.get(<span class="kw-2">&amp;</span>neighbor).unwrap_or(<span class="kw-2">&amp;</span>f32::INFINITY) {
-<a href=#269 id=269 data-nosnippet>269</a>                    came_from.insert(neighbor, current);
-<a href=#270 id=270 data-nosnippet>270</a>                    g_score.insert(neighbor, tentative_g);
-<a href=#271 id=271 data-nosnippet>271</a>
-<a href=#272 id=272 data-nosnippet>272</a>                    <span class="comment">// H = 0 (Dijkstra)
-<a href=#273 id=273 data-nosnippet>273</a>                    </span><span class="kw">let </span>h_score = <span class="number">0.0</span>;
-<a href=#274 id=274 data-nosnippet>274</a>
-<a href=#275 id=275 data-nosnippet>275</a>                    <span class="kw">let </span>f = tentative_g + h_score;
-<a href=#276 id=276 data-nosnippet>276</a>                    open_set.push(State {
-<a href=#277 id=277 data-nosnippet>277</a>                        cost: f,
-<a href=#278 id=278 data-nosnippet>278</a>                        node: neighbor,
-<a href=#279 id=279 data-nosnippet>279</a>                    });
-<a href=#280 id=280 data-nosnippet>280</a>                }
-<a href=#281 id=281 data-nosnippet>281</a>            }
-<a href=#282 id=282 data-nosnippet>282</a>        }
-<a href=#283 id=283 data-nosnippet>283</a>
-<a href=#284 id=284 data-nosnippet>284</a>        <span class="prelude-val">Err</span>(Error::other(<span class="string">"No path found"</span>))
-<a href=#285 id=285 data-nosnippet>285</a>    }
-<a href=#286 id=286 data-nosnippet>286</a>
-<a href=#287 id=287 data-nosnippet>287</a>    <span class="kw">fn </span>reconstruct_path(
-<a href=#288 id=288 data-nosnippet>288</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#289 id=289 data-nosnippet>289</a>        came_from: HashMap&lt;NodeId, NodeId, BuildHasherDefault&lt;IdentityHasher&gt;&gt;,
-<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw-2">mut </span>current: NodeId,
-<a href=#291 id=291 data-nosnippet>291</a>    ) -&gt; Vec&lt;NodeId&gt; {
-<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span><span class="kw-2">mut </span>total_path = <span class="macro">vec!</span>[current];
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>prev) = came_from.get(<span class="kw-2">&amp;</span>current) {
-<a href=#294 id=294 data-nosnippet>294</a>            current = prev;
-<a href=#295 id=295 data-nosnippet>295</a>            total_path.push(current);
-<a href=#296 id=296 data-nosnippet>296</a>        }
-<a href=#297 id=297 data-nosnippet>297</a>        total_path.reverse();
-<a href=#298 id=298 data-nosnippet>298</a>        total_path
-<a href=#299 id=299 data-nosnippet>299</a>    }
-<a href=#300 id=300 data-nosnippet>300</a>}
-<a href=#301 id=301 data-nosnippet>301</a>
-<a href=#302 id=302 data-nosnippet>302</a><span class="attr">#[cfg(test)]
-<a href=#303 id=303 data-nosnippet>303</a></span><span class="kw">mod </span>tests;
+<a href=#268 id=268 data-nosnippet>268</a>                <span class="kw">let </span>tentative_g = g_score.get(<span class="kw-2">&amp;</span>current).unwrap_or(<span class="kw-2">&amp;</span>f32::INFINITY) + edge_cost;
+<a href=#269 id=269 data-nosnippet>269</a>
+<a href=#270 id=270 data-nosnippet>270</a>                <span class="kw">if </span>tentative_g &lt; <span class="kw-2">*</span>g_score.get(<span class="kw-2">&amp;</span>neighbor).unwrap_or(<span class="kw-2">&amp;</span>f32::INFINITY) {
+<a href=#271 id=271 data-nosnippet>271</a>                    came_from.insert(neighbor, current);
+<a href=#272 id=272 data-nosnippet>272</a>                    g_score.insert(neighbor, tentative_g);
+<a href=#273 id=273 data-nosnippet>273</a>
+<a href=#274 id=274 data-nosnippet>274</a>                    <span class="comment">// H = 0 (Dijkstra)
+<a href=#275 id=275 data-nosnippet>275</a>                    </span><span class="kw">let </span>h_score = <span class="number">0.0</span>;
+<a href=#276 id=276 data-nosnippet>276</a>
+<a href=#277 id=277 data-nosnippet>277</a>                    <span class="kw">let </span>f = tentative_g + h_score;
+<a href=#278 id=278 data-nosnippet>278</a>                    open_set.push(State {
+<a href=#279 id=279 data-nosnippet>279</a>                        cost: f,
+<a href=#280 id=280 data-nosnippet>280</a>                        node: neighbor,
+<a href=#281 id=281 data-nosnippet>281</a>                    });
+<a href=#282 id=282 data-nosnippet>282</a>                }
+<a href=#283 id=283 data-nosnippet>283</a>            }
+<a href=#284 id=284 data-nosnippet>284</a>        }
+<a href=#285 id=285 data-nosnippet>285</a>
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="prelude-val">Err</span>(Error::other(<span class="string">"No path found"</span>))
+<a href=#287 id=287 data-nosnippet>287</a>    }
+<a href=#288 id=288 data-nosnippet>288</a>
+<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">fn </span>reconstruct_path(
+<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#291 id=291 data-nosnippet>291</a>        came_from: HashMap&lt;NodeId, NodeId, BuildHasherDefault&lt;IdentityHasher&gt;&gt;,
+<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw-2">mut </span>current: NodeId,
+<a href=#293 id=293 data-nosnippet>293</a>    ) -&gt; Vec&lt;NodeId&gt; {
+<a href=#294 id=294 data-nosnippet>294</a>        <span class="kw">let </span><span class="kw-2">mut </span>total_path = <span class="macro">vec!</span>[current];
+<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>prev) = came_from.get(<span class="kw-2">&amp;</span>current) {
+<a href=#296 id=296 data-nosnippet>296</a>            current = prev;
+<a href=#297 id=297 data-nosnippet>297</a>            total_path.push(current);
+<a href=#298 id=298 data-nosnippet>298</a>        }
+<a href=#299 id=299 data-nosnippet>299</a>        total_path.reverse();
+<a href=#300 id=300 data-nosnippet>300</a>        total_path
+<a href=#301 id=301 data-nosnippet>301</a>    }
+<a href=#302 id=302 data-nosnippet>302</a>}
+<a href=#303 id=303 data-nosnippet>303</a>
+<a href=#304 id=304 data-nosnippet>304</a><span class="attr">#[cfg(test)]
+<a href=#305 id=305 data-nosnippet>305</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
