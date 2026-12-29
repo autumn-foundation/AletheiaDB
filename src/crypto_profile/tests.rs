@@ -698,7 +698,7 @@ fn a_cnsa2_database_configured_auto_encrypts_with_aes_256_gcm() {
     let db = crate::AletheiaDB::with_unified_config(config).unwrap();
     assert_eq!(db.configured_encryption_algorithm, Algorithm::Aes256Gcm);
     assert_eq!(
-        db.encryption_config.as_ref().map(|c| c.algorithm),
+        db.encryption_settings().map(|c| c.algorithm),
         Some(Algorithm::Aes256Gcm)
     );
 }
