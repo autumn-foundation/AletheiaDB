@@ -433,8 +433,11 @@ node itself -- any edges where the deleted node is the source or target **and th
 existed at the deleting transaction's snapshot** remain in storage as **orphaned
 edges**. This edge-preserving behavior is intentional and is retained for
 audit/history use cases where callers manage edge cleanup themselves or need to
-preserve edge records. Traversals that follow these orphaned edges may encounter
-missing endpoints.
+preserve edge records. A query, `find_neighbors`, or path search skips an endpoint
+that no longer exists, and queries do not hop through it (Issue #4263): the live
+rows come back, as with `AS OF` now. Use `existing_node` (`src/core/error.rs`) for a
+new read that follows edges. The MCP `traverse` tool also leaves the deleted node out,
+but a current-state read there still follows the edges behind it.
 
 **Concurrent-write exception (Issue #3416)**: the orphan-preserving behavior applies
 only to *pre-existing* edges. Under snapshot isolation, a `delete_node`/`retract_node`

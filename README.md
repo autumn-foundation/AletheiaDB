@@ -321,8 +321,8 @@ maintain ≥ 88% line, function and region coverage and pass
 ## Known Limitations
 
 **Orphaned edges**: `delete_node` removes only the node; edges connecting to
-it remain. Use `delete_node_cascade` to atomically remove the node and all
-its edges.
+it remain. Queries skip the deleted node. Use `delete_node_cascade` to
+atomically remove the node and all its edges.
 
 ---
 

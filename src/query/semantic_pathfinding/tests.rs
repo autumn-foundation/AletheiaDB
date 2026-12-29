@@ -455,3 +455,34 @@ mod sentry_robustness_tests {
         }
     }
 }
+
+/// Issue #4263: a plain delete keeps the edges of the node.
+#[test]
+fn find_path_goes_around_a_deleted_node() {
+    let db = create_test_db();
+    let node = |x: f32| {
+        let props = PropertyMapBuilder::new()
+            .insert_vector("embedding", &[x, 1.0 - x, 0.0])
+            .build();
+        db.create_node("N", props).unwrap()
+    };
+    let (start, gone, around, end) = (node(1.0), node(1.0), node(0.5), node(1.0));
+    for (source, target) in [(start, gone), (gone, end), (start, around), (around, end)] {
+        db.create_edge(source, target, "K", PropertyMapBuilder::new().build())
+            .unwrap();
+    }
+    let finder = SemanticPathfinder::new(&db, "embedding");
+    let path = |bidirectional| {
+        finder
+            .find_path(start, end, &[1.0, 0.0, 0.0], 5, bidirectional)
+            .unwrap()
+    };
+    assert_eq!(path(false), Some(vec![start, gone, end]));
+
+    db.write(|tx| tx.delete_node(gone)).unwrap();
+    assert_eq!(path(false), Some(vec![start, around, end]));
+    assert_eq!(path(true), Some(vec![start, around, end]));
+
+    db.write(|tx| tx.delete_node(end)).unwrap();
+    assert_eq!(path(false), None);
+}

@@ -59,7 +59,7 @@
 //! This module does not intentionally panic. If any node has a vector that differs in dimension from the `query_embedding`,
 //! it treats the cost as infinite (effectively blocking the path) instead of panicking.
 
-use crate::core::error::Result;
+use crate::core::error::{Result, existing_node};
 use crate::core::hasher::IdentityHasher;
 use crate::core::id::NodeId;
 use crate::core::temporal::Timestamp;
@@ -250,7 +250,10 @@ impl<'a, G: GraphView + ?Sized> SemanticPathfinder<'a, G> {
             // Process all neighbors
             for &target in &neighbors {
                 // Calculate semantic cost of moving to target
-                let semantic_cost = self.calculate_semantic_cost(target, query_embedding)?;
+                let Some(semantic_cost) = self.calculate_semantic_cost(target, query_embedding)?
+                else {
+                    continue; // orphaned edge
+                };
 
                 let new_cost = cost + semantic_cost + STRUCTURAL_HOP_COST;
 
@@ -419,15 +422,18 @@ impl<'a, G: GraphView + ?Sized> SemanticPathfinder<'a, G> {
     }
 
     /// Calculate cost based on semantic similarity (1.0 - similarity).
-    /// Returns 1.0 (max cost) if node has no embedding.
-    fn calculate_semantic_cost(&self, node_id: NodeId, query: &[f32]) -> Result<f32> {
-        let node = self.db.get_node(node_id)?;
+    /// Returns 1.0 (max cost) if node has no embedding, and `None` if there is
+    /// no such node.
+    fn calculate_semantic_cost(&self, node_id: NodeId, query: &[f32]) -> Result<Option<f32>> {
+        let Some(node) = existing_node(self.db.get_node(node_id))? else {
+            return Ok(None);
+        };
         let embedding = node
             .properties
             .get(&self.vector_property)
             .and_then(|v| v.as_vector());
 
-        self.compute_semantic_cost(embedding, query)
+        self.compute_semantic_cost(embedding, query).map(Some)
     }
 
     /// Helper to compute semantic cost from an embedding slice.

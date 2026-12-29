@@ -3510,6 +3510,26 @@ fn test_optional_apply_input_error_propagates() {
 /// error is surfaced and NO fabricated null row follows for that seed.
 #[test]
 fn test_optional_apply_inner_error_abandons_seed() {
+    let (current, historical) = optional_test_storages();
+    let no_input = Box::new(MockIterator::from_results(vec![]));
+    let mut iter = OptionalApplyIterator::new(no_input, Vec::new(), current, historical);
+    // The state in the middle of a seed, with a sub-pipeline that fails.
+    iter.current_seed = Some(QueryRow::from_entity(EntityResult::Node(test_node(
+        1, "Alice",
+    ))));
+    iter.inner = Some(Box::new(MockIterator::from_results(vec![Err(
+        crate::core::error::Error::other("test error"),
+    )])));
+
+    assert!(iter.next().expect("error row expected").is_err());
+    // The errored seed must not fall back to a null row.
+    assert!(iter.next().is_none());
+}
+
+/// An orphaned edge matches nothing (Issue #4263), so a seed whose only edge
+/// leads to a deleted node gives the null row.
+#[test]
+fn test_optional_apply_orphaned_edge_gives_the_null_row() {
     use crate::query::planner::physical::OptionalPhysicalStep;
 
     let (current, historical) = optional_test_storages();
@@ -3529,8 +3549,7 @@ fn test_optional_apply_inner_error_abandons_seed() {
         .create_edge(alice, bob, "KNOWS", PropertyMapBuilder::new().build())
         .unwrap();
     let seed = QueryRow::from_entity(EntityResult::Node(current.get_node(alice).unwrap()));
-    // Delete Bob but keep the edge (low-level delete_node preserves
-    // edges): the traversal reaches a missing endpoint and errors.
+    // The low-level delete_node keeps the edge.
     current.delete_node(bob).unwrap();
 
     let input = Box::new(MockIterator::from_results(vec![Ok(seed)]));
@@ -3547,8 +3566,8 @@ fn test_optional_apply_inner_error_abandons_seed() {
         historical,
     );
 
-    assert!(iter.next().expect("error row expected").is_err());
-    // The errored seed must not fall back to a null row.
+    let row = iter.next().expect("null row expected").unwrap();
+    assert!(row.entity.as_node().is_none());
     assert!(iter.next().is_none());
 }
 
