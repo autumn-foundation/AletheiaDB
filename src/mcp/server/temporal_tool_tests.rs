@@ -515,6 +515,78 @@ fn node_since_2001(server: &AletheiaMcpServer) -> Value {
     id
 }
 
+/// The last version in the history of node or edge `id`.
+fn last_version(server: &AletheiaMcpServer, kind: &str, id: &Value) -> Value {
+    let args = json!({format!("{kind}_id"): id});
+    let history = ok(server, &format!("get_{kind}_history"), args);
+    let versions = history["versions"].as_array().expect("versions");
+    versions.last().expect("a version").clone()
+}
+
+/// Issue #4265: a retraction records who said that the fact ended, on the node
+/// and on each edge that ends with it. The versions before it keep their own.
+#[test]
+fn a_retraction_stores_its_provenance() {
+    let (_db, server) = setup();
+    let node = |n: i64| {
+        let args = json!({"label": "Person", "properties": {"n": n}, "valid_time": Y2001,
+                          "provenance": {"source": "offer letter"}});
+        ok(&server, "create_node", args)["id"].clone()
+    };
+    let edge = |source: &Value, target: &Value| {
+        let args = json!({"source_id": source, "target_id": target, "label": "KNOWS",
+                          "valid_time": Y2001});
+        ok(&server, "create_edge", args)["id"].clone()
+    };
+    let (ada, bob) = (node(1), node(2));
+    let (alone, attached) = (edge(&ada, &bob), edge(&bob, &ada));
+    let exit = json!({"source": "exit interview", "confidence": 0.5, "note": "n",
+                      "correlation_id": "c"});
+
+    ok(
+        &server,
+        "retract_edge",
+        json!({"edge_id": alone, "valid_time": Y2003, "provenance": exit}),
+    );
+    let last = last_version(&server, "edge", &alone);
+    assert_eq!(last["provenance"], exit, "{last}");
+
+    let retract = json!({"node_id": ada, "valid_time": Y2005, "detach": true, "provenance": exit});
+    let result = ok(&server, "retract_node", retract);
+    assert_eq!(result["edges_retracted"], 1, "{result}");
+    for (kind, id) in [("node", &ada), ("edge", &attached)] {
+        let last = last_version(&server, kind, id);
+        assert_eq!(last["provenance"], exit, "{kind}: {last}");
+    }
+    let history = ok(&server, "get_node_history", json!({"node_id": ada}));
+    assert_eq!(
+        history["versions"][0]["provenance"],
+        json!({"source": "offer letter"}),
+        "{history}"
+    );
+
+    // A node with no edges takes the other path through the tool.
+    ok(
+        &server,
+        "retract_node",
+        json!({"node_id": bob, "valid_time": Y2005, "provenance": exit}),
+    );
+    let last = last_version(&server, "node", &bob);
+    assert_eq!(last["provenance"], exit, "{last}");
+}
+
+/// An invalid bundle retracts nothing.
+#[test]
+fn a_retraction_with_an_invalid_confidence_writes_nothing() {
+    let (_db, server) = setup();
+    let id = node_since_2001(&server);
+    let args = json!({"node_id": id, "provenance": {"confidence": 1.5}});
+    let (value, is_error) = call(&server, "retract_node", args);
+    assert!(is_error, "{value}");
+    assert_eq!(code(&value), "INVALID_ARGUMENT", "{value}");
+    ok(&server, "get_node", json!({"node_id": id}));
+}
+
 /// Issue #4002: a delete withdraws the fact from every valid time, whatever
 /// its `valid_time`. A retraction ends it, so reads before the end still
 /// return it, including the slices from before an update.

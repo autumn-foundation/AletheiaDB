@@ -352,6 +352,15 @@ pub struct RetractNodeRequest {
                        so the caller can decide."
     )]
     pub detach: Option<bool>,
+
+    /// Optional provenance of the retraction (Issue #4265).
+    #[schemars(
+        description = "Optional provenance: who or what said that this node ended, with an \
+                       optional confidence ([0.0, 1.0]), note and correlation_id. It is stored on \
+                       the retraction, and on each co-retracted edge. Read it with get_node_history. Not stored when the node is already \
+                       retracted. Omit for no provenance."
+    )]
+    pub provenance: Option<ProvenanceRequest>,
 }
 
 /// Request to retract an edge: close its valid-time interval without
@@ -372,6 +381,15 @@ pub struct RetractEdgeRequest {
                        cannot be set."
     )]
     pub valid_time: Option<String>,
+
+    /// Optional provenance of the retraction (Issue #4265).
+    #[schemars(
+        description = "Optional provenance: who or what said that this edge ended, with an \
+                       optional confidence ([0.0, 1.0]), note and correlation_id. It is stored on \
+                       the retraction. Read it with get_edge_history. Not stored when the edge is already \
+                       retracted. Omit for no provenance."
+    )]
+    pub provenance: Option<ProvenanceRequest>,
 }
 
 /// Request to delete a node and all its connected edges (cascade delete).
