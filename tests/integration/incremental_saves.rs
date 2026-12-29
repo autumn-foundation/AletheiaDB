@@ -143,12 +143,14 @@ fn a_failed_save_is_made_up_for_by_the_next_one() {
     let (dir, node) = full_database();
     let db = open(dir.path(), true);
     let sorted = sorted_dir(dir.path()).unwrap();
-    let away = sorted.with_extension("away");
+    // A directory where the save writes a file. A rename of the whole store
+    // would also fail the save, but Windows refuses it while files are open.
+    let in_the_way = sorted.join("MANIFEST.tmp");
     db.write(|tx| tx.update_node(node, text("two"))).unwrap();
     let label = db.create_node("New label", text("three")).unwrap();
-    std::fs::rename(&sorted, &away).unwrap();
+    std::fs::create_dir(&in_the_way).unwrap();
     assert!(db.persist_indexes().is_err());
-    std::fs::rename(&away, &sorted).unwrap();
+    std::fs::remove_dir(&in_the_way).unwrap();
     db.persist_indexes().unwrap();
     // Replay starts after the save, so only the files have the writes.
     db.simulate_crash();
