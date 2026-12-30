@@ -594,7 +594,10 @@ fn first_node_candidates_pass_the_pushed_conjuncts() {
     };
     assert!(eval.index_anchors(first).is_empty());
     assert_eq!(
-        keys(eval.first_node_candidates(first).expect("scan")),
+        keys(
+            eval.first_node_candidates(&pattern[0], first)
+                .expect("scan")
+        ),
         [1, 3, 5]
     );
 
@@ -603,7 +606,10 @@ fn first_node_candidates_pass_the_pushed_conjuncts() {
         .expect("index");
     assert_eq!(eval.index_anchors(first).len(), 1);
     assert_eq!(
-        keys(eval.first_node_candidates(first).expect("probe")),
+        keys(
+            eval.first_node_candidates(&pattern[0], first)
+                .expect("probe")
+        ),
         [1, 3, 5]
     );
 }

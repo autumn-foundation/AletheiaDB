@@ -76,3 +76,47 @@ The mix returns 3,254 rows: 1,044 edge loads and 371 node loads for each row.
 - `an_index_on_a_later_node_does_not_change_the_cypher_rows` (proptest,
   `tests/integration/cypher_pattern_end_index.rs`): random graphs, about 750
   statements, the rows, their order and the errors with and without the index.
+
+## Change
+
+When the index of a later node gives far fewer nodes than there are first nodes,
+the matcher reads that index, follows the edges against the direction of the
+pattern, and tries only the first nodes it finds
+(`src/cypher/multi_pattern/later_node.rs`). It uses the walk and the budget of
+`PatternEndScan`: a quarter of the first nodes. The match itself does not change.
+
+## After
+
+Same harness, same tool.
+
+| Nodes | before | after | |
+|---:|---:|---:|---:|
+| 1,000 | 698,498,484 | 53,661,840 | -92.3% |
+| 5,000 | 3,490,625,897 | 153,070,297 | -95.6% |
+| 20,000 | 14,225,186,196 | 211,967,353 | -98.5% |
+
+| 5,000 nodes | before | after | |
+|---|---:|---:|---:|
+| s0 | 429,885,112 | 7,774,111 | -98.2% |
+| s1 | 1,101,944 | 1,098,732 | -0.3% |
+| s2 | 1,838,596,750 | 134,310,839 | -92.7% |
+| s3 | 1,645,155 | 1,660,932 | +1.0% |
+| s4 | 309,665,423 | 5,207,061 | -98.3% |
+| s5 | 916,344,757 | 7,632,070 | -99.2% |
+| s6 (outside the mix) | 447,421,806 | 46,413,157 | -89.6% |
+| s7 (outside the mix) | 509,766,218 | 167,839,704 | -67.1% |
+| s8 (outside the mix) | 2,223,169,665 | 2,240,706,205 | +0.8% |
+
+| 5,000 nodes, s0 to s5, calls | before | after | |
+|---|---:|---:|---:|
+| `CurrentStorage::get_edge` | 3,398,254 | 142,121 | -95.8% |
+| `CurrentStorage::get_node` | 1,208,697 | 47,940 | -96.0% |
+| nodes tested as a first node | 391,400 | 7,436 | -98.1% |
+
+The walk is 1.1% of the new total. s1 and s3 already start from an index that gives
+one node, so no walk is tried. In s8 the walk has too many edges and gives up: the
+0.8% is the lost walk.
+
+The digests of `dump` are those of the baseline at 1,000 and at 2,500 nodes, also
+for AQL (`e1171182eba447f9`), whose scan shares the walk. `verify` has 0
+mismatches at 1,000 and at 5,000 nodes. No write path changes.
