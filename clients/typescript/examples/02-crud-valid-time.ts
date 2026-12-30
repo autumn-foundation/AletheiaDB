@@ -9,7 +9,7 @@ import { AletheiaClient } from '../src/index.js';
 
 async function main(): Promise<void> {
   const db = new AletheiaClient({
-    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:8080',
+    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:1963',
     apiKey: process.env['ALETHEIA_API_KEY'],
   });
 

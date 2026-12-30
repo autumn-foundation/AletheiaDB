@@ -5,14 +5,22 @@
  * autumn-server routes (`/query`, `/schema`, `/database_stats`,
  * `/temporal_extent`). The `query` tool is read-only: mutating clauses are
  * rejected server-side before execution. Type-clean under `strict: true`.
+ *
+ * Cypher needs a server built with `--features cypher`, as in the README's
+ * Quickstart. Without it, use `language: 'aql'` and inline the values: AQL has
+ * no `$param` bindings.
  */
 import { AletheiaClient } from '../src/index.js';
 
 async function main(): Promise<void> {
   const db = new AletheiaClient({
-    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:8080',
+    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:1963',
     apiKey: process.env['ALETHEIA_API_KEY'],
   });
+
+  const alice = await db.createNode({ label: 'Person', properties: { name: 'Alice' } });
+  const bob = await db.createNode({ label: 'Person', properties: { name: 'Bob' } });
+  await db.createEdge({ sourceId: alice.id, targetId: bob.id, label: 'KNOWS' });
 
   // 1. A single declarative, read-only statement with a $param binding.
   const result = await db.query({

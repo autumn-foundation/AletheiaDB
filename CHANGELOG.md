@@ -46,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- TypeScript SDK: the README's Quickstart runs as written. It named port 8080,
+  and the server listens on 1963. It did not say how to start a server, or that
+  the Docker image runs one without these routes. The point-in-time block read
+  nodes before they existed, and four more blocks used undefined names. The
+  examples now create the data that they read. `just onramp-typescript` runs the
+  README and the examples against a real server, and CI does so too.
 - **A revoke of an API key that failed to save can be sent again.** When the key
   file could not be written (a full disk), `POST /admin/keys/revoke` answered
   `500` and the key stopped working, as documented. But the repeated revoke

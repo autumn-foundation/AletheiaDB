@@ -10,7 +10,7 @@ import { AletheiaClient } from '../src/index.js';
 
 async function main(): Promise<void> {
   const db = new AletheiaClient({
-    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:8080',
+    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:1963',
     apiKey: process.env['ALETHEIA_API_KEY'],
   });
 
@@ -20,6 +20,17 @@ async function main(): Promise<void> {
     dimensions: 3,
     distanceMetric: 'cosine',
   });
+
+  // Two documents, one citing the other, each with an embedding.
+  const paper = await db.createNode({
+    label: 'Document',
+    properties: { title: 'Paper', embedding: [0.1, 0.2, 0.3] },
+  });
+  const source = await db.createNode({
+    label: 'Document',
+    properties: { title: 'Source', embedding: [0.3, 0.2, 0.1] },
+  });
+  await db.createEdge({ sourceId: paper.id, targetId: source.id, label: 'CITES' });
 
   // 2. k-NN: the 5 nodes whose `embedding` is closest to the query vector.
   const similar = await db.findSimilar({
@@ -33,8 +44,8 @@ async function main(): Promise<void> {
 
   // 3. Hybrid: graph traversal + vector ranking + temporal filter in one call.
   const hybrid = await db.hybridQuery({
-    startNodeId: 1,
-    traverseEdge: 'KNOWS',
+    startNodeId: paper.id,
+    traverseEdge: 'CITES',
     vectorProperty: 'embedding',
     queryEmbedding: [0.1, 0.2, 0.3],
     topK: 10,

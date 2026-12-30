@@ -9,8 +9,24 @@ import { AletheiaClient, isElidedVector } from '../src/index.js';
 
 async function main(): Promise<void> {
   const db = new AletheiaClient({
-    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:8080',
+    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:1963',
     apiKey: process.env['ALETHEIA_API_KEY'],
+  });
+
+  // Alice and Bob exist since 2019. They met in 2020.
+  const people = [];
+  for (const name of ['Alice', 'Bob']) {
+    people.push(await db.createNode({
+      label: 'Person',
+      properties: { name },
+      validTime: '2019-01-01T00:00:00Z',
+    }));
+  }
+  await db.createEdge({
+    sourceId: people[0]!.id,
+    targetId: people[1]!.id,
+    label: 'KNOWS',
+    validTime: '2020-06-01T00:00:00Z',
   });
 
   const [alice] = (await db.findNodesAtTime({
