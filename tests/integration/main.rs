@@ -17,6 +17,8 @@ mod aql_where_node_scope;
 mod audit_text_forgery;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
+mod cypher_pattern_end_index;
+#[cfg(feature = "cypher")]
 mod cypher_vector_paging;
 mod encrypted_open_key;
 mod history_flush;
