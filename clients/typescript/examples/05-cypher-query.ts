@@ -21,7 +21,7 @@ async function main(): Promise<void> {
     params: { name: 'Alice' },
     limit: 25,
   });
-  console.log(`columns: ${result.columns.join(', ')} — ${result.row_count} row(s)`);
+  console.log(`${result.row_count} row(s):`, JSON.stringify(result.rows));
 
   // 2. Discover the graph's schema (labels, edge types, property keys).
   const schema = await db.getSchema();

@@ -134,6 +134,13 @@ impl<C> Authorized<C> {
         &self.0
     }
 
+    /// The principal of the API key, or `None` in anonymous mode, where there
+    /// is no key and [`principal`](Self::principal) is a placeholder.
+    #[must_use]
+    pub fn key_principal(&self) -> Option<&Principal> {
+        self.2.key.is_some().then_some(&self.0)
+    }
+
     /// A handle that tells whether this request's key is still valid.
     ///
     /// The extractor verifies the key once, when the request starts. A

@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.examples.json",
+  "include": ["test-live", "src"]
+}

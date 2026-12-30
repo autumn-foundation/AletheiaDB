@@ -15,9 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order do not change. This applies to AQL, Cypher (also to the first node of a
   pattern with several variables), SQL and the query builder, with both kinds of
   index. See `docs/guides/property-indexes.md`.
+- Moving history to the cold tier takes about a tenth of the CPU instructions,
+  and a read of an old version from disk about two thirds. Each record set up a
+  new zstd context, which cost much more than the compression. Records are still
+  zstd frames, so files from before this change open, and older builds read the
+  new records.
 
 ### Fixed
 
+- **The daemon records which API key made a write.** `aletheia-daemon` checked
+  the key and then stored the version without `provenance.principal`, on every
+  write route and `/mcp` write tool, so history and a signed audit export could
+  not say who made a change. Creates, updates, deletes and retracts now carry
+  the key's name, as on the stdio MCP server. Versions already stored stay
+  without one.
+- `apply_batch` records the caller on the nodes and edges that it deletes. No
+  MCP server did.
 - **Vector index: a process that died during a save no longer blocks the
   index.** The save writes the usearch file, then the id mappings. A process
   that died between the two left vectors that no node owns. Then
@@ -222,6 +235,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now, without an error. It now returns the edges of that time, and `WHERE` and
   `ORDER BY` read the properties they had then. A `SYSTEM_TIME BETWEEN` range is
   refused, as on `nodes`. `PhysicalOp` has a new variant, `TemporalEdgeScan`.
+- **TypeScript SDK: ten methods declare the response that the server sends**
+  (Issue #4288). `getNodeAtTime` and the other five point-in-time reads,
+  `getNodeHistory`, `getEdgeHistory`, `query` and `hybridQuery` declared a shape
+  that no server sends, so strict-mode code compiled and then read `undefined`.
+  Only the types change, not the requests or the values. This breaks code that
+  used the old types: see
+  [`COMPATIBILITY.md`](clients/typescript/COMPATIBILITY.md#response-types-corrected-after-021).
 - An open with cold storage no longer decodes every version on disk, and the
   cache of the cold tier is 64 MB. It could grow to 1 GB.
 - **Listing a rare label in a namespace no longer reads the whole namespace.**
