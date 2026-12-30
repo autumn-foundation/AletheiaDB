@@ -289,7 +289,8 @@ feature.
 - **The log can be the only copy.** The WAL deletes a segment only below the
   saved manifest LSN, and keeps the last record of each unique constraint
   (ADR-0090). State that recovery reads only from the log needs the same care. A
-  manifest LSN comes from `InFlightLsns::applied_watermark`, not `current_lsn()`.
+  manifest LSN comes from `InFlightLsns::applied_watermark`, not `current_lsn()`. Each
+  manifest save deletes the segments that it covers (ADR-0093).
 - **A save copies, then converts.** `copy_state` holds the locks; nothing that
   converts or writes an index file does. Every save holds
   `IndexPersistenceManager::lock_saves` from before it reads the watermark; it

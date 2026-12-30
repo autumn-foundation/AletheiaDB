@@ -91,7 +91,11 @@ pub struct WalConfig {
 
     /// The fewest old WAL segments to keep. The log keeps more until an index
     /// save holds their data. Without index persistence it keeps all of them.
-    /// Default: 10
+    ///
+    /// Recovery does not need them. A replica that was disconnected does, and
+    /// so does a job that copies the log for point-in-time restore: raise this
+    /// value for either.
+    /// Default: 2 (10 up to version 0.6)
     pub segments_to_retain: usize,
 
     /// Durability mode controlling when data is synced to disk.
@@ -158,6 +162,9 @@ pub struct WalConfig {
     pub acquire_timeout_ms: u64,
 }
 
+/// The default of [`WalConfig::segments_to_retain`]: 128 MB of log.
+pub(crate) const DEFAULT_SEGMENTS_TO_RETAIN: usize = 2;
+
 impl Default for WalConfig {
     fn default() -> Self {
         Self {
@@ -167,7 +174,7 @@ impl Default for WalConfig {
             segment_size: 64 * 1024 * 1024, // 64MB
             flush_interval_ms: 10,
             wal_dir: std::path::PathBuf::from("aletheiadb/wal"),
-            segments_to_retain: 10,
+            segments_to_retain: DEFAULT_SEGMENTS_TO_RETAIN,
             durability_mode: crate::storage::wal::DurabilityMode::group_commit_default(),
             tolerate_torn_tail: true,
             max_append_block_ms: crate::storage::wal::concurrent::DEFAULT_MAX_APPEND_BLOCK_MS,
@@ -345,7 +352,8 @@ impl WalConfigBuilder {
         self
     }
 
-    /// Set the fewest old WAL segments to keep.
+    /// Set the fewest old WAL segments to keep. See
+    /// [`WalConfig::segments_to_retain`].
     ///
     /// # Errors
     ///

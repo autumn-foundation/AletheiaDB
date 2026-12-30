@@ -196,7 +196,7 @@ impl Default for FlushCoordinatorConfig {
         Self {
             wal_dir: PathBuf::from("data/wal"),
             segment_size: 64 * 1024 * 1024, // 64 MB
-            segments_to_retain: 10,
+            segments_to_retain: crate::config::DEFAULT_SEGMENTS_TO_RETAIN,
             flush_interval_ms: 10, // 10ms
             sync_on_flush: true,
             write_buffer_size: 64 * 1024, // 64 KB
@@ -892,32 +892,20 @@ impl FlushCoordinator {
 
     /// Delete the sealed segments that are past `segments_to_retain` and that
     /// recovery does not need (see [`retention`](super::retention)).
-    fn cleanup_old_segments(&self) -> Result<()> {
-        if !self.retention.has_snapshot() {
+    ///
+    /// Runs when a segment is sealed and after each save of the index manifest.
+    /// The second caller does not hold the segment writer lock, so no commit
+    /// waits for the deletion of a file.
+    pub(crate) fn cleanup_old_segments(&self) -> Result<()> {
+        let free = self.free_segments();
+        if free.is_empty() {
             return Ok(());
         }
-        let current_id = self.current_segment_id.load(Ordering::Relaxed);
-        let retain_from = current_id.saturating_sub(self.config.segments_to_retain as u64);
-        let Ok(files) = std::fs::read_dir(&self.config.wal_dir) else {
-            return Ok(());
-        };
-        for path in files.flatten().map(|file| file.path()) {
-            let id = path
-                .extension()
-                .filter(|ext| *ext == "log")
-                .and_then(|_| path.file_stem()?.to_str()?.parse::<u64>().ok());
-            let Some(id) = id.filter(|id| *id < retain_from) else {
-                continue;
-            };
-            let metadata = self.read_segment_metadata(id);
-            let free = match &metadata {
-                Some(metadata) => self.retention.frees(id, metadata),
-                // No range is known. Only a segment with no entry is free.
-                None => path
-                    .metadata()
-                    .is_ok_and(|file| file.len() <= WAL_KEYVERSIONED_HEADER_SIZE as u64),
-            };
-            if free && std::fs::remove_file(&path).is_ok() {
+        // A segment can be free because a newer constraint record replaced the
+        // one in it. That record must be on disk before the segment goes.
+        self.sync_active_segment()?;
+        for (id, metadata) in free {
+            if std::fs::remove_file(self.segment_path(id)).is_ok() {
                 let _ = std::fs::remove_file(self.segment_meta_path(id));
                 if let Some(metadata) = metadata {
                     self.truncated_up_to_lsn
@@ -926,6 +914,53 @@ impl FlushCoordinator {
             }
         }
         Ok(())
+    }
+
+    /// The segments that [`Self::cleanup_old_segments`] deletes.
+    fn free_segments(&self) -> Vec<(u64, Option<SegmentMetadata>)> {
+        if !self.retention.has_snapshot() {
+            return Vec::new();
+        }
+        let current_id = self.current_segment_id.load(Ordering::Relaxed);
+        let retain_from = current_id.saturating_sub(self.config.segments_to_retain as u64);
+        super::segment_reader::sorted_segment_paths(&self.config.wal_dir)
+            .into_iter()
+            .take_while(|(id, _)| *id < retain_from)
+            .filter_map(|(id, path)| {
+                let metadata = self.read_segment_metadata(id);
+                let free = match &metadata {
+                    Some(metadata) => self.retention.frees(id, metadata),
+                    // No range is known. Only a segment with no entry is free.
+                    None => path
+                        .metadata()
+                        .is_ok_and(|file| file.len() <= WAL_KEYVERSIONED_HEADER_SIZE as u64),
+                };
+                free.then_some((id, metadata))
+            })
+            .collect()
+    }
+
+    /// Sync the active segment without the segment writer lock, so commits
+    /// continue. Does nothing when the durability mode has no sync.
+    ///
+    /// The file is opened again. The system reports a failed write one time to
+    /// each open file, and the writer must still see it: a commit whose write
+    /// failed must not be acknowledged.
+    fn sync_active_segment(&self) -> Result<()> {
+        if !self.config.sync_on_flush {
+            return Ok(());
+        }
+        let path = self.segment_path(self.current_segment_id.load(Ordering::Relaxed));
+        match OpenOptions::new().append(true).open(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            opened => opened.and_then(|file| file.sync_data()),
+        }
+        .map_err(|e| {
+            Error::Storage(StorageError::IoError(format!(
+                "Failed to sync WAL segment {}: {e}",
+                path.display()
+            )))
+        })
     }
 
     /// Take over a segment of an earlier process that startup has read.

@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The log gets smaller after each index save, and `segments_to_retain` is 2 by
+  default** (it was 10). Old log segments went only when a new segment started,
+  and at least 640 MB of them stayed. Now each save deletes what it covers, and
+  the next open has less to read. **Set `segments_to_retain` before you upgrade if
+  you have replicas or a job that copies the log** for point-in-time restore: with
+  the new default, a replica that misses more than about 128 MB of log needs a new
+  bootstrap, and the copy job must run before the segments go
+  ([ADR-0093](docs/adr/0093-the-log-shrinks-after-each-save.md)).
 - A property index now answers a list of values: `n.email IN ['a', 'b']`, and an
   `OR` of equalities on one property. Such a query read every node of the label
   before. `EXPLAIN` shows the scan as `PropertyValuesScan`. The rows and their

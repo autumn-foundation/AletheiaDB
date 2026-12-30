@@ -5,6 +5,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use aletheiadb::config::{WalConfig, WalConfigBuilder, durable_config_for_data_dir};
 use aletheiadb::encryption::config::KeyProviderConfig;
@@ -121,14 +122,58 @@ fn a_save_lets_the_log_delete_old_segments() {
     let before = segments(&wal_dir);
     assert!(before.len() > 2 * RETAIN, "segments: {before:?}");
     db.persist_indexes().expect("persist");
-    // The deletion is part of the next change of segment.
+    // Only the retained segments and the active one are left, with no more
+    // writes.
+    assert_eq!(segments(&wal_dir), before[before.len() - RETAIN - 1..]);
     add_items(&db, 100);
-    let after = segments(&wal_dir);
-    assert!(!after.contains(&before[0]), "segments: {after:?}");
-    assert!(after.len() < before.len(), "{before:?} -> {after:?}");
     db.simulate_crash();
 
     assert_eq!(open(dir.path()).node_count(), 400);
+}
+
+/// The background worker saves too, and so does a close.
+#[test]
+fn each_kind_of_save_shrinks_the_log() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut config = config(dir.path());
+    let wal_dir = config.wal.wal_dir.clone();
+    config.persistence.policies.graph.mutation_threshold = 300;
+    config.persistence.policies.temporal.version_threshold = 300;
+    config.persistence.policies.strings.new_strings_threshold = 1;
+    let db = AletheiaDB::with_unified_config(config).expect("open");
+    add_items(&db, 300);
+    let before = segments(&wal_dir);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while segments(&wal_dir).len() > RETAIN + 1 {
+        assert!(Instant::now() < deadline, "the worker deleted nothing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(before.len() > 2 * RETAIN, "segments: {before:?}");
+
+    add_items(&db, 200);
+    assert!(segments(&wal_dir).len() > RETAIN + 1);
+    drop(db);
+    assert_eq!(segments(&wal_dir).len(), RETAIN + 1);
+    assert_eq!(open(dir.path()).node_count(), 500);
+}
+
+/// Saves delete segments while other threads commit. A crash then loses no
+/// acknowledged commit.
+#[test]
+fn saves_and_commits_at_the_same_time_lose_nothing() {
+    let dir = TempDir::new().expect("tempdir");
+    let db = open(dir.path());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| add_items(&db, 200));
+        }
+        for _ in 0..20 {
+            db.persist_indexes().expect("persist");
+        }
+    });
+    db.simulate_crash();
+
+    assert_eq!(open(dir.path()).node_count(), 800);
 }
 
 /// The last segment of a process gets no metadata file. A later process must

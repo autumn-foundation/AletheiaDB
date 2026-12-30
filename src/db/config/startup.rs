@@ -488,7 +488,7 @@ pub(super) fn open_wal(
     };
     seed_lsn_allocator_from_max(&wal, max_lsn);
     if let Some(manager) = &persistence.manager {
-        manager.publish_snapshot_lsn(wal.snapshot_lsn());
+        manager.shrink_after_saves(wal.flush_coordinator());
     }
     Ok((
         wal,
@@ -881,7 +881,10 @@ impl AletheiaDB {
         if manifest_floor > self.wal.current_lsn() {
             self.wal.set_next_lsn(manifest_floor);
         }
-        self.wal.snapshot_lsn().set(manifest_floor);
+        self.wal
+            .flush_coordinator()
+            .snapshot_lsn()
+            .set(manifest_floor);
         // Issue #3355 (Slice B): a replica resumes streaming from here.
         #[cfg(not(target_arch = "wasm32"))]
         self.startup_manifest_lsn

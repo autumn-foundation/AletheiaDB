@@ -518,6 +518,48 @@ fn test_cleanup_old_segments() {
     assert_eq!(segments, vec![8, 9, 10]);
 }
 
+/// Segments 1 to 5 on disk, and no snapshot that covers them yet.
+fn coordinator_with_five_segments(dir: &std::path::Path) -> FlushCoordinator {
+    let mut config = FlushCoordinatorConfig::new(dir);
+    config.segment_size = 50;
+    config.segments_to_retain = 1;
+    let coordinator = FlushCoordinator::new(config).unwrap();
+    for i in 1..=5 {
+        let entry = create_test_entry(i, &[i as u8; 100]);
+        coordinator.flush(vec![entry], true).unwrap();
+    }
+    coordinator
+}
+
+#[test]
+fn a_cleanup_does_not_wait_for_the_segment_writer() {
+    let dir = tempdir().unwrap();
+    let coordinator = coordinator_with_five_segments(dir.path());
+    coordinator.snapshot_lsn().set(LSN(4));
+
+    let writer = coordinator.writer.lock(WriterSite::Flush).unwrap();
+    coordinator.cleanup_old_segments().unwrap();
+    drop(writer);
+
+    // The snapshot does not cover segment 4, and 5 is the active one.
+    assert_eq!(segment_ids(&coordinator), [4, 5]);
+}
+
+/// The active segment can hold the constraint record that made a segment free.
+#[test]
+fn a_cleanup_deletes_nothing_when_the_active_segment_does_not_sync() {
+    let dir = tempdir().unwrap();
+    let coordinator = coordinator_with_five_segments(dir.path());
+    coordinator.snapshot_lsn().set(LSN(u64::MAX));
+    // A directory in place of the segment cannot be opened as a file.
+    std::fs::remove_file(coordinator.segment_path(5)).unwrap();
+    std::fs::create_dir(coordinator.segment_path(5)).unwrap();
+
+    coordinator.cleanup_old_segments().unwrap_err();
+
+    assert_eq!(segment_ids(&coordinator)[..4], [1, 2, 3, 4]);
+}
+
 // ============================================================
 // TDD Tests for LSN-based truncation (ADR-0025)
 // ============================================================
