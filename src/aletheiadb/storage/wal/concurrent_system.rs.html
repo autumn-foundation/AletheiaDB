@@ -160,7 +160,7 @@
 <a href=#160 id=160 data-nosnippet>160</a>            num_stripes: <span class="number">16</span>,
 <a href=#161 id=161 data-nosnippet>161</a>            stripe_capacity: <span class="number">1024</span>,
 <a href=#162 id=162 data-nosnippet>162</a>            segment_size: <span class="number">64 </span>* <span class="number">1024 </span>* <span class="number">1024</span>, <span class="comment">// 64 MB
-<a href=#163 id=163 data-nosnippet>163</a>            </span>segments_to_retain: <span class="number">10</span>,
+<a href=#163 id=163 data-nosnippet>163</a>            </span>segments_to_retain: <span class="kw">crate</span>::config::DEFAULT_SEGMENTS_TO_RETAIN,
 <a href=#164 id=164 data-nosnippet>164</a>            flush_interval_ms: <span class="number">10</span>,
 <a href=#165 id=165 data-nosnippet>165</a>            durability_mode: DurabilityMode::Synchronous,
 <a href=#166 id=166 data-nosnippet>166</a>            write_buffer_size: <span class="number">64 </span>* <span class="number">1024</span>, <span class="comment">// 64 KB
@@ -2295,16 +2295,16 @@
 <a href=#2295 id=2295 data-nosnippet>2295</a>        )
 <a href=#2296 id=2296 data-nosnippet>2296</a>    }
 <a href=#2297 id=2297 data-nosnippet>2297</a>
-<a href=#2298 id=2298 data-nosnippet>2298</a>    <span class="doccomment">/// The manifest LSN that decides which segments the log can delete.
-<a href=#2299 id=2299 data-nosnippet>2299</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>snapshot_lsn(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>Arc&lt;<span class="kw">super</span>::retention::SnapshotLsn&gt; {
-<a href=#2300 id=2300 data-nosnippet>2300</a>        <span class="self">self</span>.coordinator.snapshot_lsn()
+<a href=#2298 id=2298 data-nosnippet>2298</a>    <span class="doccomment">/// The owner of the segment files.
+<a href=#2299 id=2299 data-nosnippet>2299</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>flush_coordinator(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>Arc&lt;FlushCoordinator&gt; {
+<a href=#2300 id=2300 data-nosnippet>2300</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.coordinator
 <a href=#2301 id=2301 data-nosnippet>2301</a>    }
 <a href=#2302 id=2302 data-nosnippet>2302</a>
 <a href=#2303 id=2303 data-nosnippet>2303</a>    <span class="doccomment">/// Let the log delete each sealed segment past `segments_to_retain`.
 <a href=#2304 id=2304 data-nosnippet>2304</a>    ///
 <a href=#2305 id=2305 data-nosnippet>2305</a>    /// For a database in a temporary directory, which nothing opens again.
 <a href=#2306 id=2306 data-nosnippet>2306</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>never_recovered(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#2307 id=2307 data-nosnippet>2307</a>        <span class="self">self</span>.snapshot_lsn().set(LSN(u64::MAX));
+<a href=#2307 id=2307 data-nosnippet>2307</a>        <span class="self">self</span>.coordinator.snapshot_lsn().set(LSN(u64::MAX));
 <a href=#2308 id=2308 data-nosnippet>2308</a>    }
 <a href=#2309 id=2309 data-nosnippet>2309</a>
 <a href=#2310 id=2310 data-nosnippet>2310</a>    <span class="doccomment">/// Shutdown the WAL system gracefully.
