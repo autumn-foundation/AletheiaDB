@@ -111,7 +111,7 @@ impl LooseEndsQuery {
 
     /// Set [`options`](Self::options).
     #[must_use]
-    pub const fn with_options(mut self, options: HalfLifeOptions) -> Self {
+    pub fn with_options(mut self, options: HalfLifeOptions) -> Self {
         self.options = options;
         self
     }

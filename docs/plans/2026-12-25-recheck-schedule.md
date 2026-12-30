@@ -98,6 +98,6 @@ confirmation, scope and bounds, erased values, and three proptests:
 ## Not done
 
 - No MCP tool (experimental cohorts ship in no build yet).
-- No namespace scope.
+- No namespace scope. Added since: [2026-12-30-half-life-scope.md](2026-12-30-half-life-scope.md).
 - No weighting by how much depends on a fact. `verification_priority` ranks the
   premises of one conclusion by that.

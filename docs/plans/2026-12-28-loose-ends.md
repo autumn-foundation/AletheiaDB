@@ -83,6 +83,7 @@ If several properties point to the same B, the one with the largest share is nam
 - Hot tier only: an entity whose oldest versions went cold is skipped and counted. An
   erased (crypto-shred) property is left out and counted.
 - Store-wide, across namespaces, like the rest of the half-life reads.
+  A scope was added since: [2026-12-30-half-life-scope.md](2026-12-30-half-life-scope.md).
 
 ## Cost
 
