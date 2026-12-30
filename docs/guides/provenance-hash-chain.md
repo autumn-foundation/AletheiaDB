@@ -348,6 +348,8 @@ rewrite up to the anchor point.
 | Open a gap or an overlap in an entity's transaction time (move a version's `transaction_to`) | Detected by full/entity verify: a version's `transaction_to` must be the commit of the write that superseded it, or open if none did. |
 | Edit, move, remove or forge a carry-forward or re-asserted version (the ones an update or a backfill writes to keep earlier values) | Detected by full verify, and by entity verify for the versions linked from the entity's latest one. |
 | Edit the current state (`get_node`, listings, traversals, queries): a node's or edge's label, endpoints or properties, a removed, restored or forged entity, an edge listed under the wrong node | Detected by full verify. Entity verify checks that entity's own record. |
+| Edit, remove or replace the link of a version on disk (`cold.redb`), which decides what an `AS OF` read finds | Detected by full verify and by entity verify. A link stored under another version's id stops the open. |
+| Forge an entry in the file of the temporal adjacency index | Has no effect: each open builds that index from the versions. |
 | Delete / reorder / insert a transaction | Detected by full verify. An inserted transaction dated more than one second before the head is found when the database opens; see [below](#the-unsealed-tail--offline-tamper-boundary) for a later one. |
 | Truncate the tail | Detected by verify-against an exported anchor (rollback). |
 | Fork to an alternate history | Detected by verify-against an exported anchor (fork). The anchor check **re-folds the log from genesis** up to the anchor sequence and requires the chain's genesis digest to match the anchor's, so a fabricated log that merely parrots the anchor digest at that sequence is rejected. |
@@ -388,6 +390,9 @@ sealed itself. Verification derives it again and compares:
   record their ids.
 - **Current state** and its adjacency lists are a second copy of each entity's
   latest version.
+- **The links of the cold tier** ([ADR-0089](../adr/0089-history-flush-to-cold-tier.md))
+  repeat the ids, label, endpoints and times of each version on disk. An open
+  fills the temporal indexes from them, so each link must match its version.
 
 For the first two, verification repeats the entity's writes in order. A write
 decides which versions it closes and which structural versions it adds, so

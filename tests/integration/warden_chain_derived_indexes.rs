@@ -31,16 +31,17 @@ use aletheiadb::storage::redb_cold_storage::{
     decode_edge_version, decode_node_version, encode_edge_version, encode_node_version,
 };
 use aletheiadb::{
-    AletheiaDB, GLOBAL_INTERNER, PropertyMap, PropertyMapBuilder, Timestamp, WriteOps, time,
+    AletheiaDB, AletheiaDBConfig, GLOBAL_INTERNER, PropertyMap, PropertyMapBuilder, Timestamp,
+    WriteOps, time,
 };
-use redb::{ReadableDatabase, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 const NODE_LINKS: TableDefinition<'static, u64, &'static [u8]> =
     TableDefinition::new("node_version_links");
 const EDGE_LINKS: TableDefinition<'static, u64, &'static [u8]> =
     TableDefinition::new("edge_version_links");
 
-fn open(dir: &Path, cold: bool) -> AletheiaDB {
+fn config(dir: &Path, cold: bool) -> AletheiaDBConfig {
     let mut config = durable_config_for_data_dir(dir);
     config.chain = ChainConfig {
         enabled: true,
@@ -51,7 +52,11 @@ fn open(dir: &Path, cold: bool) -> AletheiaDB {
         config.historical.enable_cold_storage_in(dir);
         config.historical.auto_flush = false;
     }
-    AletheiaDB::with_unified_config(config).expect("open chain-enabled database")
+    config
+}
+
+fn open(dir: &Path, cold: bool) -> AletheiaDB {
+    AletheiaDB::with_unified_config(config(dir, cold)).expect("open chain-enabled database")
 }
 
 /// Wait until the chain has sealed `seq` transactions.
@@ -276,4 +281,124 @@ fn a_forged_temporal_adjacency_entry_is_not_used() {
         "an AS OF read answers with a forged edge, and verify_chain passes"
     );
     assert_eq!(outgoing(a.alice), [a.edge]);
+}
+
+/// Only the type of the old edge version changes, so every id and time is
+/// still right.
+#[test]
+fn a_cold_link_with_another_label_fails_verification() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a = approval(dir.path(), true);
+
+    let forged = GLOBAL_INTERNER.intern("REJECTED").expect("intern");
+    edit_edge_link(dir.path(), a.first, |link| link.label = forged);
+
+    let db = open(dir.path(), true);
+    assert_reported(&db, EntityKind::Edge, a.edge.as_u64());
+}
+
+/// The open adds missing links when the two tables differ in length. The
+/// attacker removes a link and adds one for a version that does not exist, so
+/// that the lengths agree.
+#[test]
+fn a_removed_cold_link_fails_verification() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (node, [as_admin, _], [first, _]) = mallory(dir.path());
+    {
+        let cold = redb::Database::open(dir.path().join("cold.redb")).expect("open");
+        let write = cold.begin_write().expect("write");
+        {
+            let mut links = write.open_table(NODE_LINKS).expect("link table");
+            let link = links.remove(first.as_u64()).expect("remove");
+            let mut other = decode_node_version(link.expect("link").value()).expect("decode");
+            other.id = VersionId::new(999_999).expect("id");
+            let other = encode_node_version(&other);
+            links.insert(999_999, other.as_slice()).expect("insert");
+        }
+        write.commit().expect("commit");
+    }
+
+    let db = open(dir.path(), true);
+    assert_eq!(role_at(&db, node, as_admin), None, "the edit took effect");
+    assert_reported(&db, EntityKind::Node, node.as_u64());
+}
+
+/// The attacker keeps the honest link and adds a second one for the same version
+/// under a free id. The open reads the links in key order, so the last one would
+/// win. It refuses the file.
+#[test]
+fn a_second_link_for_a_version_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, _, [first, _]) = mallory(dir.path());
+    {
+        let cold = redb::Database::open(dir.path().join("cold.redb")).expect("open");
+        let write = cold.begin_write().expect("write");
+        {
+            let mut links = write.open_table(NODE_LINKS).expect("link table");
+            let stored = links.get(first.as_u64()).expect("get").expect("link");
+            let mut link = decode_node_version(stored.value()).expect("decode");
+            drop(stored);
+            let start = link.temporal.valid_time().start();
+            let empty = TimeRange::new(start, start).expect("range");
+            link.temporal = BiTemporalInterval::new(empty, link.temporal.transaction_time());
+            let link = encode_node_version(&link);
+            links.insert(999_999, link.as_slice()).expect("insert");
+        }
+        write.commit().expect("commit");
+    }
+
+    let error = AletheiaDB::with_unified_config(config(dir.path(), true))
+        .map(drop)
+        .expect_err("the open must refuse the link");
+    assert!(error.to_string().contains("999999"), "{error}");
+}
+
+/// Control: every kind of write, flushes, reopens and crashes on an unedited
+/// database pass, and `AS OF` traversals keep their answers.
+#[test]
+fn an_unedited_history_passes_across_flushes_and_reopens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut db = open(dir.path(), true);
+    let hub = db.create_node("Person", role("hub")).expect("create");
+    let born = mark();
+    let mut answers = Vec::new();
+    for round in 0..6i64 {
+        let node = db.create_node("Person", role("new")).expect("create");
+        let edge = db
+            .create_edge(hub, node, "KNOWS", role("new"))
+            .expect("edge");
+        let created = mark();
+        let back = Timestamp::from(born.wallclock() + 100 * (6 - round));
+        db.write(|tx| tx.update_edge(edge, role("later")))
+            .expect("update");
+        db.update_node_with_valid_time(hub, role("backfill"), Some(back))
+            .expect("backfill");
+        db.write(|tx| tx.update_node(node, role("later")))
+            .expect("update");
+        if round % 2 == 0 {
+            db.write(|tx| tx.delete_edge(edge)).expect("delete edge");
+            db.write(|tx| tx.delete_node(node)).expect("delete node");
+        }
+        let now = mark();
+        for at in [created, now] {
+            answers.push((at, db.get_outgoing_edges_at_time(hub, at, at)));
+        }
+        match round % 3 {
+            0 => drop(db.flush_history().expect("flush")),
+            1 => db.persist_indexes().expect("persist"),
+            _ => {}
+        }
+        if round % 2 == 0 {
+            drop(db);
+        } else {
+            db.simulate_crash();
+        }
+        db = open(dir.path(), true);
+        let verdict = db.verify_chain().expect("verify");
+        assert!(verdict.passed, "round {round}: {:?}", verdict.reason);
+        for (at, edges) in &answers {
+            let now = db.get_outgoing_edges_at_time(hub, *at, *at);
+            assert_eq!(&now, edges, "round {round}, at {at:?}");
+        }
+    }
 }
