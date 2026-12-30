@@ -2,9 +2,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
+use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwapOption;
 
@@ -17,7 +17,7 @@ use super::strings::{
 };
 use crate::encryption::cipher::Cipher;
 use crate::storage::wal::LSN;
-use crate::storage::wal::retention::SnapshotLsn;
+use crate::storage::wal::flush_coordinator::FlushCoordinator;
 
 /// Manages index persistence directory structure.
 pub struct IndexPersistenceManager {
@@ -57,10 +57,11 @@ pub struct IndexPersistenceManager {
     /// index file of the directory stores positions in it, never live ids. A
     /// private leaf: a holder takes no other AletheiaDB lock.
     file_space: parking_lot::Mutex<FileSpace>,
-    /// Where to publish the LSN of the manifest on disk. The WAL deletes only
-    /// segments below it. The lock also makes one manifest save at a time, so
-    /// the published LSN is that of the file. A private leaf.
-    snapshot_lsn: parking_lot::Mutex<Option<Arc<SnapshotLsn>>>,
+    /// The log of this database. It deletes only segments below the LSN of the
+    /// manifest on disk, so each manifest save publishes that LSN to it. The
+    /// lock also makes one manifest save at a time, so the published LSN is that
+    /// of the file. Below it are only the leaf locks of the log.
+    log: parking_lot::Mutex<Weak<FlushCoordinator>>,
     /// Held for a whole save. See [`Self::lock_saves`].
     save_lock: parking_lot::Mutex<()>,
     /// Which files a save writes. A private leaf.
@@ -77,7 +78,7 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
-            snapshot_lsn: parking_lot::Mutex::default(),
+            log: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             layout: parking_lot::RwLock::default(),
@@ -99,7 +100,7 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
-            snapshot_lsn: parking_lot::Mutex::default(),
+            log: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             layout: parking_lot::RwLock::default(),
@@ -130,7 +131,7 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
-            snapshot_lsn: parking_lot::Mutex::default(),
+            log: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             layout: parking_lot::RwLock::default(),
@@ -152,7 +153,7 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
-            snapshot_lsn: parking_lot::Mutex::default(),
+            log: parking_lot::Mutex::default(),
             save_lock: parking_lot::Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             layout: parking_lot::RwLock::default(),
@@ -429,22 +430,29 @@ impl IndexPersistenceManager {
         });
         #[cfg(not(target_arch = "wasm32"))]
         let manifest = sorted.as_ref().unwrap_or(manifest);
-        let snapshot_lsn = self.snapshot_lsn.lock();
+        let one_save_at_a_time = self.log.lock();
+        let log = one_save_at_a_time.upgrade();
         // A failed save can leave either manifest on disk, so the lower LSN
         // holds until the save is done.
-        if let Some(published) = snapshot_lsn.as_ref() {
-            published.lower_to(LSN(manifest.lsn));
+        if let Some(log) = &log {
+            log.snapshot_lsn().lower_to(LSN(manifest.lsn));
         }
         save_manifest_with_keyring(manifest, &self.manifest_path(), self.keyring().as_ref())?;
-        if let Some(published) = snapshot_lsn.as_ref() {
-            published.set(LSN(manifest.lsn));
+        if let Some(log) = &log {
+            log.snapshot_lsn().set(LSN(manifest.lsn));
+            // The save is good without the deletion. The next one tries again.
+            if let Err(e) = log.cleanup_old_segments() {
+                crate::storage::wal::log_wal_diagnostic(&format!(
+                    "Old WAL segments stay after an index save: {e}"
+                ));
+            }
         }
         Ok(())
     }
 
-    /// Publish the LSN of each manifest that this manager saves to `target`.
-    pub(crate) fn publish_snapshot_lsn(&self, target: &Arc<SnapshotLsn>) {
-        *self.snapshot_lsn.lock() = Some(Arc::clone(target));
+    /// Let `log` delete the segments that each later manifest save covers.
+    pub(crate) fn shrink_after_saves(&self, log: &Arc<FlushCoordinator>) {
+        *self.log.lock() = Arc::downgrade(log);
     }
 
     /// Save the string interner, returning the exact number of strings written.

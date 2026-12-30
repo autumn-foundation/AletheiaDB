@@ -329,6 +329,9 @@ Recommended retention runbook:
 1. Take periodic base backups: `aletheia backup /backups/base-$(date +%s).albk`.
 2. Continuously archive WAL segments to durable storage (e.g. `rsync`/object-store sync of the
    `wal/` directory). Keep segments for at least your target RPO window plus one backup interval.
+   The database deletes old segments after each index save. Set `segments_to_retain` in the WAL
+   configuration to more segments than can fill between two runs of the copy job. The default is 2
+   segments of 64 MB (10 up to 0.6).
 3. Do **not** delete archived segments that are newer than your oldest retained base backup —
    they are the replay chain PITR depends on.
 

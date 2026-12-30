@@ -132,7 +132,7 @@ impl Default for ConcurrentWalConfig {
             num_stripes: DEFAULT_NUM_STRIPES,
             stripe_capacity: DEFAULT_STRIPE_CAPACITY,
             segment_size: 64 * 1024 * 1024, // 64 MB
-            segments_to_retain: 10,
+            segments_to_retain: crate::config::DEFAULT_SEGMENTS_TO_RETAIN,
             max_append_block_ms: DEFAULT_MAX_APPEND_BLOCK_MS,
         }
     }

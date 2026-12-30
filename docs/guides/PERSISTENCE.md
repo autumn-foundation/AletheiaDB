@@ -152,7 +152,7 @@ WalConfigBuilder::new()
     .num_stripes(16)                        // Concurrent append stripes (power of 2)
     .stripe_capacity(1024)                  // Ring buffer capacity per stripe
     .segment_size(64 * 1024 * 1024)        // 64MB segment size
-    .segments_to_retain(10)                // Keep at least 10 old segments
+    .segments_to_retain(2)                 // Keep at least 2 old segments
     .durability_mode(DurabilityMode::GroupCommit {
         max_delay_ms: 1,
         max_batch_size: 200,
