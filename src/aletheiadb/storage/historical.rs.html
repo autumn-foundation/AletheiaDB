@@ -207,7 +207,7 @@
 <a href=#207 id=207 data-nosnippet>207</a>    <span class="doccomment">/// Safety cap (per entity kind) on the number of ever-versioned entities
 <a href=#208 id=208 data-nosnippet>208</a>    /// `AletheiaDB::schema_as_of` will reconstruct in a single call.
 <a href=#209 id=209 data-nosnippet>209</a>    </span>max_schema_as_of_entities: usize,
-<a href=#210 id=210 data-nosnippet>210</a>    <span class="comment">// All FastHashMap fields below use IdentityHasher to avoid SipHash overhead
+<a href=#210 id=210 data-nosnippet>210</a>    <span class="comment">// All FastHashMap fields below use DenseIdHasher to avoid SipHash overhead
 <a href=#211 id=211 data-nosnippet>211</a>    // on integer keys (NodeId, EdgeId, VersionId are all newtypes over u64).
 <a href=#212 id=212 data-nosnippet>212</a>    </span><span class="doccomment">/// All node versions, indexed by version ID.
 <a href=#213 id=213 data-nosnippet>213</a>    </span>node_versions: FastHashMap&lt;VersionId, NodeVersion&gt;,
