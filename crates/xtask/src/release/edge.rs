@@ -192,12 +192,14 @@ const STAMPED_LOCKS: [(&str, &str, Stamp); 3] = [
 ];
 
 /// The text of a `Cargo.lock` with the version of `package` set to `version`.
+/// It keeps the line endings: a checkout on Windows can have CRLF.
 ///
 /// # Errors
 ///
 /// Returns an error unless the lockfile has the package exactly one time.
 pub fn set_lock_version(text: &str, package: &str, version: &str) -> Result<String> {
-    let name = format!("name = \"{package}\"\nversion = \"");
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let name = format!("name = \"{package}\"{eol}version = \"");
     let mut parts = text.split(&name);
     let (Some(before), Some(after), None) = (parts.next(), parts.next(), parts.next()) else {
         bail!("the lockfile does not have the package {package} exactly one time");

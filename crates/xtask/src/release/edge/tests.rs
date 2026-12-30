@@ -124,6 +124,18 @@ fn a_lockfile_needs_the_package_one_time() {
 }
 
 #[test]
+fn a_lockfile_keeps_its_line_endings() {
+    for eol in ["\n", "\r\n"] {
+        let lock =
+            |version: &str| ["name = \"aletheiadb\"", version, "", "name = \"b\"", ""].join(eol);
+        assert_eq!(
+            set_lock_version(&lock("version = \"0.5.0\""), "aletheiadb", "1").expect("stamp"),
+            lock("version = \"1\"")
+        );
+    }
+}
+
+#[test]
 fn the_real_manifests_can_be_stamped() {
     let root = crate::workspace_root();
     for (file, section, _) in STAMPED {
