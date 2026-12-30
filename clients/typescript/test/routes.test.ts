@@ -144,7 +144,7 @@ describe('route + wire param fidelity (mirrors *_tools.rs)', () => {
   });
 
   it('getNodeAtTime -> POST /nodes/at_time', async () => {
-    const req = await capture(nodeFixture(1, 'Person', {}), (db) =>
+    const req = await capture({ node: nodeFixture(1, 'Person', {}) }, (db) =>
       db.getNodeAtTime({ nodeId: 1, validTime: '2024-01-01', transactionTime: '2024-06-01' }),
     );
     expect(req.path).toBe('/nodes/at_time');
@@ -156,7 +156,7 @@ describe('route + wire param fidelity (mirrors *_tools.rs)', () => {
   });
 
   it('getEdgeAtTime -> POST /edges/at_time', async () => {
-    const req = await capture(edgeFixture(1, 'KNOWS', 1, 2), (db) =>
+    const req = await capture({ edge: edgeFixture(1, 'KNOWS', 1, 2) }, (db) =>
       db.getEdgeAtTime({ edgeId: 1, validTime: '2024-01-01' }),
     );
     expect(req.path).toBe('/edges/at_time');
@@ -183,12 +183,12 @@ describe('route + wire param fidelity (mirrors *_tools.rs)', () => {
   });
 
   it('getNodeHistory -> GET /nodes/{id}/history', async () => {
-    const req = await capture({ node_id: 1, results: [] }, (db) => db.getNodeHistory(1));
+    const req = await capture({ node_id: 1, version_count: 0, versions: [] }, (db) => db.getNodeHistory(1));
     expect(req.path).toBe('/nodes/1/history');
   });
 
   it('getEdgeHistory -> GET /edges/{id}/history', async () => {
-    const req = await capture({ edge_id: 1, results: [] }, (db) => db.getEdgeHistory(1));
+    const req = await capture({ edge_id: 1, version_count: 0, versions: [] }, (db) => db.getEdgeHistory(1));
     expect(req.path).toBe('/edges/1/history');
   });
 

@@ -34,9 +34,10 @@
   ],
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.examples.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.examples.json && tsc --noEmit -p tsconfig.live.json",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:live": "cargo build --locked -p aletheia-server && vitest run --config vitest.live.config.ts",
     "test:watch": "vitest",
     "smoke": "node scripts/smoke.mjs && node scripts/smoke.cjs",
     "prepublishOnly": "npm run lint && npm run typecheck && npm run test && npm run build"

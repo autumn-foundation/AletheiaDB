@@ -11,10 +11,16 @@ on:
     paths:
       - 'clients/typescript/**'
       - '.github/workflows/ts-sdk.yml'
+      # The server side of the response types (live-response-types).
+      - 'crates/aletheia-server/src/**'
+      - 'src/mcp/**'
   pull_request:
     paths:
       - 'clients/typescript/**'
       - '.github/workflows/ts-sdk.yml'
+      # The server side of the response types (live-response-types).
+      - 'crates/aletheia-server/src/**'
+      - 'src/mcp/**'
 
 permissions:
   contents: read
@@ -61,6 +67,39 @@ jobs:
 
       - name: Entry-point smoke (ESM + CJS import cleanly)
         run: npm run smoke
+
+  # Calls a real daemon: the fixtures cannot show that a declared response type
+  # differs from what the server sends (Issue #4288).
+  live-response-types:
+    name: response types against a real server
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install
+        run: npm ci
+
+      - name: Build the daemon and run the live tests
+        run: npm run test:live
 
   # The published package still supports Node >= 18 at runtime (no deps in
   # dist/), but the dev toolchain (vitest 4, eslint 9) needs Node >= 20. Build

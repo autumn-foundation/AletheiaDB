@@ -70,6 +70,8 @@ await db.getNodeAtTime({ nodeId: alice.id, validTime: '2024-01-01', transactionT
 await db.findNodesAtTime({ label: 'Person', propertyKey: 'name', propertyValue: 'Alice', validTime: '2024-01-01' });
 ```
 
+`getNodeAtTime` and the other five point-in-time reads return the entity in `node` or `edge`, next to the `valid_time` and `transaction_time` that they answered for: `(await db.getNodeAtTime(…)).node.properties`. `getNodeHistory` and `getEdgeHistory` return `versions`, oldest first. Their times, and these two, are epoch-microsecond strings, not RFC 3339.
+
 ## Vector elision (typed)
 
 By default, embedding/vector properties come back as a compact **elided descriptor** rather than the raw float array (Issue #3220). The type is a discriminated union, so you cannot misread a descriptor as data:

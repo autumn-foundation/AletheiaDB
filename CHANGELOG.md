@@ -227,6 +227,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now, without an error. It now returns the edges of that time, and `WHERE` and
   `ORDER BY` read the properties they had then. A `SYSTEM_TIME BETWEEN` range is
   refused, as on `nodes`. `PhysicalOp` has a new variant, `TemporalEdgeScan`.
+- **TypeScript SDK: ten methods declare the response that the server sends**
+  (Issue #4288). `getNodeAtTime` and the other five point-in-time reads,
+  `getNodeHistory`, `getEdgeHistory`, `query` and `hybridQuery` declared a shape
+  that no server sends, so strict-mode code compiled and then read `undefined`.
+  Only the types change, not the requests or the values. This breaks code that
+  used the old types: see
+  [`COMPATIBILITY.md`](clients/typescript/COMPATIBILITY.md#response-types-corrected-after-021).
 - An open with cold storage no longer decodes every version on disk, and the
   cache of the cold tier is 64 MB. It could grow to 1 GB.
 - **Listing a rare label in a namespace no longer reads the whole namespace.**
