@@ -91,3 +91,23 @@ fn a_switch_that_would_drop_a_node_is_refused() {
     assert!(check_complete(&copy(vec![(id, None)])).is_err());
     assert!(check_complete(&copy(vec![])).is_err());
 }
+
+#[test]
+fn each_file_of_a_save_alone_shows_that_there_was_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = IndexPersistenceManager::new(dir.path());
+    assert!(!manager.has_index_files());
+    let mut files = vec![
+        manager.manifest_path(),
+        manager.interner_path(),
+        manager.sorted_path().join(MANIFEST),
+    ];
+    files.extend(manager.full_files());
+    for file in files {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        assert!(manager.has_index_files(), "{}", file.display());
+        std::fs::remove_file(&file).unwrap();
+    }
+    assert!(!manager.has_index_files());
+}

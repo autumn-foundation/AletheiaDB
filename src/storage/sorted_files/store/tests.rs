@@ -378,3 +378,17 @@ fn a_marker_still_hides_an_older_file_after_a_small_merge() {
     assert_eq!(store.view().files[0].get(four).unwrap(), None);
     assert_eq!(store.view().files[0].records(), 10);
 }
+
+#[test]
+fn a_closed_store_refuses_saves_and_keeps_its_files() {
+    let disk = SimDisk::default();
+    let store = open(&disk).unwrap();
+    save_nodes(&store, 0..3, 1);
+    store.close();
+    let mut batch = Batch::default();
+    batch.put_current(Kind::Node, 9, value(9));
+    assert!(store.save(batch, 2).is_err());
+    assert!(!store.merge(&|| true).unwrap());
+    drop(store);
+    assert_eq!(contents(&open(&disk).unwrap().view()).len(), 3);
+}
