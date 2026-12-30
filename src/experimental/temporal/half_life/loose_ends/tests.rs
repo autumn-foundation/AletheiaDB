@@ -13,33 +13,33 @@ use crate::core::id::NodeId;
 use crate::core::property::PropertyMap;
 use crate::simulation::clock::{ClockInjectionGuard, SimulatedClock};
 
-const T0: i64 = 1_000_000_000_000_000;
+pub const T0: i64 = 1_000_000_000_000_000;
 const DAY_MICROS: i64 = 86_400_000_000;
 
 // ---- fixtures ----------------------------------------------------------
 
-fn day(d: i64) -> Timestamp {
+pub fn day(d: i64) -> Timestamp {
     Timestamp::new(T0 + d * DAY_MICROS, 0).unwrap()
 }
 
-fn days(d: u64) -> Duration {
+pub fn days(d: u64) -> Duration {
     Duration::from_hours(24 * d)
 }
 
-fn props(values: &[(&str, i64)]) -> PropertyMap {
+pub fn props(values: &[(&str, i64)]) -> PropertyMap {
     let build = |b: PropertyMapBuilder, &(k, v): &(&str, i64)| b.insert(k, v);
     values.iter().fold(PropertyMapBuilder::new(), build).build()
 }
 
 /// A database whose clock the test moves by the day.
-struct World {
+pub struct World {
     clock: SimulatedClock,
     _guard: ClockInjectionGuard,
-    db: AletheiaDB,
+    pub db: AletheiaDB,
 }
 
 impl World {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let clock = SimulatedClock::new(T0);
         let guard = clock.inject();
         Self {
@@ -49,7 +49,7 @@ impl World {
         }
     }
 
-    fn at(&mut self, d: i64) -> &mut Self {
+    pub fn at(&mut self, d: i64) -> &mut Self {
         self.clock.jump_to(day(d).wallclock());
         self
     }
@@ -59,16 +59,25 @@ impl World {
     }
 
     /// Record a person on day `d` who has had `values` since day `began`.
-    fn person_from(&mut self, (d, began): (i64, i64), values: &[(&str, i64)]) -> NodeId {
+    fn person_from(&mut self, when: (i64, i64), values: &[(&str, i64)]) -> NodeId {
+        self.node_from("Person", when, values)
+    }
+
+    pub fn node_from(
+        &mut self,
+        label: &str,
+        (d, began): (i64, i64),
+        values: &[(&str, i64)],
+    ) -> NodeId {
         self.at(d);
         let from = WriteRequestOptions::new().with_valid_from(day(began));
         self.db
-            .write(|tx| tx.create_node_with_options("Person", props(values), from))
+            .write(|tx| tx.create_node_with_options(label, props(values), from))
             .unwrap()
     }
 
     /// Write `values` on day `d`, true from day `began`.
-    fn set_from(&mut self, id: NodeId, (d, began): (i64, i64), values: &[(&str, i64)]) {
+    pub fn set_from(&mut self, id: NodeId, (d, began): (i64, i64), values: &[(&str, i64)]) {
         self.at(d);
         let from = WriteRequestOptions::new().with_valid_from(day(began));
         self.db
@@ -76,7 +85,7 @@ impl World {
             .unwrap();
     }
 
-    fn set(&mut self, id: NodeId, d: i64, values: &[(&str, i64)]) {
+    pub fn set(&mut self, id: NodeId, d: i64, values: &[(&str, i64)]) {
         self.set_from(id, (d, d), values);
     }
 
@@ -492,27 +501,37 @@ fn a_future_as_of_reads_as_now() {
 
 // ---- model -------------------------------------------------------------
 
-const KEYS: [&str; 3] = ["a", "b", "c"];
+pub const KEYS: [&str; 3] = ["a", "b", "c"];
 
 /// By valid day: the value, the day it was first dated and the day it was last
 /// stated.
-type Timeline = BTreeMap<i64, (Option<i64>, i64, i64)>;
+pub type Timeline = BTreeMap<i64, (Option<i64>, i64, i64)>;
 
 /// One node as issued.
-struct Model {
-    id: NodeId,
-    created: i64,
+pub struct Model {
+    pub id: NodeId,
+    pub created: i64,
     head: (i64, [Option<i64>; 3]),
-    timeline: [Timeline; 3],
+    pub timeline: [Timeline; 3],
 }
 
 impl Model {
+    /// A node that begins on day `created`, with nothing set yet.
+    pub fn new(id: NodeId, created: i64) -> Self {
+        Self {
+            id,
+            created,
+            head: (created, [None; 3]),
+            timeline: Default::default(),
+        }
+    }
+
     /// The value of `key` on day `d`, and the day it was last stated.
-    fn value(&self, key: usize, d: i64) -> Option<i64> {
+    pub fn value(&self, key: usize, d: i64) -> Option<i64> {
         self.timeline[key].range(..=d).next_back()?.1.0
     }
 
-    fn write(&mut self, today: i64, began: i64, patch: &[(usize, i64)]) {
+    pub fn write(&mut self, today: i64, began: i64, patch: &[(usize, i64)]) {
         let mut merged = self.head.1;
         for &(key, value) in patch {
             merged[key] = Some(value);
@@ -532,7 +551,7 @@ impl Model {
     }
 
     /// Days up to `today` on which a value was replaced.
-    fn changes(&self, key: usize, today: i64) -> Vec<i64> {
+    pub fn changes(&self, key: usize, today: i64) -> Vec<i64> {
         (self.created + 1..=today)
             .filter(|&d| {
                 let before = self.value(key, d - 1);
@@ -568,12 +587,7 @@ proptest! {
             match models.get_mut(who) {
                 None => {
                     let id = w.person(today, &named);
-                    let mut model = Model {
-                        id,
-                        created: today,
-                        head: (today, [None; 3]),
-                        timeline: Default::default(),
-                    };
+                    let mut model = Model::new(id, today);
                     model.write(today, today, &patch);
                     models.push(model);
                 }

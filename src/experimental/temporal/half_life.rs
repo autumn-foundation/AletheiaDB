@@ -145,17 +145,19 @@ use super::belief_revision::{RevisionClass, classify_writes};
 use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::history::{EntityHistory, VersionInfo};
-use crate::core::id::EntityId;
+use crate::core::id::{EdgeId, EntityId, NodeId};
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::is_reserved_property_key;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{Timestamp, time};
 
+pub mod knock_ons;
 pub mod loose_ends;
 pub mod nowcast;
 pub mod recheck;
 pub mod shift;
 
+pub use knock_ons::{KnockOn, KnockOnPair, KnockOnQuery, KnockOns};
 pub use loose_ends::{Companion, LooseEnd, LooseEnds, LooseEndsQuery};
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
@@ -1228,6 +1230,60 @@ impl AletheiaDB {
             |entity, history, is_erased| finder.add(entity, history, is_erased),
         )?;
         finder.finish()
+    }
+
+    /// List the facts that should have changed by now because a linked node did:
+    /// the office still on record for the people of a company that moved.
+    ///
+    /// Which properties follow each other across the edge is learned from the
+    /// history of both labels and of the edges. To settle a fact that is still
+    /// right, write its value again. See [`knock_ons`](mod@knock_ons) for the
+    /// rules and their limits.
+    ///
+    /// Reads across namespaces, and rebuilds the history of every node with one
+    /// of the two labels and of every edge of the type, also with
+    /// [`KnockOnQuery::changed`] set.
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for an empty label or edge type, a `window` that is
+    ///   shorter than a microsecond or reaches past the end of representable
+    ///   time, a `min_share` outside `(0, 1]`, a `min_lift` that is not a number
+    ///   of at least 1, or a zero `limit`, `min_events` or `max_entities`.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn knock_ons(&self, query: &KnockOnQuery) -> Result<KnockOns> {
+        let (cause, affected) = query.nodes();
+        let edges = query.edges();
+        for cohort in [Some(&cause), affected.as_ref(), Some(&edges)] {
+            cohort.map_or(Ok(()), |c| validate_scan(c, &query.options))?;
+        }
+        let mut finder = knock_ons::Finder::new(query, known_until(&query.options))?;
+        for (cohort, is_affected) in [(Some(cause), false), (affected, true)] {
+            let Some(cohort) = cohort else { continue };
+            let scan = self.each_history(&cohort, &query.options, |entity, history, erased| {
+                if let EntityId::Node(node) = entity {
+                    finder.add_node(node, history, is_affected, erased);
+                }
+            })?;
+            finder.scanned(scan);
+        }
+        let scan = self.each_history(&edges, &query.options, |entity, history, _| {
+            if let EntityId::Edge(edge) = entity
+                && let Some((source, target)) = self.recorded_endpoints(edge)
+            {
+                finder.add_edge(source, target, history);
+            }
+        })?;
+        finder.scanned(scan);
+        finder.finish()
+    }
+
+    /// The two ends of an edge, also of one that is gone.
+    fn recorded_endpoints(&self, edge: EdgeId) -> Option<(NodeId, NodeId)> {
+        let historical = self.historical.read();
+        let head = historical.get_current_edge_version(edge)?;
+        let version = historical.get_edge_version(head)?;
+        Some((version.source, version.target))
     }
 
     /// Hand `visit` the complete history of each entity in the cohort, and a

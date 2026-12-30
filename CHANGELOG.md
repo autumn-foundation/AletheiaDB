@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Knock-ons (experimental, `semantic-temporal`):
+  `AletheiaDB::knock_ons(&KnockOnQuery)` answers "this node changed, so which
+  linked ones should have changed too?". It learns which properties follow each
+  other across an edge type, and lists the nodes that were linked at the time,
+  still are, and did not follow: the people whose office is still in Munich after
+  their company moved to Berlin. Read-only.
+
 ### Changed
 
 - A property index now answers a list of values: `n.email IN ['a', 'b']`, and an
