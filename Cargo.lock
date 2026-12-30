@@ -211,7 +211,6 @@ dependencies = [
  "loom",
  "memmap2",
  "metrics",
- "native-tls",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",

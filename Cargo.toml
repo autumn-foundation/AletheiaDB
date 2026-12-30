@@ -229,10 +229,6 @@ arbitrary = { version = "1.4", features = ["derive"], optional = true }
 # (e.g. `await_changes`) cannot block the whole session.
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 
-# Pin native-tls only when features that pull reqwest are active.
-# Kept optional so the Python SDK build (no reqwest features) has no OpenSSL dep.
-native-tls = { version = "=0.2.18", optional = true }
-
 # Configuration support (optional TOML config files)
 serde = { workspace = true, features = ["derive"], optional = true }
 toml = { workspace = true, optional = true }
@@ -587,7 +583,7 @@ mcp-server = [
 pq-tls = ["dep:rustls", "dep:webpki-roots"]
 
 # Sharding RPC client support (uses blocking reqwest)
-sharding-rpc = ["dep:reqwest", "serde", "dep:native-tls", "pq-tls"]
+sharding-rpc = ["dep:reqwest", "serde", "pq-tls"]
 
 # SQL:2011 temporal syntax support
 sql = ["dep:sqlparser"]

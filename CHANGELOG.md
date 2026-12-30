@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `sharding-rpc` feature no longer needs the OpenSSL headers to build. It
+  pulled in `native-tls`, which no code used: its TLS is rustls (ADR-0073).
 - **The log gets smaller after each index save, and `segments_to_retain` is 2 by
   default** (it was 10). Old log segments went only when a new segment started,
   and at least 640 MB of them stayed. Now each save deletes what it covers, and
