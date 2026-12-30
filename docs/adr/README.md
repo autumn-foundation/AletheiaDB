@@ -103,6 +103,7 @@ What other options were evaluated?
 | [ADR-0090](0090-the-log-keeps-what-no-snapshot-holds.md) | The Log Keeps What No Snapshot Holds | 2026-12-29 | storage, durability, wal |
 | [ADR-0091](0091-saves-write-what-changed.md) | Saves Write What Changed to Sorted Files | 2026-12-29 | storage, durability, performance |
 | [ADR-0092](0092-the-chain-does-not-bind-structural-ids.md) | The Provenance Chain Does Not Bind the Ids of Structural Versions | 2026-12-29 | storage, security, durability |
+| [ADR-0093](0093-the-log-shrinks-after-each-save.md) | The Log Shrinks After Each Save | 2026-12-29 | storage, durability, wal |
 
 ### Proposed
 

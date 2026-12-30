@@ -407,17 +407,22 @@ impl BackgroundSaver {
         } = &self.suspensions;
         let mut saved = false;
 
-        if self.is_due(IndexPart::Vector, vector, watermark) {
-            saved |= vector.attempt("vector indexes", || {
-                persist_vector_indexes(&self.current, manager, Some(tracker), lsn)
-            }) == Some(true);
-        }
-
         let incremental = manager.incremental();
         let wanted = (
             self.is_due(IndexPart::Graph, graph, watermark),
             self.is_due(IndexPart::Temporal, temporal, watermark),
         );
+        // The manifest gets the lowest LSN of the parts, and the log keeps all
+        // that is above it. So a part that costs nothing to save must not wait
+        // for its own policy.
+        let vectors_are_free =
+            (wanted.0 || wanted.1) && self.current.list_vector_indexes().is_empty();
+        if vectors_are_free || self.is_due(IndexPart::Vector, vector, watermark) {
+            saved |= vector.attempt("vector indexes", || {
+                persist_vector_indexes(&self.current, manager, Some(tracker), lsn)
+            }) == Some(true);
+        }
+
         if wanted.0 || wanted.1 {
             let copy = match copy_state(
                 &self.current,
@@ -458,7 +463,8 @@ impl BackgroundSaver {
             }
         }
 
-        if self.is_due(IndexPart::Strings, strings, watermark) {
+        // Each save above wrote the string table too, so this one is small.
+        if saved || self.is_due(IndexPart::Strings, strings, watermark) {
             saved |= strings.attempt("string interner", || {
                 persist_string_interner(manager, tracker, lsn)
             }) == Some(true);

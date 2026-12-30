@@ -708,8 +708,8 @@ let config = ConcurrentWalSystemConfig {
     /// Maximum segment size before rotation (default: 64MB)
     segment_size: 64 * 1024 * 1024,
 
-    /// The fewest sealed segments to keep (default: 10)
-    segments_to_retain: 10,
+    /// The fewest sealed segments to keep (default: 2)
+    segments_to_retain: 2,
 
     /// Background flush interval in ms (default: 10)
     flush_interval_ms: 10,
@@ -807,20 +807,33 @@ max_batch_size = 200
 | `num_stripes` | 16-32 | Match expected concurrent writers |
 | `stripe_capacity` | 1024 | Balance memory vs backpressure |
 | `segment_size` | 64-128 MB | Balance rotation overhead vs recovery time |
-| `segments_to_retain` | 10-20 | The fewest sealed segments to keep. The log keeps more until an index save holds their data (see below) |
+| `segments_to_retain` | 2, or more with replicas or a log archive | The fewest sealed segments to keep. The log keeps more until an index save holds their data (see below) |
 | `durability_mode` | `GroupCommit` | Best balance of ACID + performance |
 | `max_append_block_ms` | 30_000 | Long enough that healthy backpressure never trips it |
 | `acquire_timeout_ms` | 120_000 | Strictly above the flush-wait timeout, so a stuck flusher is reported first. Also bounds the foreground wait for the segment writer lock (Issue #3804) |
 
 ## Which Segments Are Deleted
 
-The log deletes a segment when it starts a new one, and only when all of these
-are true ([ADR-0090](adr/0090-the-log-keeps-what-no-snapshot-holds.md)):
+The log deletes segments after each index save, and when it starts a new segment.
+It deletes a segment only when all of these are true
+([ADR-0090](adr/0090-the-log-keeps-what-no-snapshot-holds.md),
+[ADR-0093](adr/0093-the-log-shrinks-after-each-save.md)):
 
 - It is older than the last `segments_to_retain` segments.
 - All of its entries are below the LSN of the saved index manifest.
 - It does not hold the last record of a unique constraint. Index files do not
   hold the constraints.
+
+With the defaults, about 190 MB of log or less is left after a save: two sealed
+segments and the active one. Each segment with the last record of a constraint
+comes on top of that.
+
+**Keep more on a primary with replicas, or when a job archives the log.** A
+replica that was disconnected continues only while the primary still has the
+segments that it lacks. After that it needs a new bootstrap. A job that copies the
+segments for point-in-time restore must run before they are deleted. Set
+`segments_to_retain` to the number of segments that the longest outage, or the
+time between two runs of the job, can fill.
 
 So the log grows between two index saves. If saves fail, it grows until they work
 again. **A database without index persistence** (`with_wal_config`, or

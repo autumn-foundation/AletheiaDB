@@ -160,7 +160,7 @@ impl Default for ConcurrentWalSystemConfig {
             num_stripes: 16,
             stripe_capacity: 1024,
             segment_size: 64 * 1024 * 1024, // 64 MB
-            segments_to_retain: 10,
+            segments_to_retain: crate::config::DEFAULT_SEGMENTS_TO_RETAIN,
             flush_interval_ms: 10,
             durability_mode: DurabilityMode::Synchronous,
             write_buffer_size: 64 * 1024, // 64 KB
@@ -2295,16 +2295,16 @@ impl ConcurrentWalSystem {
         )
     }
 
-    /// The manifest LSN that decides which segments the log can delete.
-    pub(crate) fn snapshot_lsn(&self) -> &Arc<super::retention::SnapshotLsn> {
-        self.coordinator.snapshot_lsn()
+    /// The owner of the segment files.
+    pub(crate) fn flush_coordinator(&self) -> &Arc<FlushCoordinator> {
+        &self.coordinator
     }
 
     /// Let the log delete each sealed segment past `segments_to_retain`.
     ///
     /// For a database in a temporary directory, which nothing opens again.
     pub(crate) fn never_recovered(&self) {
-        self.snapshot_lsn().set(LSN(u64::MAX));
+        self.coordinator.snapshot_lsn().set(LSN(u64::MAX));
     }
 
     /// Shutdown the WAL system gracefully.
