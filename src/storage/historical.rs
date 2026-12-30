@@ -210,7 +210,7 @@ pub struct HistoricalStorage {
     /// Safety cap (per entity kind) on the number of ever-versioned entities
     /// `AletheiaDB::schema_as_of` will reconstruct in a single call.
     max_schema_as_of_entities: usize,
-    // All FastHashMap fields below use IdentityHasher to avoid SipHash overhead
+    // All FastHashMap fields below use DenseIdHasher to avoid SipHash overhead
     // on integer keys (NodeId, EdgeId, VersionId are all newtypes over u64).
     /// All node versions, indexed by version ID.
     node_versions: VersionMap<NodeVersion>,

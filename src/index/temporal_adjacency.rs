@@ -9,12 +9,14 @@
 //!
 //! - **Outgoing Index**: Maps source nodes to their outgoing edges
 //! - **Incoming Index**: Maps target nodes to their incoming edges
-//! - **Temporal Ordering**: Entries sorted by valid_from for binary search
+//! - **Temporal Ordering**: Entries sorted by (valid_from, edge id, tx_from) for
+//!   binary search
 //! - **DoS Protection**: Configurable max entries per node
 //!
 //! # Performance
 //!
 //! - Insert: O(log N) - binary search + shift for sorted insertion
+//! - Close of one version: O(log N) - binary search
 //! - Query: O(log N + M) - binary search, then scan the M entries with
 //!   `valid_from <= valid_time` (`valid_to` is unsorted, so none can be skipped)
 //! - Memory: ~64 bytes per entry
@@ -65,22 +67,44 @@ pub struct TemporalAdjacencyEntry {
     pub tx_to: Timestamp,
 }
 
-/// Insert an entry at `pos`, with space for exactly one entry if it is the first.
+/// Insert an entry at its place in the sort order, after its equals. Makes
+/// space for exactly one entry if it is the first.
 ///
 /// `Vec::insert` makes space for four, and most nodes have few edges in at
 /// least one direction.
-fn insert_exact_first(
-    entries: &mut Vec<TemporalAdjacencyEntry>,
-    pos: usize,
-    entry: TemporalAdjacencyEntry,
-) {
+fn insert_sorted(entries: &mut Vec<TemporalAdjacencyEntry>, entry: TemporalAdjacencyEntry) {
     if entries.capacity() == 0 {
         entries.reserve_exact(1);
     }
+    let key = entry.sort_key();
+    let pos = entries.partition_point(|e| e.sort_key() <= key);
     entries.insert(pos, entry);
 }
 
+/// Position of the last open entry with exactly this key.
+fn find_open(
+    entries: &[TemporalAdjacencyEntry],
+    key: (Timestamp, EdgeId, Timestamp),
+) -> Option<usize> {
+    let end = entries.partition_point(|e| e.sort_key() <= key);
+    entries[..end]
+        .iter()
+        .rev()
+        .take_while(|e| e.sort_key() == key)
+        .position(|e| e.tx_to == TIMESTAMP_MAX)
+        .map(|back| end - 1 - back)
+}
+
 impl TemporalAdjacencyEntry {
+    /// The order of every entry list. No part of it changes after the insert.
+    ///
+    /// `edge_id` is in it because the edges that one transaction gives a hub
+    /// all have the same `valid_from` (Issue #4290).
+    #[inline]
+    fn sort_key(&self) -> (Timestamp, EdgeId, Timestamp) {
+        (self.valid_from, self.edge_id, self.tx_from)
+    }
+
     /// Check if this entry is valid at the given time.
     #[inline]
     fn is_valid_at(&self, valid_time: Timestamp, tx_time: Timestamp) -> bool {
@@ -175,6 +199,8 @@ impl TemporalAdjacencyIndex {
     /// would close the wrong slice. Only a still-open entry matches; if none
     /// matches (e.g. the entry was never indexed), this falls back to closing
     /// the latest still-open entry for the edge, preserving the legacy behavior.
+    ///
+    /// **Performance**: O(log N) for N entries of the node, O(N) in the fallback.
     pub fn close_edge_transaction_time_of(
         &self,
         edge_id: EdgeId,
@@ -185,13 +211,7 @@ impl TemporalAdjacencyIndex {
         tx_end: Timestamp,
     ) {
         let close = |entries: &mut Vec<TemporalAdjacencyEntry>| {
-            let exact = entries.iter().rposition(|e| {
-                e.edge_id == edge_id
-                    && e.valid_from == valid_from
-                    && e.tx_from == tx_from
-                    && e.tx_to == TIMESTAMP_MAX
-            });
-            let pos = exact.or_else(|| {
+            let pos = find_open(entries, (valid_from, edge_id, tx_from)).or_else(|| {
                 entries
                     .iter()
                     .rposition(|e| e.edge_id == edge_id && e.tx_to == TIMESTAMP_MAX)
@@ -285,10 +305,7 @@ impl TemporalAdjacencyIndex {
                 tx_from,
                 tx_to,
             };
-            let pos = outgoing_lock
-                .binary_search_by_key(&valid_from, |e| e.valid_from)
-                .unwrap_or_else(|pos| pos);
-            insert_exact_first(&mut outgoing_lock, pos, entry_out);
+            insert_sorted(&mut outgoing_lock, entry_out);
 
             // Insert into incoming while holding lock
             let entry_in = TemporalAdjacencyEntry {
@@ -300,10 +317,7 @@ impl TemporalAdjacencyIndex {
                 tx_from,
                 tx_to,
             };
-            let pos = incoming_lock
-                .binary_search_by_key(&valid_from, |e| e.valid_from)
-                .unwrap_or_else(|pos| pos);
-            insert_exact_first(&mut incoming_lock, pos, entry_in);
+            insert_sorted(&mut incoming_lock, entry_in);
 
             return Ok(());
         }
@@ -342,10 +356,7 @@ impl TemporalAdjacencyIndex {
                 tx_from,
                 tx_to,
             };
-            let pos = outgoing_lock
-                .binary_search_by_key(&valid_from, |e| e.valid_from)
-                .unwrap_or_else(|pos| pos);
-            insert_exact_first(&mut outgoing_lock, pos, entry_out);
+            insert_sorted(&mut outgoing_lock, entry_out);
 
             let entry_in = TemporalAdjacencyEntry {
                 edge_id,
@@ -356,10 +367,7 @@ impl TemporalAdjacencyIndex {
                 tx_from,
                 tx_to,
             };
-            let pos = incoming_lock
-                .binary_search_by_key(&valid_from, |e| e.valid_from)
-                .unwrap_or_else(|pos| pos);
-            insert_exact_first(&mut incoming_lock, pos, entry_in);
+            insert_sorted(&mut incoming_lock, entry_in);
         } else {
             // Acquire target (incoming) first, then source (outgoing) - reversed order
             let mut incoming_lock = self.incoming.entry(target).or_default();
@@ -392,10 +400,7 @@ impl TemporalAdjacencyIndex {
                 tx_from,
                 tx_to,
             };
-            let pos = outgoing_lock
-                .binary_search_by_key(&valid_from, |e| e.valid_from)
-                .unwrap_or_else(|pos| pos);
-            insert_exact_first(&mut outgoing_lock, pos, entry_out);
+            insert_sorted(&mut outgoing_lock, entry_out);
 
             let entry_in = TemporalAdjacencyEntry {
                 edge_id,
@@ -406,10 +411,7 @@ impl TemporalAdjacencyIndex {
                 tx_from,
                 tx_to,
             };
-            let pos = incoming_lock
-                .binary_search_by_key(&valid_from, |e| e.valid_from)
-                .unwrap_or_else(|pos| pos);
-            insert_exact_first(&mut incoming_lock, pos, entry_in);
+            insert_sorted(&mut incoming_lock, entry_in);
         }
 
         Ok(())

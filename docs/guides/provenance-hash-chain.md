@@ -226,10 +226,16 @@ When the chain is disabled, every optional field is `null` and `enabled` is
 
 A chain hashes with one algorithm for its whole life (ADR-0073 Phase 3):
 
-| Chain | Hash | Digest size | Store format version |
-|-------|------|-------------|----------------------|
-| Created under the `default` profile, or before Phase 3 | SHA-256 | 32 bytes | 1 |
-| Created under `cnsa2` | SHA-384 | 48 bytes | 2 |
+| Chain | Hash | Digest size | Store format version | Same, last written by 0.6.0 or older |
+|-------|------|-------------|----------------------|--------------------------------------|
+| Created under the `default` profile, or before Phase 3 | SHA-256 | 32 bytes | 3 | 1 |
+| Created under `cnsa2` | SHA-384 | 48 bytes | 4 | 2 |
+
+A chain of an older release opens as it is, and gets the new version when this
+release seals its first transaction in it. **The older release then refuses to
+open the database** ("unsupported chain log version"), because it can't check
+the new leaves ([ADR-0092](../adr/0092-the-chain-does-not-bind-structural-ids.md)).
+To go back to it, move the chain directory aside.
 
 The store records the hash in its `ALCHAIN1` / `ALCHEAD1` headers, so open
 reads an existing chain under any profile and keeps its hash. The genesis
@@ -269,7 +275,8 @@ recovery re-derives them. No WAL durability mode can produce a chain that
 disagrees with recovered history.
 
 This needs replay to give each version the id that the chain sealed. The WAL
-logs the id of every write for this. **WAL segments from 0.4.0 and older do not
+logs the id of every write for this. It does not log the ids of structural
+versions, so no leaf binds those (Issue #4292). **WAL segments from 0.4.0 and older do not
 log the id of a create**, so a create that such a build wrote can still get
 another id at replay, and `aletheia verify` then reports a mismatch on data that
 nobody changed (Issue #4143). If the old build runs with `[persistence]`
@@ -358,11 +365,16 @@ verifies), regardless of the order in which commits were originally enqueued.
 ### Exact leaf coverage
 
 A byte-edit of a stored version is caught if it changes any of: entity id +
-kind, version id / `prev_version_id`, node **label**, edge **source/target**,
+kind, version id, the link to the previous version, node **label**, edge **source/target**,
 `valid_from`, `valid_to`, `transaction_from`, provenance, the **sorted**
 property set, and the `is_tombstone` flag. A version's `valid_to` is fixed when
 the version is written (a later update leaves the prior valid interval open), so
 it is bound directly.
+
+When the previous version is a [structural one](#state-that-no-leaf-binds), the
+leaf binds the id of the last write behind it, and whether the structural version
+is a carry-forward or a re-asserted one. The structural id itself can change at
+replay.
 
 ### State that no leaf binds
 
@@ -428,11 +440,11 @@ exported before the edit shows it.
   `WriteTransaction::commit` (the closure form, `AletheiaDB::write`, was
   sealed), and a chain rebuilt after a crash could seal structural versions.
   Check the version named in the failure, then start a new chain as above.
-- The WAL does not log the ids of structural versions. Replay makes them again,
-  and can give one another id when a transaction updates more than one entity
-  or one entity more than one time, or when transactions run at the same time.
-  A later version's leaf binds that id, so after a crash verification can
-  report a mismatch on data that nobody changed. Start a new chain as above.
+- Leaves sealed by 0.6.0 and older bind the id of a structural version, which
+  replay can change. Verification finds the sealed id again if it is one of the
+  1024 ids after the write that made the version. It does not find it for an
+  update in a transaction of more than about 1024 operations, and then reports a
+  mismatch on data that nobody changed. Start a new chain as above.
 - Cold tier: verification reads versions through the tiered (hot **and** cold)
   path, so it does not false-fail after a sealed version migrates to the Redb
   cold tier. The startup **tail rebuild** scans hot history only; a version

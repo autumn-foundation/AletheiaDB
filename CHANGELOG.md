@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order do not change. This applies to AQL, Cypher (also to the first node of a
   pattern with several variables), SQL and the query builder, with both kinds of
   index. See `docs/guides/property-indexes.md`.
+- **Writes stay fast as the database and its hubs grow** (Issue #4290). The
+  delete of a node with its edges read the whole edge list of the node for each
+  edge. Also, a write could compare its new version id with hundreds of stored
+  ids: with 440,000 nodes and 120,000 edges, an update of a node took 2 to 3
+  times as long as before the edges were there. Both costs are gone. In Rust,
+  `FastHashMap` and `FastHashSet` in `core::version` have a new hasher type,
+  `DenseIdHasher`.
 - Moving history to the cold tier takes about a tenth of the CPU instructions,
   and a read of an old version from disk about two thirds. Each record set up a
   new zstd context, which cost much more than the compression. Records are still
@@ -82,6 +89,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A save with nothing new to write is skipped.** The background saves run on a
   timer too, and wrote every index file again on an idle database. So did each
   close, also after an open that wrote nothing or just after `persist_indexes()`.
+- **`aletheia verify` no longer reports tampering on a database that nobody
+  changed.** With the provenance chain on, a batch that updated a node and wrote
+  something else made `verify_chain` fail after a restart. The chain bound an
+  internal version id that the log does not hold. Chains of older versions that
+  failed for this reason pass again. **No downgrade with the chain on:** after
+  this version seals a transaction, 0.6.0 refuses to open the database until you
+  move the chain directory aside
+  ([ADR-0092](docs/adr/0092-the-chain-does-not-bind-structural-ids.md)).
 - `persist_indexes()` works after a history flush when an embedding had a small
   change. It failed if the flush had moved the version before the change to disk.
 - Two index saves at the same time no longer mix. A slow background save could put

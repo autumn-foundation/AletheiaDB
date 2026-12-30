@@ -19,8 +19,9 @@
 //!
 //! So this source hashes the version's **reconstructed full property state**
 //! (stable regardless of anchor/delta re-encoding) plus its immutable identity
-//! and creation coordinates (`valid_from`/`transaction_from`, `prev_version`,
-//! provenance) and `valid_to`, with `transaction_to` and `is_current`
+//! and creation coordinates (`valid_from`/`transaction_from`, the previous
+//! version or, behind a structural one, the previous write (see
+//! [`RestatedLink`]), provenance) and `valid_to`, with `transaction_to` and `is_current`
 //! normalized out. The
 //! same normalization runs on the seal and verify paths (both route through
 //! this source), so their leaves match by construction — while a tampered
@@ -35,7 +36,8 @@ use crate::core::id::VersionId;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::provenance_chain::canonical::temporal_micros;
 use crate::provenance_chain::{
-    DerivedStateFault, EntityKind, StoredIntervalEnds, VersionHashInput, VersionSource,
+    DerivedStateFault, EntityKind, RestatedLink, StoredIntervalEnds, VersionHashInput,
+    VersionSource,
 };
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
@@ -172,8 +174,48 @@ fn fetch_locked(
             input
         }
     };
+    input.restated_prev = input
+        .prev_version_id
+        .and_then(|prev| restated_link(historical, kind, prev));
     normalize_immutable(&mut input);
     Some(input)
+}
+
+/// What the leaf binds for a link to `prev`, or `None` when `prev` is a write
+/// or no write is behind it.
+///
+/// At most two structural versions are between two writes: the head that the
+/// first one re-asserted, and the carry-forward version of the second one.
+fn restated_link(
+    historical: &HistoricalStorage,
+    kind: EntityKind,
+    prev: u64,
+) -> Option<RestatedLink> {
+    let mut id = VersionId::new(prev).ok()?;
+    let mut carried = None;
+    for _ in 0..2 {
+        if !id.is_structural() {
+            break;
+        }
+        let (temporal, before) = match kind {
+            EntityKind::Node => {
+                let v = historical.get_node_version_tiered(id).ok().flatten()?;
+                (v.temporal, v.prev_version)
+            }
+            EntityKind::Edge => {
+                let v = historical.get_edge_version_tiered(id).ok().flatten()?;
+                (v.temporal, v.prev_version)
+            }
+        };
+        // A carry-forward version ends where the write starts. A re-asserted
+        // head is open.
+        carried.get_or_insert(!temporal.valid_time().is_current());
+        id = before?;
+    }
+    (!id.is_structural()).then_some(RestatedLink {
+        prev_write_id: id.as_u64(),
+        carried: carried?,
+    })
 }
 
 /// The stored (un-normalized) interval ends of a version, for the

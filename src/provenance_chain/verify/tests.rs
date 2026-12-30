@@ -42,6 +42,7 @@ fn input(id: u64, vid: u64, name: &str) -> VersionHashInput {
         entity_id: id,
         version_id: vid,
         prev_version_id: None,
+        restated_prev: None,
         label: "Person".to_string(),
         source: None,
         target: None,
@@ -346,4 +347,49 @@ fn a_fault_outside_the_leaves_is_placed_by_its_commit_time() {
     assert_eq!(place(Some(1)), Some(1), "the first one after it");
     assert_eq!(place(Some(9999)), Some(3), "newer than the head");
     assert_eq!(place(None), Some(3), "no commit time");
+}
+
+/// Issue #4292: replay gave a structural version another id than the one an old
+/// leaf binds.
+#[test]
+fn an_old_leaf_verifies_after_replay_changed_a_structural_id() {
+    use crate::core::id::STRUCTURAL_VERSION_TAG;
+    use crate::provenance_chain::canonical::RestatedLink;
+
+    let hash = ChainHashAlgorithm::Sha256;
+    let genesis = ChainHead::genesis(hash, 0, 0);
+    let sealed = VersionHashInput {
+        prev_version_id: Some(11 | STRUCTURAL_VERSION_TAG),
+        ..input(1, 10, "a")
+    };
+    let leaves = vec![version_leaf(hash, &sealed)];
+    let digest = chain_step(&genesis.digest, &tx_digest(hash, 1001, 0, &leaves));
+    let records = vec![ChainTxRecord {
+        seq: 1,
+        commit_ts: 1001,
+        commit_ts_logical: 0,
+        tx_id: 1,
+        anchor_lsn: 0,
+        leaves,
+        entity_refs: vec![(EntityKind::Node, 1, 10)],
+        digest,
+    }];
+    let index = EntityIndex::build(&records);
+    let verify = |name: &str| {
+        let mut src = MapSource::default();
+        src.insert(VersionHashInput {
+            prev_version_id: Some(12 | STRUCTURAL_VERSION_TAG),
+            restated_prev: Some(RestatedLink {
+                prev_write_id: 1,
+                carried: true,
+            }),
+            ..input(1, 10, name)
+        });
+        (
+            verify_full(&records, &src, &genesis).passed,
+            verify_entity(&records, &index, (EntityKind::Node, 1), &genesis, &src).passed,
+        )
+    };
+    assert_eq!(verify("a"), (true, true));
+    assert_eq!(verify("edited"), (false, false));
 }

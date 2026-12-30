@@ -10,21 +10,20 @@
 //! - `VersionData`: Payload (Anchor or Delta).
 
 use crate::core::error::Result;
-use crate::core::hasher::IdentityHasher;
+use crate::core::hasher::DenseIdHashBuilder;
 use crate::core::id::{EdgeId, NodeId, TxId, VersionId};
 use crate::core::interning::InternedString;
 use crate::core::property::{MAX_VECTOR_DIMENSIONS, PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{BiTemporalInterval, Timestamp};
 use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
-/// Fast HashMap using IdentityHasher for interned keys.
-pub type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<IdentityHasher>>;
+/// Fast HashMap for keys that are sequential ids (see `DenseIdHasher`).
+pub type FastHashMap<K, V> = HashMap<K, V, DenseIdHashBuilder>;
 
-/// Fast HashSet using IdentityHasher for interned keys.
-pub type FastHashSet<T> = HashSet<T, BuildHasherDefault<IdentityHasher>>;
+/// Fast HashSet for keys that are sequential ids (see `DenseIdHasher`).
+pub type FastHashSet<T> = HashSet<T, DenseIdHashBuilder>;
 
 /// Metadata about version creation for Snapshot Isolation.
 ///
@@ -395,9 +394,9 @@ impl PropertyDelta {
     /// Create a new empty delta.
     pub fn new() -> Self {
         PropertyDelta {
-            changed: FastHashMap::with_hasher(BuildHasherDefault::default()),
-            vector_deltas: FastHashMap::with_hasher(BuildHasherDefault::default()),
-            removed: FastHashSet::with_hasher(BuildHasherDefault::default()),
+            changed: FastHashMap::default(),
+            vector_deltas: FastHashMap::default(),
+            removed: FastHashSet::default(),
         }
     }
 
