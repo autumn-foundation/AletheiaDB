@@ -3613,6 +3613,18 @@ impl CurrentStorage {
         CurrentStorageSnapshot::new(lsn, nodes, edges)
     }
 
+    /// The node as it is now, for a save that holds `snapshot_lock`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn node_for_save(&self, id: NodeId) -> Option<Node> {
+        self.indexes.get_node(id)
+    }
+
+    /// The edge as it is now, for a save that holds `snapshot_lock`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn edge_for_save(&self, id: EdgeId) -> Option<Edge> {
+        self.indexes.get_edge(id)
+    }
+
     /// Internal helper to get vector index and configuration.
     ///
     /// If `property_name` is Some, looks up that specific property.

@@ -413,6 +413,7 @@ impl BackgroundSaver {
             }) == Some(true);
         }
 
+        let incremental = manager.incremental();
         let wanted = (
             self.is_due(IndexPart::Graph, graph, watermark),
             self.is_due(IndexPart::Temporal, temporal, watermark),
@@ -424,6 +425,7 @@ impl BackgroundSaver {
                 Some(tracker),
                 lsn,
                 wanted,
+                incremental.as_deref(),
                 || self.in_flight.check_not_diverged("persist indexes"),
             ) {
                 Ok(copy) => copy,
@@ -431,6 +433,12 @@ impl BackgroundSaver {
                 Err(e) => return crate::storage::wal::log_wal_diagnostic(&e.to_string()),
             };
             copied();
+            if let (Some(changes), Some(incremental)) = (copy.changes, &incremental) {
+                // One save writes both parts, so one latch is enough.
+                saved |= graph.attempt("changed records", || {
+                    incremental.save(&changes, Some(tracker), lsn)
+                }) == Some(true);
+            }
             if let Some(copy) = copy.graph {
                 saved |= graph.attempt("graph index", || {
                     persist_graph_index_from_snapshot(&copy, manager, Some(tracker), lsn)
@@ -443,7 +451,7 @@ impl BackgroundSaver {
                         &copy,
                         &self.historical,
                         manager,
-                        tracker,
+                        Some(tracker),
                         lsn,
                     )
                 }) == Some(true);
@@ -465,7 +473,9 @@ impl BackgroundSaver {
         // We use the safe LSN from tracker (min of component LSNs) to ensuring
         // the manifest doesn't jump ahead of lagging components.
         // Issue #3799: no manifest if the fence was set during the cycle.
-        if should_update_manifest(saved, self.in_flight.diverged_lsn().is_some()) {
+        if should_update_manifest(saved, self.in_flight.diverged_lsn().is_some())
+            && manager.allows_partial_saves()
+        {
             update_manifest(
                 manager,
                 &self.historical,
@@ -493,7 +503,7 @@ impl BackgroundSaver {
         {
             return false;
         }
-        report_shutdown_persist(watermark.and_then(|watermark| {
+        let failed = report_shutdown_persist(watermark.and_then(|watermark| {
             persist_all_indexes_at_lsn(
                 &self.current,
                 &self.historical,
@@ -503,6 +513,12 @@ impl BackgroundSaver {
                 self.tracker.lsn_to_record(watermark),
             )
         }));
+        if failed.is_none()
+            && let Some(incremental) = self.manager.incremental()
+        {
+            // A process can be too short for the merge of a cycle.
+            incremental.merge(&|| true);
+        }
         true
     }
 }
@@ -594,6 +610,9 @@ pub(crate) fn spawn_background_persistence_thread(
                 }
 
                 saver.save_due(&|| {});
+                if let Some(incremental) = saver.manager.incremental() {
+                    incremental.merge(&|| !tracker.is_shutdown());
+                }
             }
 
             // The database closed with `persist_on_shutdown` off. The WAL

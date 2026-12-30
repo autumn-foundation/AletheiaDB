@@ -20,6 +20,7 @@ mod cascade_same_transaction;
 mod cypher_vector_paging;
 mod encrypted_open_key;
 mod history_flush;
+mod incremental_saves;
 mod looped_history_reopen;
 #[cfg(feature = "cypher")]
 mod order_by_alias;

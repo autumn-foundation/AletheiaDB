@@ -409,6 +409,7 @@ impl AletheiaDB {
         // Issue #3799: refuse before the worker stops. A fenced database
         // cannot persist, so the worker would never start again.
         self.in_flight.check_not_diverged("enable encryption")?;
+        self.leave_incremental_saves()?;
         if let Some(tracker) = self.persistence_tracker.as_ref() {
             tracker.signal_shutdown();
         }

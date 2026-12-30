@@ -103,7 +103,7 @@ impl IndexKeyring {
     /// Read (decrypt) cipher for a header `key_version`, or `None` if no
     /// generation matches. A `match_any` single keyring returns its only
     /// cipher for every version (back-compat).
-    fn cipher_for_version(&self, key_version: u32) -> Option<Arc<dyn Cipher>> {
+    pub(crate) fn cipher_for_version(&self, key_version: u32) -> Option<Arc<dyn Cipher>> {
         let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         if inner.match_any {
             return inner.generations.first().map(|g| g.cipher.clone());

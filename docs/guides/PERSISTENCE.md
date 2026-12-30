@@ -237,12 +237,19 @@ PersistenceConfig {
     // Save once more when the database closes, if something changed
     persist_on_shutdown: true,
 
+    // Save only what changed, in sorted files (ADR-0091)
+    incremental_saves: false,
+
     // When the background worker saves each kind of index
     policies: PersistencePolicies::default(),
 
     ..Default::default()
 }
 ```
+
+With `incremental_saves` on, a save takes time for what changed and not for what
+the database holds. The files are in `indexes/sorted/`. Do not delete any of
+them: the log no longer has what they hold, so the next open fails with an error.
 
 A load has no size limit: a store that was saved opens again, whatever its size
 ([ADR-0085](../adr/0085-a-load-takes-what-a-save-wrote.md)). The checksum of

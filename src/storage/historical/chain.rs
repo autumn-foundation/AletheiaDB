@@ -4,7 +4,6 @@
 //! Each helper operates on one entity kind's tables, so the node and the
 //! edge paths keep the same rules.
 
-use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -15,6 +14,8 @@ use crate::core::id::VersionId;
 use crate::core::property::PropertyMap;
 use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, Timestamp};
 use crate::core::version::{EntityVersion, FastHashMap};
+
+use super::version_map::VersionMap;
 
 /// The position of a new version in its entity's chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +118,7 @@ fn reused_version_id(version_id: VersionId) -> Error {
 
 /// Mutable views of one entity kind's version tables.
 pub(super) struct ChainTables<'a, K, V> {
-    pub(super) versions: &'a mut FastHashMap<VersionId, V>,
+    pub(super) versions: &'a mut VersionMap<V>,
     pub(super) heads: &'a mut FastHashMap<K, VersionId>,
     pub(super) counts: &'a mut FastHashMap<K, usize>,
     pub(super) structural_counts: &'a mut FastHashMap<K, usize>,
@@ -161,12 +162,8 @@ impl<K: Copy + Eq + Hash, V: EntityVersion> ChainTables<'_, K, V> {
     pub(super) fn insert(&mut self, id: K, version: V) -> Result<bool> {
         let version_id = version.version_id();
         let is_anchor = version.is_anchor();
-        match self.versions.entry(version_id) {
-            Entry::Occupied(_) => return Err(reused_version_id(version_id)),
-            Entry::Vacant(slot) => {
-                slot.insert(version);
-            }
-        }
+        ensure_unused(self.versions, version_id)?;
+        self.versions.insert(version_id, version);
         self.heads.insert(id, version_id);
         *self.counts.entry(id).or_insert(0) += 1;
         if version_id.is_structural() {
@@ -197,7 +194,7 @@ impl<K: Copy + Eq + Hash, V: EntityVersion> ChainTables<'_, K, V> {
 /// earlier snapshot would lose a version that it can still see (#3435,
 /// #3437).
 pub(super) fn supersede<V: EntityVersion>(
-    versions: &mut FastHashMap<VersionId, V>,
+    versions: &mut VersionMap<V>,
     prev_id: VersionId,
     new_id: VersionId,
     new_temporal: &BiTemporalInterval,
@@ -247,7 +244,7 @@ pub(super) fn group_by_entity<K: Copy + Eq + Hash, V>(
 ///
 /// Also resets the since-anchor count of the entity (Issue #208).
 pub(super) fn rebuild_chain<K: Copy + Eq + Hash, V: EntityVersion>(
-    versions: &mut FastHashMap<VersionId, V>,
+    versions: &mut VersionMap<V>,
     heads: &mut FastHashMap<K, VersionId>,
     since_anchor: &mut FastHashMap<K, usize>,
     id: K,
@@ -286,7 +283,7 @@ fn tx_start<V: EntityVersion>(versions: &FastHashMap<VersionId, V>, vid: Version
 ///
 /// The caller calls this only when no version has a link. The `is_none`
 /// checks are defensive: they never overwrite a restored link.
-fn link_legacy<V: EntityVersion>(versions: &mut FastHashMap<VersionId, V>, sorted: &[VersionId]) {
+fn link_legacy<V: EntityVersion>(versions: &mut VersionMap<V>, sorted: &[VersionId]) {
     for (i, vid) in sorted.iter().enumerate() {
         let prev = i.checked_sub(1).map(|p| sorted[p]);
         let next = sorted.get(i + 1).copied();
@@ -307,10 +304,7 @@ fn link_legacy<V: EntityVersion>(versions: &mut FastHashMap<VersionId, V>, sorte
 /// Legacy files store only the start, so every end is `TIMESTAMP_MAX`. A
 /// version whose successor starts at the same time stays open: a
 /// zero-width `[T, T)` interval is not valid.
-fn close_legacy_tx<V: EntityVersion>(
-    versions: &mut FastHashMap<VersionId, V>,
-    sorted: &[VersionId],
-) {
+fn close_legacy_tx<V: EntityVersion>(versions: &mut VersionMap<V>, sorted: &[VersionId]) {
     for pair in sorted.windows(2) {
         let next_start = tx_start(versions, pair[1]);
         if let Some(version) = versions.get_mut(&pair[0])

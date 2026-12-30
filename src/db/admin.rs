@@ -217,12 +217,14 @@ impl AletheiaDB {
             // different instants (the pre-fix torn snapshot could restore e.g. 85
             // graph nodes against 86 temporal versions). `copy_state` releases its
             // locks BEFORE any conversion and disk I/O.
+            let incremental = manager.incremental();
             let copy = copy_state(
                 &self.current,
                 &self.historical,
                 tracker.map(AsRef::as_ref),
                 manifest_lsn,
                 (true, true),
+                incremental.as_deref(),
                 || self.in_flight.check_not_diverged("persist indexes"),
             )?;
 
@@ -243,6 +245,10 @@ impl AletheiaDB {
                         format!("Failed to save string interner: {e}"),
                     )
                 })?;
+            }
+
+            if let (Some(changes), Some(incremental)) = (&copy.changes, &incremental) {
+                incremental.save(changes, tracker.map(AsRef::as_ref), manifest_lsn)?;
             }
 
             // Graph index from the COHERENT current snapshot (off-lock).
@@ -271,7 +277,7 @@ impl AletheiaDB {
                         history,
                         &self.historical,
                         manager,
-                        tracker,
+                        Some(tracker),
                         manifest_lsn,
                     )?;
                 }
@@ -290,7 +296,9 @@ impl AletheiaDB {
             // reconstructs adjacency for every entry with lsn >= manifest_lsn, so the
             // on-disk file is re-covered on restore.
             self.in_flight.check_not_diverged("persist indexes")?;
-            persist_temporal_adjacency_index(&self.historical, manager)?;
+            if incremental.is_none() {
+                persist_temporal_adjacency_index(&self.historical, manager)?;
+            }
 
             // Record WAL position for future replay coordination. Safe LSN = min
             // of all components; since every component was just persisted at
@@ -300,6 +308,8 @@ impl AletheiaDB {
                 .unwrap_or(manifest_lsn);
 
             self.in_flight.check_not_diverged("persist indexes")?;
+            // Both full files are on disk now, if a switch is under way.
+            manager.finish_leaving()?;
             let manifest = IndexManifest::new(safe_lsn);
             manager.save_manifest(&manifest).map_err(|e| {
                 StorageError::persistence_with_kind(
@@ -311,6 +321,19 @@ impl AletheiaDB {
             Ok(())
         })();
         result.record_error_metric()
+    }
+
+    /// Write the index files in the form that key changes know, and keep that
+    /// form until the next open. Does nothing without incremental saves.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn leave_incremental_saves(&self) -> Result<()> {
+        match &self.persistence_manager {
+            Some(manager) if manager.incremental().is_some() => {
+                manager.leave_incremental();
+                self.persist_indexes()
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Get a reference to the current storage (test-only helper).

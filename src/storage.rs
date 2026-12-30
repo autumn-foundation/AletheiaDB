@@ -41,6 +41,8 @@ pub mod replication;
 pub mod sharding;
 pub mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod sorted_files;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tiered_storage;
 pub mod wal;
 pub mod wal_reader;

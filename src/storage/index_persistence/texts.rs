@@ -46,7 +46,7 @@ pub(crate) fn text_of(texts: &[Arc<str>], id: u32) -> Option<&Arc<str>> {
 }
 
 /// The id for the position `position` of a text table.
-fn text_id(position: usize) -> Result<u32> {
+pub(super) fn text_id(position: usize) -> Result<u32> {
     u32::try_from(position)
         .ok()
         // The last id is the one for "no such string".

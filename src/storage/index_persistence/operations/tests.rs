@@ -966,7 +966,7 @@ fn test_persist_temporal_index_from_snapshot_materializes_sparse_vector_deltas()
         mark: Some(tracker.start_save(IndexPart::Temporal)),
     };
 
-    persist_temporal_index_from_snapshot(&copy, &historical, &manager, &tracker, 0)
+    persist_temporal_index_from_snapshot(&copy, &historical, &manager, Some(&tracker), 0)
         .expect("snapshot persist must materialize sparse deltas, not fail");
 
     let temporal_data = load_temporal_index(&manager.temporal_path().join("versions.idx"))
@@ -1605,7 +1605,7 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
         mark: Some(tracker.start_save(IndexPart::Temporal)),
     };
 
-    persist_temporal_index_from_snapshot(&copy, &historical, &manager, &tracker, 0)
+    persist_temporal_index_from_snapshot(&copy, &historical, &manager, Some(&tracker), 0)
         .expect("persist_temporal_index_from_snapshot must succeed with an encrypted manager");
 
     // ── On-disk assertion: both snapshot-persisted files are AEIX-encrypted ──

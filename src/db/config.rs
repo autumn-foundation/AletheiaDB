@@ -962,6 +962,10 @@ impl AletheiaDB {
     pub fn release_dir_lock_for_crash_test(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         self.close_cold_tier_for_crash_test();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(manager) = &self.persistence_manager {
+            manager.close_for_crash_test();
+        }
         self.dir_lock.release();
     }
 

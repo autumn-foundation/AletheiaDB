@@ -1022,6 +1022,12 @@ name = "history_flush"
 harness = false
 path = "benches/history_flush.rs"
 
+# Index saves - full files and sorted files (ADR-0091)
+[[bench]]
+name = "incremental_saves"
+harness = false
+path = "benches/incremental_saves.rs"
+
 # Transaction layer - ACID guarantees and transaction overhead
 [[bench]]
 name = "transactions"

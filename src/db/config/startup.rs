@@ -760,12 +760,21 @@ impl AletheiaDB {
         if let Some(manager) = &persistence.manager
             && config.persistence.load_on_startup
         {
-            self.load_snapshot_and_replay_tail(manager, persistence.tracker.as_ref(), entries)
+            self.load_snapshot_and_replay_tail(
+                manager,
+                persistence.tracker.as_ref(),
+                entries,
+                config.persistence.incremental_saves,
+            )
         } else if persistence.manager.is_none() {
             // WAL only: replay from LSN 0. The replay loop also restores the
             // constraint declarations.
             self.replay_startup_entries(entries.entries)
         } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(manager) = &persistence.manager {
+                manager.skip_sorted_files();
+            }
             Ok(())
         }
     }
@@ -777,11 +786,16 @@ impl AletheiaDB {
         manager: &Arc<IndexPersistenceManager>,
         tracker: Option<&Arc<PersistenceTracker>>,
         entries: StartupEntries,
+        incremental_saves: bool,
     ) -> Result<()> {
         let StartupEntries {
             mut entries,
             complete_from,
         } = entries;
+        #[cfg(target_arch = "wasm32")]
+        let _ = incremental_saves;
+        #[cfg(not(target_arch = "wasm32"))]
+        let fresh = !manager.has_index_files();
         #[cfg(not(target_arch = "wasm32"))]
         let loaded = crate::storage::index_persistence::operations::load_indexes_startup(
             manager,
@@ -814,6 +828,18 @@ impl AletheiaDB {
                 history.get_edge_versions().len(),
             );
             tracker.loaded_all_at(snapshot.lsn);
+        }
+        // Before the replay, so that a save finds what the replay changes.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !crate::db::rotation::rotation_state_present(manager)? {
+            // A pending key rotation knows only the full files.
+            manager.settle_layout(
+                incremental_saves,
+                &self.current,
+                &self.historical,
+                loaded,
+                fresh,
+            )?;
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.historical

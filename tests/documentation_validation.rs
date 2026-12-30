@@ -742,7 +742,7 @@ fn living_docs_name_existing_just_recipes() {
 /// trunk `423847c` (2026-12-28). The number only goes down: fix the examples,
 /// then lower or delete the entry. Never add a doc or raise a number.
 const UNKNOWN_API_BUDGET: &[(&str, usize)] = &[
-    ("docs/ARCHITECTURE.md", 4),
+    ("docs/ARCHITECTURE.md", 3),
     ("docs/BENCHMARKING.md", 2),
     ("docs/CODING_STANDARDS.md", 7),
     ("docs/DEDUPLICATION_POLICY.md", 1),

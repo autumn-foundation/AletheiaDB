@@ -144,7 +144,8 @@ describe('history reads', () => {
     expect(first!.transaction_to).toBe(second!.transaction_from);
     expect(second!.version_number).toBe(2);
     expect(second!.transaction_to).toBeNull();
-    expect(second!.provenance).toBeUndefined();
+    // The server records the key that wrote, also for a write without provenance.
+    expect(second!.provenance).toEqual({ principal: 'bootstrap-admin' });
   });
 
   it('getNodeHistory under a budget', async () => {
