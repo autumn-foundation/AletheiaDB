@@ -1,7 +1,10 @@
 # Temporal Associative Retrieval (TAR)
 
+> **Withdrawn on 2026-12-30: do not build this.** Fishing exists at depth 1, for the current state (`src/semantic_search/fishing.rs`). More hops and past times are not built and are withdrawn. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 **Spec ID**: FEATURE-001
-**Status**: Draft
+**Status**: Withdrawn
 **Owner**: Vantage (Product Manager)
 **Date**: 2024-05-22
 

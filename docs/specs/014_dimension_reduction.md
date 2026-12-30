@@ -1,9 +1,12 @@
 # 🔭 Vantage Spec: Vector Dimension Reduction
 
+> **Withdrawn on 2026-12-30: do not build this.** Not built. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 | Metadata | Details |
 | :--- | :--- |
 | **ID** | SPEC-014 |
-| **Status** | 📝 Draft |
+| **Status** | ⛔ Withdrawn |
 | **Owner** | Vantage (Product) |
 | **Implementer** | Nova (Engineering) |
 | **Priority** | P2 (Medium) |

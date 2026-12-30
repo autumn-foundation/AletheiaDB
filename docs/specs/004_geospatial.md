@@ -1,9 +1,12 @@
 # 🔭 Vantage Spec: GeoSpatial Support (The "Where" Dimension)
 
+> **Withdrawn on 2026-12-30: do not build this.** Not built. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 | Metadata | Details |
 | :--- | :--- |
 | **ID** | SPEC-004 |
-| **Status** | 🔍 Review |
+| **Status** | ⛔ Withdrawn |
 | **Owner** | Vantage (Product) |
 | **Implementer** | Nova (Engineering) |
 | **Priority** | P1 (High) |

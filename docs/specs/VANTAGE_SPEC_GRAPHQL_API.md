@@ -1,5 +1,8 @@
 # 🔭 Vantage: Spec for GraphQL API Layer
 
+> **Withdrawn on 2026-12-30: do not build this.** Not built. Issue #472 was closed as not planned on 2026-07-15: MCP tools, `/query` and OpenAPI do this job. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 ## 👤 User Story
 **As a** Frontend Developer building a complex data dashboard,
 **I want** to execute nested graph and temporal queries over an HTTP API using standard GraphQL syntax,

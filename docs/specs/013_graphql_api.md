@@ -1,9 +1,12 @@
 # 🔭 Vantage Spec: GraphQL API Layer (The "Access" Dimension)
 
+> **Withdrawn on 2026-12-30: do not build this.** Not built. Issue #472 was closed as not planned on 2026-07-15: MCP tools, `/query` and OpenAPI do this job. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 | Metadata | Details |
 | :--- | :--- |
 | **ID** | SPEC-013 |
-| **Status** | 🔍 Review |
+| **Status** | ⛔ Withdrawn |
 | **Owner** | Vantage (Product) |
 | **Implementer** | Nova (Engineering) |
 | **Priority** | P2 (Medium) |

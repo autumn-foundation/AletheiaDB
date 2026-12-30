@@ -1,5 +1,8 @@
 # 🔭 Vantage: Spec for LLM-assisted query generation
 
+> **Withdrawn on 2026-12-30: do not build this.** Not built. The agents that use AletheiaDB write the query themselves, through the MCP `query` tool. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 ## 👤 User Story
 **As a** Data Scientist or Analyst,
 **I want** to write natural language questions,

@@ -1,7 +1,10 @@
 # Spec: Sherlock 2.0 - Temporal Pattern Matching Engine
 
+> **Withdrawn on 2026-12-30: do not build this.** Sherlock v1 exists (`src/experimental/temporal/sherlock.rs`). What this spec adds to it is withdrawn. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 ## Status
-- **State**: Draft
+- **State**: Withdrawn
 - **Owner**: Vantage
 - **Date**: 2024-05-22
 

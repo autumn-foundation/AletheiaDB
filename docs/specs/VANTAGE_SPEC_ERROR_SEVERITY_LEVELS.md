@@ -1,5 +1,8 @@
 # 🔭 Vantage: Spec for Error Severity Levels
 
+> **Withdrawn on 2026-12-30: do not build this.** Not built. `Error::classify` gives a code and a `retriable` flag instead. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 ## 👤 User Story
 **As an** SRE or DevOps Engineer operating AletheiaDB in production,
 **I want to** categorize database errors by their severity (e.g., Expected, Warning, Critical),

@@ -1,5 +1,8 @@
 # 🔭 Vantage: Spec for Incremental Materialized Views
 
+> **Withdrawn on 2026-12-30: do not build this.** Not built. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 ## 👤 User Story
 **As a** BI Analyst or AI Agent orchestrator,
 **I want** to define complex temporal graph queries as continuously updating views,

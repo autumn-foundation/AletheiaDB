@@ -1,5 +1,8 @@
 # 🔭 Vantage: Spec for Sherlock 2.0 (Temporal Pattern Matching)
 
+> **Withdrawn on 2026-12-30: do not build this.** Sherlock v1 exists (`src/experimental/temporal/sherlock.rs`). What this spec adds to it is withdrawn. Nobody has been found who needs it.
+> The [index](README.md) says what would reopen it.
+
 ## 👤 User Story
 **As a** Compliance Officer or Fraud Analyst,
 **I want** to automatically flag specific temporal sequences of events (e.g., an 'Approval' occurring *before* a 'Risk Check', or an 'Email Change' followed quickly by a 'Large Transfer'),
