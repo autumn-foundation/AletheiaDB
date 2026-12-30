@@ -201,6 +201,31 @@ fn an_indexed_value_list_gives_the_same_rows() {
     assert!(explain.contains("PropertyValuesScan"), "{explain}");
 }
 
+/// The first nodes that the index of a later node leads to split in the same
+/// way, and so does the label scan of a walk that gives up.
+#[test]
+fn a_pattern_from_a_later_node_gives_the_same_rows() {
+    let db = graph();
+    let grades = "m.grade IN [1, 2, 3, 4]";
+    let queries = [
+        format!("MATCH (n:Person)-[:KNOWS]->(m:Company) WHERE {grades} RETURN n, m"),
+        format!("MATCH (n)-[:KNOWS]->(m:Company) WHERE {grades} RETURN n ORDER BY n.name LIMIT 9"),
+        format!("MATCH (n:Person)-[:KNOWS]->(m:Company) WHERE {grades} RETURN COUNT(*)"),
+        "MATCH (n:Person)-[:KNOWS]->(m:Company) WHERE m.team = 1 RETURN n".to_string(),
+    ];
+    let serial = |text: &str| rows(&executor(&db), plan(&db, aql(text), false));
+    let scanned = queries.each_ref().map(|text| serial(text));
+    for key in ["team", "grade"] {
+        db.property_index("Company", key).enable().expect("index");
+    }
+    for (text, scanned) in queries.iter().zip(scanned) {
+        let explain = plan(&db, aql(text), true).explain();
+        assert!(explain.contains("PatternEndScan"), "{explain}");
+        same_rows(&db, text, &aql(text), &NamespaceScope::All);
+        assert_eq!(serial(text), scanned, "{text}");
+    }
+}
+
 #[cfg(feature = "cypher")]
 #[test]
 fn an_aggregate_gives_the_same_values() {
@@ -306,6 +331,12 @@ fn a_small_read_stays_on_the_calling_thread() {
         rows(&executor(&small), plan(&small, aql(query), true)).len(),
         1
     );
+    let nodes = small.current.get_all_node_ids();
+    let from_list = small.query().start_from(nodes).build();
+    assert_eq!(
+        rows(&executor(&small), plan(&small, from_list, true)).len(),
+        50
+    );
     assert_eq!(POOL_RUNS.get(), before);
 }
 
@@ -320,6 +351,7 @@ fn cheap_rows_stay_on_the_calling_thread() {
         let root = plan.root.clone();
         executor(&db)
             .chunks(&root, RowNeeds::of(&plan))
+            .expect("in time")
             .expect("chunks")
     };
     let auto = chunks(false);

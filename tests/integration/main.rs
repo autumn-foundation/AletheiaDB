@@ -25,6 +25,7 @@ mod looped_history_reopen;
 mod order_by_alias;
 mod ordered_property_index;
 mod orphaned_edge_reads;
+mod pattern_end_index;
 mod persist_on_shutdown;
 mod query_float_equality;
 mod query_node_labels;
