@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["OptionalPhysicalStep","PhysicalOp","ReadTime"],"struct":["PhysicalPlan"]};
+window.SIDEBAR_ITEMS = {"enum":["OptionalPhysicalStep","PhysicalOp","ReadTime"],"struct":["PatternHop","PhysicalPlan"]};
