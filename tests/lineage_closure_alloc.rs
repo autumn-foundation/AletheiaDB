@@ -11,6 +11,9 @@
 //! queried point. That lookup answers with at most one version, so it must not
 //! put its answer on the heap.
 //!
+//! An index save converts every version in memory. A delta must convert straight to
+//! its entries, with no property map in between.
+//!
 //! Counts allocations made on the calling thread only, so the database's
 //! background WAL flusher does not disturb the count.
 
@@ -203,4 +206,57 @@ fn an_embedding_history_does_not_load_the_other_nodes() {
         "one node's history made {many} allocations with 500 documents and {few} with 10: \
          it loads the vectors of the other documents"
     );
+}
+
+/// One allocation holds the entries of a converted delta. A second would be a copy
+/// that the save throws away, once for each version of the database.
+#[test]
+fn a_delta_converts_to_its_file_form_with_one_allocation() {
+    use aletheiadb::core::GLOBAL_INTERNER;
+    use aletheiadb::core::id::{EdgeId, NodeId, VersionId};
+    use aletheiadb::core::temporal::BiTemporalInterval;
+    use aletheiadb::core::version::{EdgeVersion, NodeVersion};
+    use aletheiadb::storage::index_persistence::temporal::{
+        convert_edge_version, convert_node_version,
+    };
+
+    let properties = |revision: i64| {
+        PropertyMapBuilder::new()
+            .insert("weight", revision)
+            .insert("score", revision as f64 / 2.0)
+            .insert("active", revision % 2 == 0)
+            .insert("text", format!("revision {revision}"))
+            .build()
+    };
+    let label = GLOBAL_INTERNER.intern("Fact").expect("label");
+    let temporal = BiTemporalInterval::current(time::now());
+    let version = |id| VersionId::new(id).expect("version id");
+    let node = |id| NodeId::new(id).expect("node id");
+    let node_delta = NodeVersion::new_delta(
+        version(2),
+        node(1),
+        temporal,
+        label,
+        &properties(1),
+        &properties(2),
+        version(1),
+    );
+    let edge_delta = EdgeVersion::new_delta(
+        version(4),
+        EdgeId::new(1).expect("edge id"),
+        temporal,
+        label,
+        node(1),
+        node(2),
+        &properties(1),
+        &properties(2),
+        version(3),
+    );
+    // The first conversion puts the text in the string table of the process.
+    convert_node_version(&node_delta).expect("convert");
+
+    let (entry, allocs) = allocs_during(|| convert_node_version(&node_delta).expect("convert"));
+    assert_eq!((entry.properties.entries.len(), allocs), (4, 1));
+    let (entry, allocs) = allocs_during(|| convert_edge_version(&edge_delta).expect("convert"));
+    assert_eq!((entry.properties.entries.len(), allocs), (4, 1));
 }

@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new zstd context, which cost much more than the compression. Records are still
   zstd frames, so files from before this change open, and older builds read the
   new records.
+- An index save makes about a quarter fewer heap allocations on a database whose
+  facts change. It built a property map for each changed version in memory, only
+  to copy it to the file data. The files do not change. Backups and checkpoints
+  use the same code.
 
 ### Fixed
 
