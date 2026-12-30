@@ -57,13 +57,13 @@
 <a href=#57 id=57 data-nosnippet>57</a>        <span class="kw">let </span><span class="kw-2">mut </span>timeline = VectorTimeline::default();
 <a href=#58 id=58 data-nosnippet>58</a>        <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
 <a href=#59 id=59 data-nosnippet>59</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(tiered) = <span class="kw-2">&amp;</span><span class="self">self</span>.tiered_storage {
-<a href=#60 id=60 data-nosnippet>60</a>            <span class="kw">let </span>read = tiered.cold_storage().for_each_link(
-<a href=#61 id=61 data-nosnippet>61</a>                |version| {
+<a href=#60 id=60 data-nosnippet>60</a>            <span class="kw">let </span>read = tiered.cold_storage().visit_links(
+<a href=#61 id=61 data-nosnippet>61</a>                <span class="kw-2">&amp;mut </span>|version| {
 <a href=#62 id=62 data-nosnippet>62</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(times) = commits.get_mut(<span class="kw-2">&amp;</span>version.node_id) {
 <a href=#63 id=63 data-nosnippet>63</a>                        times.push(version.commit_timestamp);
 <a href=#64 id=64 data-nosnippet>64</a>                    }
 <a href=#65 id=65 data-nosnippet>65</a>                },
-<a href=#66 id=66 data-nosnippet>66</a>                |<span class="kw">_</span>| {},
+<a href=#66 id=66 data-nosnippet>66</a>                <span class="kw-2">&amp;mut </span>|<span class="kw">_</span>| {},
 <a href=#67 id=67 data-nosnippet>67</a>            );
 <a href=#68 id=68 data-nosnippet>68</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(_error) = read {
 <a href=#69 id=69 data-nosnippet>69</a>                timeline.unreadable += <span class="number">1</span>;

@@ -250,7 +250,7 @@
 <a href=#250 id=250 data-nosnippet>250</a>    /// per-version dispatch (leaving `match_any`). Idempotent for a version
 <a href=#251 id=251 data-nosnippet>251</a>    /// already present (its cipher is replaced). Used by the rotation driver to
 <a href=#252 id=252 data-nosnippet>252</a>    /// install the new cold DEK before the bulk re-encrypt pass.
-<a href=#253 id=253 data-nosnippet>253</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>add_generation(<span class="kw-2">&amp;</span><span class="self">self</span>, key_version: u32, cipher: Arc&lt;<span class="kw">dyn </span>Cipher&gt;) {
+<a href=#253 id=253 data-nosnippet>253</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>add_generation(<span class="kw-2">&amp;</span><span class="self">self</span>, key_version: u32, cipher: Arc&lt;<span class="kw">dyn </span>Cipher&gt;) {
 <a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">let </span><span class="kw-2">mut </span>inner = <span class="self">self</span>.inner.write().unwrap_or_else(|e| e.into_inner());
 <a href=#255 id=255 data-nosnippet>255</a>        inner.match_any = <span class="bool-val">false</span>;
 <a href=#256 id=256 data-nosnippet>256</a>        inner.generations.retain(|g| g.key_version != key_version);

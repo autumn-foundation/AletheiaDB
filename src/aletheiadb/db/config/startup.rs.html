@@ -23,15 +23,15 @@
 <a href=#23 id=23 data-nosnippet>23</a><span class="kw">use </span><span class="kw">crate</span>::encryption::factory::Algorithm;
 <a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span><span class="kw">crate</span>::index::temporal::{TemporalIndexConfig, TemporalIndexes};
 <a href=#25 id=25 data-nosnippet>25</a><span class="kw">use </span><span class="kw">crate</span>::query::planner::Statistics;
-<a href=#26 id=26 data-nosnippet>26</a><span class="kw">use </span><span class="kw">crate</span>::storage::current::CurrentStorage;
-<a href=#27 id=27 data-nosnippet>27</a><span class="kw">use </span><span class="kw">crate</span>::storage::dir_lock::DirLock;
-<a href=#28 id=28 data-nosnippet>28</a><span class="kw">use </span><span class="kw">crate</span>::storage::historical::HistoricalStorage;
-<a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::IndexPersistenceManager;
-<a href=#30 id=30 data-nosnippet>30</a><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::tracker::PersistenceTracker;
-<a href=#31 id=31 data-nosnippet>31</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#32 id=32 data-nosnippet>32</a></span><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::worker::spawn_background_persistence_thread;
+<a href=#26 id=26 data-nosnippet>26</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#27 id=27 data-nosnippet>27</a></span><span class="kw">use </span><span class="kw">crate</span>::storage::cold_store::open::{ColdKeys, open_cold_store};
+<a href=#28 id=28 data-nosnippet>28</a><span class="kw">use </span><span class="kw">crate</span>::storage::current::CurrentStorage;
+<a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span><span class="kw">crate</span>::storage::dir_lock::DirLock;
+<a href=#30 id=30 data-nosnippet>30</a><span class="kw">use </span><span class="kw">crate</span>::storage::historical::HistoricalStorage;
+<a href=#31 id=31 data-nosnippet>31</a><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::IndexPersistenceManager;
+<a href=#32 id=32 data-nosnippet>32</a><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::tracker::PersistenceTracker;
 <a href=#33 id=33 data-nosnippet>33</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#34 id=34 data-nosnippet>34</a></span><span class="kw">use </span><span class="kw">crate</span>::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
+<a href=#34 id=34 data-nosnippet>34</a></span><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::worker::spawn_background_persistence_thread;
 <a href=#35 id=35 data-nosnippet>35</a><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
 <a href=#36 id=36 data-nosnippet>36</a></span><span class="kw">use </span><span class="kw">crate</span>::storage::tiered_storage::{TieredStorage, TieredStorageConfig};
 <a href=#37 id=37 data-nosnippet>37</a><span class="kw">use </span><span class="kw">crate</span>::storage::wal::concurrent_system::ConcurrentWalSystem;
@@ -1071,16 +1071,16 @@
 <a href=#1071 id=1071 data-nosnippet>1071</a>            <span class="self">self</span>.fail_if_pending_enable_cold_without_tier()<span class="question-mark">?</span>;
 <a href=#1072 id=1072 data-nosnippet>1072</a>            <span class="kw">return </span><span class="self">self</span>.fail_if_pending_disable_cold_without_tier();
 <a href=#1073 id=1073 data-nosnippet>1073</a>        };
-<a href=#1074 id=1074 data-nosnippet>1074</a>        <span class="kw">let </span>cold = build_cold_store(cold_path, keys, resume)<span class="question-mark">?</span>;
-<a href=#1075 id=1075 data-nosnippet>1075</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(manager) = manager
-<a href=#1076 id=1076 data-nosnippet>1076</a>            &amp;&amp; config.encryption.enabled
-<a href=#1077 id=1077 data-nosnippet>1077</a>        {
-<a href=#1078 id=1078 data-nosnippet>1078</a>            <span class="kw">crate</span>::db::rotation::install_pending_cold_generation(
-<a href=#1079 id=1079 data-nosnippet>1079</a>                manager,
-<a href=#1080 id=1080 data-nosnippet>1080</a>                <span class="kw-2">&amp;</span>config.encryption,
-<a href=#1081 id=1081 data-nosnippet>1081</a>                <span class="kw-2">&amp;</span>cold,
-<a href=#1082 id=1082 data-nosnippet>1082</a>            )<span class="question-mark">?</span>;
-<a href=#1083 id=1083 data-nosnippet>1083</a>        }
+<a href=#1074 id=1074 data-nosnippet>1074</a>        <span class="kw">let </span><span class="kw-2">mut </span>cold_keys = cold_keys(keys, resume);
+<a href=#1075 id=1075 data-nosnippet>1075</a>        <span class="kw">let </span><span class="kw-2">mut </span>key_change = resume.enable.is_some() || resume.disable.is_some();
+<a href=#1076 id=1076 data-nosnippet>1076</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(manager) = manager
+<a href=#1077 id=1077 data-nosnippet>1077</a>            &amp;&amp; config.encryption.enabled
+<a href=#1078 id=1078 data-nosnippet>1078</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(cold_keys) = <span class="kw-2">&amp;mut </span>cold_keys
+<a href=#1079 id=1079 data-nosnippet>1079</a>        {
+<a href=#1080 id=1080 data-nosnippet>1080</a>            cold_keys.next = <span class="kw">crate</span>::db::rotation::pending_cold_key(manager, <span class="kw-2">&amp;</span>config.encryption)<span class="question-mark">?</span>;
+<a href=#1081 id=1081 data-nosnippet>1081</a>            key_change |= cold_keys.next.is_some();
+<a href=#1082 id=1082 data-nosnippet>1082</a>        }
+<a href=#1083 id=1083 data-nosnippet>1083</a>        <span class="kw">let </span>cold = open_cold_store(cold_path, cold_keys.as_ref(), key_change)<span class="question-mark">?</span>;
 <a href=#1084 id=1084 data-nosnippet>1084</a>        <span class="comment">// The cold tier can hold ids that the snapshot and the WAL do not: a
 <a href=#1085 id=1085 data-nosnippet>1085</a>        // flush can be newer than the snapshot. A new version must not get one.
 <a href=#1086 id=1086 data-nosnippet>1086</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(highest) = cold.highest_version_sequence()<span class="question-mark">? </span>{
@@ -1088,7 +1088,7 @@
 <a href=#1088 id=1088 data-nosnippet>1088</a>        }
 <a href=#1089 id=1089 data-nosnippet>1089</a>        <span class="self">self</span>.historical
 <a href=#1090 id=1090 data-nosnippet>1090</a>            .write()
-<a href=#1091 id=1091 data-nosnippet>1091</a>            .set_tiered_storage(Arc::new(TieredStorage::new(
+<a href=#1091 id=1091 data-nosnippet>1091</a>            .set_tiered_storage(Arc::new(TieredStorage::over(
 <a href=#1092 id=1092 data-nosnippet>1092</a>                TieredStorageConfig::default(),
 <a href=#1093 id=1093 data-nosnippet>1093</a>                cold,
 <a href=#1094 id=1094 data-nosnippet>1094</a>            )));
@@ -1303,42 +1303,31 @@
 <a href=#1303 id=1303 data-nosnippet>1303</a>    }
 <a href=#1304 id=1304 data-nosnippet>1304</a>}
 <a href=#1305 id=1305 data-nosnippet>1305</a>
-<a href=#1306 id=1306 data-nosnippet>1306</a><span class="doccomment">/// Page cache of the cold tier file. The default of redb is 1 GB, which would
-<a href=#1307 id=1307 data-nosnippet>1307</a>/// give back the memory that a flush saves. The warm cache holds the decoded
-<a href=#1308 id=1308 data-nosnippet>1308</a>/// versions, so the pages need little.
-<a href=#1309 id=1309 data-nosnippet>1309</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#1310 id=1310 data-nosnippet>1310</a></span><span class="kw">const </span>COLD_PAGE_CACHE_BYTES: usize = <span class="number">64 </span>* <span class="number">1024 </span>* <span class="number">1024</span>;
-<a href=#1311 id=1311 data-nosnippet>1311</a>
-<a href=#1312 id=1312 data-nosnippet>1312</a><span class="doccomment">/// Builds the redb cold store under the right cipher.
-<a href=#1313 id=1313 data-nosnippet>1313</a>///
-<a href=#1314 id=1314 data-nosnippet>1314</a>/// - Encryption on: the manager's cold cipher, at the provisioned key version
-<a href=#1315 id=1315 data-nosnippet>1315</a>///   (Issue #3617 PR3).
-<a href=#1316 id=1316 data-nosnippet>1316</a>/// - Enable pending: the enable cold DEK, so the resume wrap pass output reads
-<a href=#1317 id=1317 data-nosnippet>1317</a>///   back in this open (Issue #3616 PR3).
-<a href=#1318 id=1318 data-nosnippet>1318</a>/// - Disable pending: the decrypt cold DEK at the recorded version, so the
-<a href=#1319 id=1319 data-nosnippet>1319</a>///   resume unwrap pass can decrypt (Issue #3616 PR4).
-<a href=#1320 id=1320 data-nosnippet>1320</a>/// - Else: plaintext.
-<a href=#1321 id=1321 data-nosnippet>1321</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#1322 id=1322 data-nosnippet>1322</a></span><span class="kw">fn </span>build_cold_store(
-<a href=#1323 id=1323 data-nosnippet>1323</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#1324 id=1324 data-nosnippet>1324</a>    keys: <span class="kw-2">&amp;</span>AtRestKeys,
-<a href=#1325 id=1325 data-nosnippet>1325</a>    resume: <span class="kw-2">&amp;</span>ResumeCiphers,
-<a href=#1326 id=1326 data-nosnippet>1326</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;RedbColdStorage&gt;&gt; {
-<a href=#1327 id=1327 data-nosnippet>1327</a>    <span class="kw">let </span>config = RedbConfig::new().cache_size_bytes(COLD_PAGE_CACHE_BYTES);
-<a href=#1328 id=1328 data-nosnippet>1328</a>    <span class="kw">let </span>cold = RedbColdStorage::new(path, config)<span class="question-mark">?</span>;
-<a href=#1329 id=1329 data-nosnippet>1329</a>    <span class="kw">let </span>cold = <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref </span>mgr) = keys.manager {
-<a href=#1330 id=1330 data-nosnippet>1330</a>        <span class="kw">let </span>cipher = Arc::clone(mgr.cold_cipher());
-<a href=#1331 id=1331 data-nosnippet>1331</a>        <span class="kw">match </span>keys.provisioned_key_version {
-<a href=#1332 id=1332 data-nosnippet>1332</a>            <span class="prelude-val">Some</span>(v) =&gt; cold.with_cipher_versioned(cipher, v),
-<a href=#1333 id=1333 data-nosnippet>1333</a>            <span class="prelude-val">None </span>=&gt; cold.with_cipher(cipher),
-<a href=#1334 id=1334 data-nosnippet>1334</a>        }
-<a href=#1335 id=1335 data-nosnippet>1335</a>    } <span class="kw">else if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref </span>e) = resume.enable {
-<a href=#1336 id=1336 data-nosnippet>1336</a>        cold.with_cipher_versioned(Arc::clone(<span class="kw-2">&amp;</span>e.cold), <span class="kw">crate</span>::db::rotation::ENABLE_KEY_VERSION)
-<a href=#1337 id=1337 data-nosnippet>1337</a>    } <span class="kw">else if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref </span>d) = resume.disable {
-<a href=#1338 id=1338 data-nosnippet>1338</a>        cold.with_cipher_versioned(Arc::clone(<span class="kw-2">&amp;</span>d.cold), d.version)
-<a href=#1339 id=1339 data-nosnippet>1339</a>    } <span class="kw">else </span>{
-<a href=#1340 id=1340 data-nosnippet>1340</a>        cold
-<a href=#1341 id=1341 data-nosnippet>1341</a>    };
-<a href=#1342 id=1342 data-nosnippet>1342</a>    <span class="prelude-val">Ok</span>(Arc::new(cold))
-<a href=#1343 id=1343 data-nosnippet>1343</a>}
+<a href=#1306 id=1306 data-nosnippet>1306</a><span class="doccomment">/// The keys to open the cold store with.
+<a href=#1307 id=1307 data-nosnippet>1307</a>///
+<a href=#1308 id=1308 data-nosnippet>1308</a>/// - Encryption on: the manager's cold cipher, at the provisioned key version
+<a href=#1309 id=1309 data-nosnippet>1309</a>///   (Issue #3617 PR3).
+<a href=#1310 id=1310 data-nosnippet>1310</a>/// - Enable pending: the enable cold DEK, so the resumed encrypt pass can read
+<a href=#1311 id=1311 data-nosnippet>1311</a>///   what the first one wrote (Issue #3616 PR3).
+<a href=#1312 id=1312 data-nosnippet>1312</a>/// - Disable pending: the decrypt cold DEK at the recorded version, so the
+<a href=#1313 id=1313 data-nosnippet>1313</a>///   resumed decrypt pass can read (Issue #3616 PR4).
+<a href=#1314 id=1314 data-nosnippet>1314</a>/// - Else: `None`, for plaintext.
+<a href=#1315 id=1315 data-nosnippet>1315</a></span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#1316 id=1316 data-nosnippet>1316</a></span><span class="kw">fn </span>cold_keys(keys: <span class="kw-2">&amp;</span>AtRestKeys, resume: <span class="kw-2">&amp;</span>ResumeCiphers) -&gt; <span class="prelude-ty">Option</span>&lt;ColdKeys&gt; {
+<a href=#1317 id=1317 data-nosnippet>1317</a>    <span class="kw">let </span>current = <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref </span>mgr) = keys.manager {
+<a href=#1318 id=1318 data-nosnippet>1318</a>        <span class="kw">let </span>version = keys
+<a href=#1319 id=1319 data-nosnippet>1319</a>            .provisioned_key_version
+<a href=#1320 id=1320 data-nosnippet>1320</a>            .unwrap_or(<span class="kw">crate</span>::db::rotation::ENABLE_KEY_VERSION);
+<a href=#1321 id=1321 data-nosnippet>1321</a>        (Arc::clone(mgr.cold_cipher()), version)
+<a href=#1322 id=1322 data-nosnippet>1322</a>    } <span class="kw">else if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref </span>e) = resume.enable {
+<a href=#1323 id=1323 data-nosnippet>1323</a>        (Arc::clone(<span class="kw-2">&amp;</span>e.cold), <span class="kw">crate</span>::db::rotation::ENABLE_KEY_VERSION)
+<a href=#1324 id=1324 data-nosnippet>1324</a>    } <span class="kw">else </span>{
+<a href=#1325 id=1325 data-nosnippet>1325</a>        <span class="kw">let </span>d = resume.disable.as_ref()<span class="question-mark">?</span>;
+<a href=#1326 id=1326 data-nosnippet>1326</a>        (Arc::clone(<span class="kw-2">&amp;</span>d.cold), d.version)
+<a href=#1327 id=1327 data-nosnippet>1327</a>    };
+<a href=#1328 id=1328 data-nosnippet>1328</a>    <span class="prelude-val">Some</span>(ColdKeys {
+<a href=#1329 id=1329 data-nosnippet>1329</a>        current,
+<a href=#1330 id=1330 data-nosnippet>1330</a>        next: <span class="prelude-val">None</span>,
+<a href=#1331 id=1331 data-nosnippet>1331</a>    })
+<a href=#1332 id=1332 data-nosnippet>1332</a>}
 </code></pre></div></section></main></body></html>

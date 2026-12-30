@@ -250,217 +250,219 @@
 <a href=#250 id=250 data-nosnippet>250</a>                    <span class="kw">break</span>;
 <a href=#251 id=251 data-nosnippet>251</a>                }
 <a href=#252 id=252 data-nosnippet>252</a>                <span class="self">self</span>.move_batch(<span class="kw-2">&amp;</span>tiered, batch, <span class="kw-2">&amp;mut </span>report)<span class="question-mark">?</span>;
-<a href=#253 id=253 data-nosnippet>253</a>            }
-<a href=#254 id=254 data-nosnippet>254</a>        }
-<a href=#255 id=255 data-nosnippet>255</a>        <span class="kw">let </span><span class="kw-2">mut </span>historical = <span class="self">self</span>.historical.write();
-<a href=#256 id=256 data-nosnippet>256</a>        historical.shrink_hot_tier();
-<a href=#257 id=257 data-nosnippet>257</a>        report.versions_in_memory = historical.hot_version_count();
-<a href=#258 id=258 data-nosnippet>258</a>        drop(historical);
-<a href=#259 id=259 data-nosnippet>259</a>        report.duration = start.elapsed();
-<a href=#260 id=260 data-nosnippet>260</a>        <span class="prelude-val">Ok</span>(report)
-<a href=#261 id=261 data-nosnippet>261</a>    }
-<a href=#262 id=262 data-nosnippet>262</a>
-<a href=#263 id=263 data-nosnippet>263</a>    <span class="doccomment">/// Make every version that is in memory now durable in the WAL.
-<a href=#264 id=264 data-nosnippet>264</a>    ///
-<a href=#265 id=265 data-nosnippet>265</a>    /// # Errors
+<a href=#253 id=253 data-nosnippet>253</a>                <span class="comment">// Between batches, so that a long flush leaves few files to read.
+<a href=#254 id=254 data-nosnippet>254</a>                </span>tiered.cold_storage().maintain(<span class="kw-2">&amp;</span>|| !stop())<span class="question-mark">?</span>;
+<a href=#255 id=255 data-nosnippet>255</a>            }
+<a href=#256 id=256 data-nosnippet>256</a>        }
+<a href=#257 id=257 data-nosnippet>257</a>        <span class="kw">let </span><span class="kw-2">mut </span>historical = <span class="self">self</span>.historical.write();
+<a href=#258 id=258 data-nosnippet>258</a>        historical.shrink_hot_tier();
+<a href=#259 id=259 data-nosnippet>259</a>        report.versions_in_memory = historical.hot_version_count();
+<a href=#260 id=260 data-nosnippet>260</a>        drop(historical);
+<a href=#261 id=261 data-nosnippet>261</a>        report.duration = start.elapsed();
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="prelude-val">Ok</span>(report)
+<a href=#263 id=263 data-nosnippet>263</a>    }
+<a href=#264 id=264 data-nosnippet>264</a>
+<a href=#265 id=265 data-nosnippet>265</a>    <span class="doccomment">/// Make every version that is in memory now durable in the WAL.
 <a href=#266 id=266 data-nosnippet>266</a>    ///
-<a href=#267 id=267 data-nosnippet>267</a>    /// Returns an error if the WAL cannot sync, or if a commit failed after its
-<a href=#268 id=268 data-nosnippet>268</a>    /// writes were applied. The cold tier must not get the writes of such a
-<a href=#269 id=269 data-nosnippet>269</a>    /// commit.
-<a href=#270 id=270 data-nosnippet>270</a>    </span><span class="kw">fn </span>settle_commits(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#271 id=271 data-nosnippet>271</a>        <span class="kw">let </span>frontier = <span class="self">self</span>.wal.current_lsn().<span class="number">0</span>;
-<a href=#272 id=272 data-nosnippet>272</a>        <span class="self">self</span>.wal.flush_durable()<span class="question-mark">?</span>;
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="kw">let </span>deadline = Instant::now() + <span class="self">self</span>.settle_timeout;
-<a href=#274 id=274 data-nosnippet>274</a>        <span class="kw">while </span><span class="self">self</span>.in_flight.min().is_some_and(|lsn| lsn &lt; frontier) {
-<a href=#275 id=275 data-nosnippet>275</a>            <span class="kw">if </span>Instant::now() &gt;= deadline {
-<a href=#276 id=276 data-nosnippet>276</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::WalError {
-<a href=#277 id=277 data-nosnippet>277</a>                    reason: <span class="string">"cannot flush history: a commit did not end in time; \
-<a href=#278 id=278 data-nosnippet>278</a>                             no version was moved"
-<a href=#279 id=279 data-nosnippet>279</a>                        </span>.to_string(),
-<a href=#280 id=280 data-nosnippet>280</a>                }
-<a href=#281 id=281 data-nosnippet>281</a>                .into());
-<a href=#282 id=282 data-nosnippet>282</a>            }
-<a href=#283 id=283 data-nosnippet>283</a>            std::thread::sleep(Duration::from_millis(<span class="number">1</span>));
-<a href=#284 id=284 data-nosnippet>284</a>        }
-<a href=#285 id=285 data-nosnippet>285</a>        <span class="self">self</span>.in_flight.check_not_diverged(<span class="string">"flush history"</span>)
-<a href=#286 id=286 data-nosnippet>286</a>    }
-<a href=#287 id=287 data-nosnippet>287</a>
-<a href=#288 id=288 data-nosnippet>288</a>    <span class="kw">fn </span>move_batch(
-<a href=#289 id=289 data-nosnippet>289</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#290 id=290 data-nosnippet>290</a>        tiered: <span class="kw-2">&amp;</span>TieredStorage,
-<a href=#291 id=291 data-nosnippet>291</a>        batch: <span class="kw-2">&amp;</span>[<span class="kw">crate</span>::storage::historical::FlushCandidate],
-<a href=#292 id=292 data-nosnippet>292</a>        report: <span class="kw-2">&amp;mut </span>HistoryFlushReport,
-<a href=#293 id=293 data-nosnippet>293</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#294 id=294 data-nosnippet>294</a>        <span class="kw">let </span>(nodes, edges) = <span class="self">self</span>.historical.read().copy_for_flush(batch);
-<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">if </span>nodes.is_empty() &amp;&amp; edges.is_empty() {
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#297 id=297 data-nosnippet>297</a>        }
-<a href=#298 id=298 data-nosnippet>298</a>        tiered.cold_storage().store_batch(<span class="kw-2">&amp;</span>nodes, <span class="kw-2">&amp;</span>edges)<span class="question-mark">?</span>;
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">let </span>(moved_nodes, moved_edges, bytes) =
-<a href=#300 id=300 data-nosnippet>300</a>            <span class="self">self</span>.historical.write().finish_flush(<span class="kw-2">&amp;</span>nodes, <span class="kw-2">&amp;</span>edges);
-<a href=#301 id=301 data-nosnippet>301</a>        report.node_versions_moved += moved_nodes;
-<a href=#302 id=302 data-nosnippet>302</a>        report.edge_versions_moved += moved_edges;
-<a href=#303 id=303 data-nosnippet>303</a>        report.bytes_moved += bytes;
-<a href=#304 id=304 data-nosnippet>304</a>        <span class="prelude-val">Ok</span>(())
-<a href=#305 id=305 data-nosnippet>305</a>    }
-<a href=#306 id=306 data-nosnippet>306</a>}
-<a href=#307 id=307 data-nosnippet>307</a>
-<a href=#308 id=308 data-nosnippet>308</a><span class="kw">fn </span>cold_storage_is_off() -&gt; Error {
-<a href=#309 id=309 data-nosnippet>309</a>    Error::FailedPrecondition(
-<a href=#310 id=310 data-nosnippet>310</a>        <span class="string">"cannot flush history: cold storage is off. Set `historical.enable_cold_storage` and \
-<a href=#311 id=311 data-nosnippet>311</a>         `historical.cold_storage_path` in the configuration and open the database again"
-<a href=#312 id=312 data-nosnippet>312</a>            </span>.to_string(),
-<a href=#313 id=313 data-nosnippet>313</a>    )
-<a href=#314 id=314 data-nosnippet>314</a>}
-<a href=#315 id=315 data-nosnippet>315</a>
-<a href=#316 id=316 data-nosnippet>316</a><span class="doccomment">/// The flusher of a database, and its background worker if it has one.
-<a href=#317 id=317 data-nosnippet>317</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>HistoryFlush {
-<a href=#318 id=318 data-nosnippet>318</a>    flusher: Arc&lt;HistoryFlusher&gt;,
-<a href=#319 id=319 data-nosnippet>319</a>    worker: <span class="prelude-ty">Option</span>&lt;MigrationService&gt;,
-<a href=#320 id=320 data-nosnippet>320</a>}
-<a href=#321 id=321 data-nosnippet>321</a>
-<a href=#322 id=322 data-nosnippet>322</a><span class="kw">impl </span>HistoryFlush {
-<a href=#323 id=323 data-nosnippet>323</a>    <span class="doccomment">/// Stop the background worker. A running batch ends first.
-<a href=#324 id=324 data-nosnippet>324</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>stop_worker(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(worker) = <span class="kw-2">&amp;</span><span class="self">self</span>.worker {
-<a href=#326 id=326 data-nosnippet>326</a>            worker.stop();
-<a href=#327 id=327 data-nosnippet>327</a>        }
-<a href=#328 id=328 data-nosnippet>328</a>    }
-<a href=#329 id=329 data-nosnippet>329</a>}
-<a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a><span class="kw">impl </span>AletheiaDB {
-<a href=#332 id=332 data-nosnippet>332</a>    <span class="doccomment">/// Move old versions of nodes and edges from memory to disk now.
-<a href=#333 id=333 data-nosnippet>333</a>    ///
-<a href=#334 id=334 data-nosnippet>334</a>    /// This moves every version except the current version of each node and edge.
-<a href=#335 id=335 data-nosnippet>335</a>    /// Reads give the same results as before. A read of a moved version is
-<a href=#336 id=336 data-nosnippet>336</a>    /// slower: it reads the disk, or a small cache in memory.
-<a href=#337 id=337 data-nosnippet>337</a>    ///
-<a href=#338 id=338 data-nosnippet>338</a>    /// Use it after a bulk import. The background worker goes by the time a
-<a href=#339 id=339 data-nosnippet>339</a>    /// version was recorded, so to the worker all of the imported history is new.
-<a href=#340 id=340 data-nosnippet>340</a>    /// Call [`persist_indexes`](Self::persist_indexes) after it, or close the
-<a href=#341 id=341 data-nosnippet>341</a>    /// database, so that the next open does not load the moved versions into
-<a href=#342 id=342 data-nosnippet>342</a>    /// memory again.
-<a href=#343 id=343 data-nosnippet>343</a>    ///
-<a href=#344 id=344 data-nosnippet>344</a>    /// To choose which versions move, use
-<a href=#345 id=345 data-nosnippet>345</a>    /// [`flush_history_with`](Self::flush_history_with). To let the database do it
-<a href=#346 id=346 data-nosnippet>346</a>    /// in the background, see [`HistoricalConfig`].
-<a href=#347 id=347 data-nosnippet>347</a>    ///
-<a href=#348 id=348 data-nosnippet>348</a>    /// Other threads can read and write during a flush.
+<a href=#267 id=267 data-nosnippet>267</a>    /// # Errors
+<a href=#268 id=268 data-nosnippet>268</a>    ///
+<a href=#269 id=269 data-nosnippet>269</a>    /// Returns an error if the WAL cannot sync, or if a commit failed after its
+<a href=#270 id=270 data-nosnippet>270</a>    /// writes were applied. The cold tier must not get the writes of such a
+<a href=#271 id=271 data-nosnippet>271</a>    /// commit.
+<a href=#272 id=272 data-nosnippet>272</a>    </span><span class="kw">fn </span>settle_commits(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#273 id=273 data-nosnippet>273</a>        <span class="kw">let </span>frontier = <span class="self">self</span>.wal.current_lsn().<span class="number">0</span>;
+<a href=#274 id=274 data-nosnippet>274</a>        <span class="self">self</span>.wal.flush_durable()<span class="question-mark">?</span>;
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">let </span>deadline = Instant::now() + <span class="self">self</span>.settle_timeout;
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">while </span><span class="self">self</span>.in_flight.min().is_some_and(|lsn| lsn &lt; frontier) {
+<a href=#277 id=277 data-nosnippet>277</a>            <span class="kw">if </span>Instant::now() &gt;= deadline {
+<a href=#278 id=278 data-nosnippet>278</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::WalError {
+<a href=#279 id=279 data-nosnippet>279</a>                    reason: <span class="string">"cannot flush history: a commit did not end in time; \
+<a href=#280 id=280 data-nosnippet>280</a>                             no version was moved"
+<a href=#281 id=281 data-nosnippet>281</a>                        </span>.to_string(),
+<a href=#282 id=282 data-nosnippet>282</a>                }
+<a href=#283 id=283 data-nosnippet>283</a>                .into());
+<a href=#284 id=284 data-nosnippet>284</a>            }
+<a href=#285 id=285 data-nosnippet>285</a>            std::thread::sleep(Duration::from_millis(<span class="number">1</span>));
+<a href=#286 id=286 data-nosnippet>286</a>        }
+<a href=#287 id=287 data-nosnippet>287</a>        <span class="self">self</span>.in_flight.check_not_diverged(<span class="string">"flush history"</span>)
+<a href=#288 id=288 data-nosnippet>288</a>    }
+<a href=#289 id=289 data-nosnippet>289</a>
+<a href=#290 id=290 data-nosnippet>290</a>    <span class="kw">fn </span>move_batch(
+<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#292 id=292 data-nosnippet>292</a>        tiered: <span class="kw-2">&amp;</span>TieredStorage,
+<a href=#293 id=293 data-nosnippet>293</a>        batch: <span class="kw-2">&amp;</span>[<span class="kw">crate</span>::storage::historical::FlushCandidate],
+<a href=#294 id=294 data-nosnippet>294</a>        report: <span class="kw-2">&amp;mut </span>HistoryFlushReport,
+<a href=#295 id=295 data-nosnippet>295</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">let </span>(nodes, edges) = <span class="self">self</span>.historical.read().copy_for_flush(batch);
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">if </span>nodes.is_empty() &amp;&amp; edges.is_empty() {
+<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#299 id=299 data-nosnippet>299</a>        }
+<a href=#300 id=300 data-nosnippet>300</a>        tiered.cold_storage().store_batch(<span class="kw-2">&amp;</span>nodes, <span class="kw-2">&amp;</span>edges)<span class="question-mark">?</span>;
+<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">let </span>(moved_nodes, moved_edges, bytes) =
+<a href=#302 id=302 data-nosnippet>302</a>            <span class="self">self</span>.historical.write().finish_flush(<span class="kw-2">&amp;</span>nodes, <span class="kw-2">&amp;</span>edges);
+<a href=#303 id=303 data-nosnippet>303</a>        report.node_versions_moved += moved_nodes;
+<a href=#304 id=304 data-nosnippet>304</a>        report.edge_versions_moved += moved_edges;
+<a href=#305 id=305 data-nosnippet>305</a>        report.bytes_moved += bytes;
+<a href=#306 id=306 data-nosnippet>306</a>        <span class="prelude-val">Ok</span>(())
+<a href=#307 id=307 data-nosnippet>307</a>    }
+<a href=#308 id=308 data-nosnippet>308</a>}
+<a href=#309 id=309 data-nosnippet>309</a>
+<a href=#310 id=310 data-nosnippet>310</a><span class="kw">fn </span>cold_storage_is_off() -&gt; Error {
+<a href=#311 id=311 data-nosnippet>311</a>    Error::FailedPrecondition(
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="string">"cannot flush history: cold storage is off. Set `historical.enable_cold_storage` and \
+<a href=#313 id=313 data-nosnippet>313</a>         `historical.cold_storage_path` in the configuration and open the database again"
+<a href=#314 id=314 data-nosnippet>314</a>            </span>.to_string(),
+<a href=#315 id=315 data-nosnippet>315</a>    )
+<a href=#316 id=316 data-nosnippet>316</a>}
+<a href=#317 id=317 data-nosnippet>317</a>
+<a href=#318 id=318 data-nosnippet>318</a><span class="doccomment">/// The flusher of a database, and its background worker if it has one.
+<a href=#319 id=319 data-nosnippet>319</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>HistoryFlush {
+<a href=#320 id=320 data-nosnippet>320</a>    flusher: Arc&lt;HistoryFlusher&gt;,
+<a href=#321 id=321 data-nosnippet>321</a>    worker: <span class="prelude-ty">Option</span>&lt;MigrationService&gt;,
+<a href=#322 id=322 data-nosnippet>322</a>}
+<a href=#323 id=323 data-nosnippet>323</a>
+<a href=#324 id=324 data-nosnippet>324</a><span class="kw">impl </span>HistoryFlush {
+<a href=#325 id=325 data-nosnippet>325</a>    <span class="doccomment">/// Stop the background worker. A running batch ends first.
+<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>stop_worker(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(worker) = <span class="kw-2">&amp;</span><span class="self">self</span>.worker {
+<a href=#328 id=328 data-nosnippet>328</a>            worker.stop();
+<a href=#329 id=329 data-nosnippet>329</a>        }
+<a href=#330 id=330 data-nosnippet>330</a>    }
+<a href=#331 id=331 data-nosnippet>331</a>}
+<a href=#332 id=332 data-nosnippet>332</a>
+<a href=#333 id=333 data-nosnippet>333</a><span class="kw">impl </span>AletheiaDB {
+<a href=#334 id=334 data-nosnippet>334</a>    <span class="doccomment">/// Move old versions of nodes and edges from memory to disk now.
+<a href=#335 id=335 data-nosnippet>335</a>    ///
+<a href=#336 id=336 data-nosnippet>336</a>    /// This moves every version except the current version of each node and edge.
+<a href=#337 id=337 data-nosnippet>337</a>    /// Reads give the same results as before. A read of a moved version is
+<a href=#338 id=338 data-nosnippet>338</a>    /// slower: it reads the disk, or a small cache in memory.
+<a href=#339 id=339 data-nosnippet>339</a>    ///
+<a href=#340 id=340 data-nosnippet>340</a>    /// Use it after a bulk import. The background worker goes by the time a
+<a href=#341 id=341 data-nosnippet>341</a>    /// version was recorded, so to the worker all of the imported history is new.
+<a href=#342 id=342 data-nosnippet>342</a>    /// Call [`persist_indexes`](Self::persist_indexes) after it, or close the
+<a href=#343 id=343 data-nosnippet>343</a>    /// database, so that the next open does not load the moved versions into
+<a href=#344 id=344 data-nosnippet>344</a>    /// memory again.
+<a href=#345 id=345 data-nosnippet>345</a>    ///
+<a href=#346 id=346 data-nosnippet>346</a>    /// To choose which versions move, use
+<a href=#347 id=347 data-nosnippet>347</a>    /// [`flush_history_with`](Self::flush_history_with). To let the database do it
+<a href=#348 id=348 data-nosnippet>348</a>    /// in the background, see [`HistoricalConfig`].
 <a href=#349 id=349 data-nosnippet>349</a>    ///
-<a href=#350 id=350 data-nosnippet>350</a>    /// # Errors
+<a href=#350 id=350 data-nosnippet>350</a>    /// Other threads can read and write during a flush.
 <a href=#351 id=351 data-nosnippet>351</a>    ///
-<a href=#352 id=352 data-nosnippet>352</a>    /// - [`Error::FailedPrecondition`] if cold storage is off, or if a failed
-<a href=#353 id=353 data-nosnippet>353</a>    ///   commit left its writes in memory (reopen the database)
-<a href=#354 id=354 data-nosnippet>354</a>    /// - an I/O error of the WAL or the cold tier. The versions that were not
-<a href=#355 id=355 data-nosnippet>355</a>    ///   moved are still in memory, so no history is lost.
-<a href=#356 id=356 data-nosnippet>356</a>    ///
-<a href=#357 id=357 data-nosnippet>357</a>    /// # Example
+<a href=#352 id=352 data-nosnippet>352</a>    /// # Errors
+<a href=#353 id=353 data-nosnippet>353</a>    ///
+<a href=#354 id=354 data-nosnippet>354</a>    /// - [`Error::FailedPrecondition`] if cold storage is off, or if a failed
+<a href=#355 id=355 data-nosnippet>355</a>    ///   commit left its writes in memory (reopen the database)
+<a href=#356 id=356 data-nosnippet>356</a>    /// - an I/O error of the WAL or the cold tier. The versions that were not
+<a href=#357 id=357 data-nosnippet>357</a>    ///   moved are still in memory, so no history is lost.
 <a href=#358 id=358 data-nosnippet>358</a>    ///
-<a href=#359 id=359 data-nosnippet>359</a>    /// ```
-<a href=#360 id=360 data-nosnippet>360</a>    /// # use aletheiadb::{AletheiaDB, WriteOps, PropertyMapBuilder};
-<a href=#361 id=361 data-nosnippet>361</a>    /// # use aletheiadb::config::durable_config_for_data_dir;
-<a href=#362 id=362 data-nosnippet>362</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
-<a href=#363 id=363 data-nosnippet>363</a>    /// # let dir = tempfile::tempdir()?;
-<a href=#364 id=364 data-nosnippet>364</a>    /// let mut config = durable_config_for_data_dir(dir.path());
-<a href=#365 id=365 data-nosnippet>365</a>    /// config.historical.enable_cold_storage_in(dir.path());
-<a href=#366 id=366 data-nosnippet>366</a>    /// let db = AletheiaDB::with_unified_config(config)?;
-<a href=#367 id=367 data-nosnippet>367</a>    ///
-<a href=#368 id=368 data-nosnippet>368</a>    /// let file = db.create_node("File", PropertyMapBuilder::new().insert("rev", 1).build())?;
-<a href=#369 id=369 data-nosnippet>369</a>    /// for rev in 2..=100 {
-<a href=#370 id=370 data-nosnippet>370</a>    ///     let properties = PropertyMapBuilder::new().insert("rev", rev).build();
-<a href=#371 id=371 data-nosnippet>371</a>    ///     db.write(|tx| tx.update_node(file, properties))?;
-<a href=#372 id=372 data-nosnippet>372</a>    /// }
-<a href=#373 id=373 data-nosnippet>373</a>    ///
-<a href=#374 id=374 data-nosnippet>374</a>    /// let report = db.flush_history()?;
-<a href=#375 id=375 data-nosnippet>375</a>    /// assert_eq!(report.versions_in_memory, 1);
-<a href=#376 id=376 data-nosnippet>376</a>    /// assert_eq!(db.get_node_history(file)?.versions.len(), 100);
-<a href=#377 id=377 data-nosnippet>377</a>    /// # Ok(())
-<a href=#378 id=378 data-nosnippet>378</a>    /// # }
-<a href=#379 id=379 data-nosnippet>379</a>    /// ```
-<a href=#380 id=380 data-nosnippet>380</a>    </span><span class="kw">pub fn </span>flush_history(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;HistoryFlushReport&gt; {
-<a href=#381 id=381 data-nosnippet>381</a>        <span class="self">self</span>.flush_history_with(<span class="kw-2">&amp;</span>HistoryFlushOptions::default())
-<a href=#382 id=382 data-nosnippet>382</a>    }
-<a href=#383 id=383 data-nosnippet>383</a>
-<a href=#384 id=384 data-nosnippet>384</a>    <span class="doccomment">/// [`flush_history`](Self::flush_history) for the versions that `options`
-<a href=#385 id=385 data-nosnippet>385</a>    /// select.
-<a href=#386 id=386 data-nosnippet>386</a>    ///
-<a href=#387 id=387 data-nosnippet>387</a>    /// # Errors
+<a href=#359 id=359 data-nosnippet>359</a>    /// # Example
+<a href=#360 id=360 data-nosnippet>360</a>    ///
+<a href=#361 id=361 data-nosnippet>361</a>    /// ```
+<a href=#362 id=362 data-nosnippet>362</a>    /// # use aletheiadb::{AletheiaDB, WriteOps, PropertyMapBuilder};
+<a href=#363 id=363 data-nosnippet>363</a>    /// # use aletheiadb::config::durable_config_for_data_dir;
+<a href=#364 id=364 data-nosnippet>364</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+<a href=#365 id=365 data-nosnippet>365</a>    /// # let dir = tempfile::tempdir()?;
+<a href=#366 id=366 data-nosnippet>366</a>    /// let mut config = durable_config_for_data_dir(dir.path());
+<a href=#367 id=367 data-nosnippet>367</a>    /// config.historical.enable_cold_storage_in(dir.path());
+<a href=#368 id=368 data-nosnippet>368</a>    /// let db = AletheiaDB::with_unified_config(config)?;
+<a href=#369 id=369 data-nosnippet>369</a>    ///
+<a href=#370 id=370 data-nosnippet>370</a>    /// let file = db.create_node("File", PropertyMapBuilder::new().insert("rev", 1).build())?;
+<a href=#371 id=371 data-nosnippet>371</a>    /// for rev in 2..=100 {
+<a href=#372 id=372 data-nosnippet>372</a>    ///     let properties = PropertyMapBuilder::new().insert("rev", rev).build();
+<a href=#373 id=373 data-nosnippet>373</a>    ///     db.write(|tx| tx.update_node(file, properties))?;
+<a href=#374 id=374 data-nosnippet>374</a>    /// }
+<a href=#375 id=375 data-nosnippet>375</a>    ///
+<a href=#376 id=376 data-nosnippet>376</a>    /// let report = db.flush_history()?;
+<a href=#377 id=377 data-nosnippet>377</a>    /// assert_eq!(report.versions_in_memory, 1);
+<a href=#378 id=378 data-nosnippet>378</a>    /// assert_eq!(db.get_node_history(file)?.versions.len(), 100);
+<a href=#379 id=379 data-nosnippet>379</a>    /// # Ok(())
+<a href=#380 id=380 data-nosnippet>380</a>    /// # }
+<a href=#381 id=381 data-nosnippet>381</a>    /// ```
+<a href=#382 id=382 data-nosnippet>382</a>    </span><span class="kw">pub fn </span>flush_history(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;HistoryFlushReport&gt; {
+<a href=#383 id=383 data-nosnippet>383</a>        <span class="self">self</span>.flush_history_with(<span class="kw-2">&amp;</span>HistoryFlushOptions::default())
+<a href=#384 id=384 data-nosnippet>384</a>    }
+<a href=#385 id=385 data-nosnippet>385</a>
+<a href=#386 id=386 data-nosnippet>386</a>    <span class="doccomment">/// [`flush_history`](Self::flush_history) for the versions that `options`
+<a href=#387 id=387 data-nosnippet>387</a>    /// select.
 <a href=#388 id=388 data-nosnippet>388</a>    ///
-<a href=#389 id=389 data-nosnippet>389</a>    /// The same as [`flush_history`](Self::flush_history).
-<a href=#390 id=390 data-nosnippet>390</a>    </span><span class="kw">pub fn </span>flush_history_with(<span class="kw-2">&amp;</span><span class="self">self</span>, options: <span class="kw-2">&amp;</span>HistoryFlushOptions) -&gt; <span class="prelude-ty">Result</span>&lt;HistoryFlushReport&gt; {
-<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>flush = <span class="self">self
-<a href=#392 id=392 data-nosnippet>392</a>            </span>.history_flush
-<a href=#393 id=393 data-nosnippet>393</a>            .as_ref()
-<a href=#394 id=394 data-nosnippet>394</a>            .ok_or_else(cold_storage_is_off)<span class="question-mark">?</span>;
-<a href=#395 id=395 data-nosnippet>395</a>        flush.flusher.run(<span class="kw-2">&amp;</span>options.rules(time::now()), || <span class="bool-val">false</span>)
-<a href=#396 id=396 data-nosnippet>396</a>    }
-<a href=#397 id=397 data-nosnippet>397</a>
-<a href=#398 id=398 data-nosnippet>398</a>    <span class="doccomment">/// Totals of the history flushes since this database was opened, or `None`
-<a href=#399 id=399 data-nosnippet>399</a>    /// if cold storage is off.
-<a href=#400 id=400 data-nosnippet>400</a>    </span><span class="attr">#[must_use]
-<a href=#401 id=401 data-nosnippet>401</a>    </span><span class="kw">pub fn </span>history_flush_stats(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;HistoryFlushStats&gt; {
-<a href=#402 id=402 data-nosnippet>402</a>        <span class="kw">let </span>flush = <span class="self">self</span>.history_flush.as_ref()<span class="question-mark">?</span>;
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="kw">let </span>totals = <span class="kw-2">&amp;</span>flush.flusher.totals;
-<a href=#404 id=404 data-nosnippet>404</a>        <span class="prelude-val">Some</span>(HistoryFlushStats {
-<a href=#405 id=405 data-nosnippet>405</a>            automatic: flush
-<a href=#406 id=406 data-nosnippet>406</a>                .worker
-<a href=#407 id=407 data-nosnippet>407</a>                .as_ref()
-<a href=#408 id=408 data-nosnippet>408</a>                .is_some_and(MigrationService::is_running),
-<a href=#409 id=409 data-nosnippet>409</a>            flushes: totals.flushes.load(Ordering::Relaxed),
-<a href=#410 id=410 data-nosnippet>410</a>            versions_moved: totals.versions_moved.load(Ordering::Relaxed),
-<a href=#411 id=411 data-nosnippet>411</a>            bytes_moved: totals.bytes_moved.load(Ordering::Relaxed),
-<a href=#412 id=412 data-nosnippet>412</a>            failures: totals.failures.load(Ordering::Relaxed),
-<a href=#413 id=413 data-nosnippet>413</a>            last_error: totals.last_error.lock().clone(),
-<a href=#414 id=414 data-nosnippet>414</a>        })
-<a href=#415 id=415 data-nosnippet>415</a>    }
-<a href=#416 id=416 data-nosnippet>416</a>
-<a href=#417 id=417 data-nosnippet>417</a>    <span class="doccomment">/// Create the flusher, and start its worker if the configuration asks for
-<a href=#418 id=418 data-nosnippet>418</a>    /// one. Call it as the last step of the open: the worker must not see
-<a href=#419 id=419 data-nosnippet>419</a>    /// history that is still loading.
-<a href=#420 id=420 data-nosnippet>420</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>start_history_flush(<span class="kw-2">&amp;mut </span><span class="self">self</span>, config: <span class="kw-2">&amp;</span>HistoricalConfig) {
-<a href=#421 id=421 data-nosnippet>421</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(tiered) = <span class="self">self</span>.historical.read().tiered_storage_arc() <span class="kw">else </span>{
-<a href=#422 id=422 data-nosnippet>422</a>            <span class="kw">return</span>;
-<a href=#423 id=423 data-nosnippet>423</a>        };
-<a href=#424 id=424 data-nosnippet>424</a>        <span class="kw">let </span>flusher = Arc::new(HistoryFlusher::new(<span class="self">self</span>, config));
-<a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">let </span>worker = config.auto_flush.then(|| {
-<a href=#426 id=426 data-nosnippet>426</a>            <span class="comment">// The pass applies the other settings: see `automatic_rules`.
-<a href=#427 id=427 data-nosnippet>427</a>            </span><span class="kw">let </span>policy = MigrationPolicy {
-<a href=#428 id=428 data-nosnippet>428</a>                run_interval: config.flush_interval,
-<a href=#429 id=429 data-nosnippet>429</a>                ..MigrationPolicy::default()
-<a href=#430 id=430 data-nosnippet>430</a>            };
-<a href=#431 id=431 data-nosnippet>431</a>            <span class="kw">let </span>(flusher, config) = (Arc::clone(<span class="kw-2">&amp;</span>flusher), config.clone());
-<a href=#432 id=432 data-nosnippet>432</a>            <span class="kw">let </span>pass: MigrationPass = Arc::new(<span class="kw">move </span>|running: <span class="kw-2">&amp;</span>AtomicBool| {
-<a href=#433 id=433 data-nosnippet>433</a>                <span class="kw">let </span>rules = automatic_rules(<span class="kw-2">&amp;</span>config, time::now());
-<a href=#434 id=434 data-nosnippet>434</a>                <span class="kw">let </span>stopped = || !running.load(Ordering::SeqCst);
-<a href=#435 id=435 data-nosnippet>435</a>                <span class="kw">if let </span><span class="prelude-val">Err</span>(_error) = flusher.run(<span class="kw-2">&amp;</span>rules, stopped) {
-<a href=#436 id=436 data-nosnippet>436</a>                    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
-<a href=#437 id=437 data-nosnippet>437</a>                    </span><span class="macro">tracing::warn!</span>(error = %_error, <span class="string">"automatic history flush failed; will retry"</span>);
-<a href=#438 id=438 data-nosnippet>438</a>                }
-<a href=#439 id=439 data-nosnippet>439</a>            });
-<a href=#440 id=440 data-nosnippet>440</a>            <span class="kw">let </span>service = MigrationService::new(tiered.cold_storage_arc(), policy).with_pass(pass);
-<a href=#441 id=441 data-nosnippet>441</a>            service.start();
-<a href=#442 id=442 data-nosnippet>442</a>            service
-<a href=#443 id=443 data-nosnippet>443</a>        });
-<a href=#444 id=444 data-nosnippet>444</a>        <span class="self">self</span>.history_flush = <span class="prelude-val">Some</span>(HistoryFlush { flusher, worker });
-<a href=#445 id=445 data-nosnippet>445</a>    }
-<a href=#446 id=446 data-nosnippet>446</a>
-<a href=#447 id=447 data-nosnippet>447</a>    <span class="doccomment">/// Hold off history flushes while the cold tier changes its keys.
-<a href=#448 id=448 data-nosnippet>448</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>pause_history_flush(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;MutexGuard&lt;<span class="lifetime">'_</span>, ()&gt;&gt; {
-<a href=#449 id=449 data-nosnippet>449</a>        <span class="self">self</span>.history_flush
-<a href=#450 id=450 data-nosnippet>450</a>            .as_ref()
-<a href=#451 id=451 data-nosnippet>451</a>            .map(|flush| flush.flusher.pass_lock.lock())
-<a href=#452 id=452 data-nosnippet>452</a>    }
-<a href=#453 id=453 data-nosnippet>453</a>
-<a href=#454 id=454 data-nosnippet>454</a>    <span class="doccomment">/// Stop the worker and close the cold tier file, as the end of the process
-<a href=#455 id=455 data-nosnippet>455</a>    /// does. For [`Self::simulate_crash`].
-<a href=#456 id=456 data-nosnippet>456</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>close_cold_tier_for_crash_test(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(flush) = <span class="kw-2">&amp;</span><span class="self">self</span>.history_flush {
-<a href=#458 id=458 data-nosnippet>458</a>            flush.stop_worker();
-<a href=#459 id=459 data-nosnippet>459</a>        }
-<a href=#460 id=460 data-nosnippet>460</a>        <span class="self">self</span>.historical.write().detach_tiered_storage();
-<a href=#461 id=461 data-nosnippet>461</a>    }
-<a href=#462 id=462 data-nosnippet>462</a>}
-<a href=#463 id=463 data-nosnippet>463</a>
-<a href=#464 id=464 data-nosnippet>464</a><span class="attr">#[cfg(test)]
-<a href=#465 id=465 data-nosnippet>465</a></span><span class="kw">mod </span>tests;
+<a href=#389 id=389 data-nosnippet>389</a>    /// # Errors
+<a href=#390 id=390 data-nosnippet>390</a>    ///
+<a href=#391 id=391 data-nosnippet>391</a>    /// The same as [`flush_history`](Self::flush_history).
+<a href=#392 id=392 data-nosnippet>392</a>    </span><span class="kw">pub fn </span>flush_history_with(<span class="kw-2">&amp;</span><span class="self">self</span>, options: <span class="kw-2">&amp;</span>HistoryFlushOptions) -&gt; <span class="prelude-ty">Result</span>&lt;HistoryFlushReport&gt; {
+<a href=#393 id=393 data-nosnippet>393</a>        <span class="kw">let </span>flush = <span class="self">self
+<a href=#394 id=394 data-nosnippet>394</a>            </span>.history_flush
+<a href=#395 id=395 data-nosnippet>395</a>            .as_ref()
+<a href=#396 id=396 data-nosnippet>396</a>            .ok_or_else(cold_storage_is_off)<span class="question-mark">?</span>;
+<a href=#397 id=397 data-nosnippet>397</a>        flush.flusher.run(<span class="kw-2">&amp;</span>options.rules(time::now()), || <span class="bool-val">false</span>)
+<a href=#398 id=398 data-nosnippet>398</a>    }
+<a href=#399 id=399 data-nosnippet>399</a>
+<a href=#400 id=400 data-nosnippet>400</a>    <span class="doccomment">/// Totals of the history flushes since this database was opened, or `None`
+<a href=#401 id=401 data-nosnippet>401</a>    /// if cold storage is off.
+<a href=#402 id=402 data-nosnippet>402</a>    </span><span class="attr">#[must_use]
+<a href=#403 id=403 data-nosnippet>403</a>    </span><span class="kw">pub fn </span>history_flush_stats(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;HistoryFlushStats&gt; {
+<a href=#404 id=404 data-nosnippet>404</a>        <span class="kw">let </span>flush = <span class="self">self</span>.history_flush.as_ref()<span class="question-mark">?</span>;
+<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span>totals = <span class="kw-2">&amp;</span>flush.flusher.totals;
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="prelude-val">Some</span>(HistoryFlushStats {
+<a href=#407 id=407 data-nosnippet>407</a>            automatic: flush
+<a href=#408 id=408 data-nosnippet>408</a>                .worker
+<a href=#409 id=409 data-nosnippet>409</a>                .as_ref()
+<a href=#410 id=410 data-nosnippet>410</a>                .is_some_and(MigrationService::is_running),
+<a href=#411 id=411 data-nosnippet>411</a>            flushes: totals.flushes.load(Ordering::Relaxed),
+<a href=#412 id=412 data-nosnippet>412</a>            versions_moved: totals.versions_moved.load(Ordering::Relaxed),
+<a href=#413 id=413 data-nosnippet>413</a>            bytes_moved: totals.bytes_moved.load(Ordering::Relaxed),
+<a href=#414 id=414 data-nosnippet>414</a>            failures: totals.failures.load(Ordering::Relaxed),
+<a href=#415 id=415 data-nosnippet>415</a>            last_error: totals.last_error.lock().clone(),
+<a href=#416 id=416 data-nosnippet>416</a>        })
+<a href=#417 id=417 data-nosnippet>417</a>    }
+<a href=#418 id=418 data-nosnippet>418</a>
+<a href=#419 id=419 data-nosnippet>419</a>    <span class="doccomment">/// Create the flusher, and start its worker if the configuration asks for
+<a href=#420 id=420 data-nosnippet>420</a>    /// one. Call it as the last step of the open: the worker must not see
+<a href=#421 id=421 data-nosnippet>421</a>    /// history that is still loading.
+<a href=#422 id=422 data-nosnippet>422</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>start_history_flush(<span class="kw-2">&amp;mut </span><span class="self">self</span>, config: <span class="kw-2">&amp;</span>HistoricalConfig) {
+<a href=#423 id=423 data-nosnippet>423</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(tiered) = <span class="self">self</span>.historical.read().tiered_storage_arc() <span class="kw">else </span>{
+<a href=#424 id=424 data-nosnippet>424</a>            <span class="kw">return</span>;
+<a href=#425 id=425 data-nosnippet>425</a>        };
+<a href=#426 id=426 data-nosnippet>426</a>        <span class="kw">let </span>flusher = Arc::new(HistoryFlusher::new(<span class="self">self</span>, config));
+<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">let </span>worker = config.auto_flush.then(|| {
+<a href=#428 id=428 data-nosnippet>428</a>            <span class="comment">// The pass applies the other settings: see `automatic_rules`.
+<a href=#429 id=429 data-nosnippet>429</a>            </span><span class="kw">let </span>policy = MigrationPolicy {
+<a href=#430 id=430 data-nosnippet>430</a>                run_interval: config.flush_interval,
+<a href=#431 id=431 data-nosnippet>431</a>                ..MigrationPolicy::default()
+<a href=#432 id=432 data-nosnippet>432</a>            };
+<a href=#433 id=433 data-nosnippet>433</a>            <span class="kw">let </span>(flusher, config) = (Arc::clone(<span class="kw-2">&amp;</span>flusher), config.clone());
+<a href=#434 id=434 data-nosnippet>434</a>            <span class="kw">let </span>pass: MigrationPass = Arc::new(<span class="kw">move </span>|running: <span class="kw-2">&amp;</span>AtomicBool| {
+<a href=#435 id=435 data-nosnippet>435</a>                <span class="kw">let </span>rules = automatic_rules(<span class="kw-2">&amp;</span>config, time::now());
+<a href=#436 id=436 data-nosnippet>436</a>                <span class="kw">let </span>stopped = || !running.load(Ordering::SeqCst);
+<a href=#437 id=437 data-nosnippet>437</a>                <span class="kw">if let </span><span class="prelude-val">Err</span>(_error) = flusher.run(<span class="kw-2">&amp;</span>rules, stopped) {
+<a href=#438 id=438 data-nosnippet>438</a>                    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
+<a href=#439 id=439 data-nosnippet>439</a>                    </span><span class="macro">tracing::warn!</span>(error = %_error, <span class="string">"automatic history flush failed; will retry"</span>);
+<a href=#440 id=440 data-nosnippet>440</a>                }
+<a href=#441 id=441 data-nosnippet>441</a>            });
+<a href=#442 id=442 data-nosnippet>442</a>            <span class="kw">let </span>service = MigrationService::over(tiered.cold_storage_arc(), policy).with_pass(pass);
+<a href=#443 id=443 data-nosnippet>443</a>            service.start();
+<a href=#444 id=444 data-nosnippet>444</a>            service
+<a href=#445 id=445 data-nosnippet>445</a>        });
+<a href=#446 id=446 data-nosnippet>446</a>        <span class="self">self</span>.history_flush = <span class="prelude-val">Some</span>(HistoryFlush { flusher, worker });
+<a href=#447 id=447 data-nosnippet>447</a>    }
+<a href=#448 id=448 data-nosnippet>448</a>
+<a href=#449 id=449 data-nosnippet>449</a>    <span class="doccomment">/// Hold off history flushes while the cold tier changes its keys.
+<a href=#450 id=450 data-nosnippet>450</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>pause_history_flush(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;MutexGuard&lt;<span class="lifetime">'_</span>, ()&gt;&gt; {
+<a href=#451 id=451 data-nosnippet>451</a>        <span class="self">self</span>.history_flush
+<a href=#452 id=452 data-nosnippet>452</a>            .as_ref()
+<a href=#453 id=453 data-nosnippet>453</a>            .map(|flush| flush.flusher.pass_lock.lock())
+<a href=#454 id=454 data-nosnippet>454</a>    }
+<a href=#455 id=455 data-nosnippet>455</a>
+<a href=#456 id=456 data-nosnippet>456</a>    <span class="doccomment">/// Stop the worker and close the cold tier file, as the end of the process
+<a href=#457 id=457 data-nosnippet>457</a>    /// does. For [`Self::simulate_crash`].
+<a href=#458 id=458 data-nosnippet>458</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>close_cold_tier_for_crash_test(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#459 id=459 data-nosnippet>459</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(flush) = <span class="kw-2">&amp;</span><span class="self">self</span>.history_flush {
+<a href=#460 id=460 data-nosnippet>460</a>            flush.stop_worker();
+<a href=#461 id=461 data-nosnippet>461</a>        }
+<a href=#462 id=462 data-nosnippet>462</a>        <span class="self">self</span>.historical.write().detach_tiered_storage();
+<a href=#463 id=463 data-nosnippet>463</a>    }
+<a href=#464 id=464 data-nosnippet>464</a>}
+<a href=#465 id=465 data-nosnippet>465</a>
+<a href=#466 id=466 data-nosnippet>466</a><span class="attr">#[cfg(test)]
+<a href=#467 id=467 data-nosnippet>467</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
