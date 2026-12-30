@@ -296,9 +296,21 @@ pub(crate) const WAL_VERSION_CREATE_VERSION_ID: u8 = 17;
 /// Only the entry payload differs.
 pub(crate) const WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID: u8 = 18;
 
+/// WAL format version for plaintext segments of a directory whose index files
+/// a 0.6.0 build cannot read (ADR-0095).
+///
+/// The entries are the same as in [`WAL_VERSION_CREATE_VERSION_ID`]. 0.6.0 does
+/// not refuse newer index files: it opens with what the log has, and its next
+/// save removes the rest. It does refuse this version of the log.
+pub(crate) const WAL_VERSION_NEW_INDEX_FILES: u8 = 19;
+
+/// The encrypted form of [`WAL_VERSION_NEW_INDEX_FILES`], with the header and
+/// the entries of [`WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID`].
+pub(crate) const WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES: u8 = 20;
+
 /// The newest WAL version, of both header families. The "max supported"
 /// diagnostic names it. [`is_supported_segment_version`] decides.
-const WAL_VERSION_NEWEST: u8 = WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID;
+const WAL_VERSION_NEWEST: u8 = WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES;
 
 /// Number of extra header bytes a keyversioned segment ([`is_keyversioned`])
 /// carries beyond the 5-byte legacy header: the 4-byte `key_version` (u32 LE).
@@ -309,8 +321,8 @@ pub(crate) const WAL_KEYVERSION_FIELD_SIZE: usize = 4;
 ///
 /// Supported versions are the contiguous fixed-header families
 /// `1..=WAL_VERSION_MAX` (14), the keyversioned container
-/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] (16), and the create-version-id pair
-/// (17 and 18, Issue #4143). Renumbering the keyversioned
+/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] (16), the create-version-id pair (17 and
+/// 18, Issue #4143), and the new-index-files pair (19 and 20). Renumbering the keyversioned
 /// container from 15 to 16 — to preserve the encrypted-versions-are-EVEN parity
 /// invariant (Issue #3617) — leaves **15 an unused reserved gap** with no
 /// defined on-disk format; a v15 segment is therefore rejected as unsupported,
@@ -324,6 +336,8 @@ fn is_supported_segment_version(ver: u8) -> bool {
             WAL_VERSION_ENCRYPTED_KEYVERSIONED
                 | WAL_VERSION_CREATE_VERSION_ID
                 | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+                | WAL_VERSION_NEW_INDEX_FILES
+                | WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES
         )
 }
 
@@ -333,7 +347,9 @@ fn is_supported_segment_version(ver: u8) -> bool {
 pub(crate) const fn is_keyversioned(version: u8) -> bool {
     matches!(
         version,
-        WAL_VERSION_ENCRYPTED_KEYVERSIONED | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+        WAL_VERSION_ENCRYPTED_KEYVERSIONED
+            | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+            | WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES
     )
 }
 
@@ -426,6 +442,7 @@ fn payload_version(version: u8) -> u8 {
         // WAL_VERSION_ENCRYPTED_STRING_LABELS.
         WAL_VERSION_ENCRYPTED_KEYVERSIONED => WAL_VERSION_STRING_LABELS,
         WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID => WAL_VERSION_CREATE_VERSION_ID,
+        WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES => WAL_VERSION_NEW_INDEX_FILES,
         v => v,
     }
 }
@@ -515,7 +532,7 @@ impl<'a> From<Option<&'a Arc<dyn crate::encryption::cipher::Cipher>>> for WalCip
 /// and fails the entry checksum.
 ///
 /// History of the newest plaintext version: #3224→3, #3421→5, #3413→7,
-/// #3406→9, #3427→11, #3506→13, #4143→17. Bump on every WAL plaintext format
+/// #3406→9, #3427→11, #3506→13, #4143→17, ADR-0095→19. Bump on every WAL plaintext format
 /// increase.
 #[inline]
 // Only referenced by the fuzz-only `crate::fuzzing` module, so it is compiled

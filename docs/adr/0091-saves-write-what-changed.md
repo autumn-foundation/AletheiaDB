@@ -42,10 +42,9 @@ changed. The setting is off by default.
    leaves both, and the sorted files win when they hold anything.
 7. **A key change writes full files first.** Rotation, `enable_encryption` and
    `disable_encryption` know only those. The next open switches back.
-8. **`manifest.idx` gets version 6** while sorted files are in use. A released
-   version does not refuse such a directory: 0.6.0 prints a warning and opens
-   with only what the log still has. When it then saves, the next open by a
-   version that knows sorted files fails with an error, and mixes nothing.
+8. **`manifest.idx` gets version 6** while sorted files are in use. 0.6.0 does
+   not refuse such a manifest: it prints a warning and would open with only what
+   the log still has. ADR-0095 makes it refuse the log.
 
 A sorted file that is lost or damaged stops the open. The log no longer has what
 the file holds, so an open without it would lose data without an error.
@@ -75,6 +74,6 @@ the file holds, so an open without it would lose data without an error.
 
 - A save can run often, so the log can be short. That is a later step.
 - Backups, point-in-time restore and replica bootstrap keep their format.
-- To go back to an older version of AletheiaDB, open the database once with the
-  setting off.
+- An older version of AletheiaDB cannot open the directory, with the setting on
+  or off (ADR-0095).
 - An open with `load_on_startup` off uses full files for that session.

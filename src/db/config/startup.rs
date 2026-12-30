@@ -773,6 +773,9 @@ impl AletheiaDB {
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(manager) = &persistence.manager {
+                self.wal
+                    .flush_coordinator()
+                    .refuse_older_builds(!manager.has_index_files())?;
                 manager.skip_sorted_files();
             }
             Ok(())
@@ -832,6 +835,8 @@ impl AletheiaDB {
         // Before the replay, so that a save finds what the replay changes.
         #[cfg(not(target_arch = "wasm32"))]
         if !crate::db::rotation::rotation_state_present(manager)? {
+            // The log is readable, and no index file has changed yet.
+            self.wal.flush_coordinator().refuse_older_builds(fresh)?;
             // A pending key rotation knows only the full files.
             manager.settle_layout(
                 incremental_saves,

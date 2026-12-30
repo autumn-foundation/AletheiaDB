@@ -310,6 +310,9 @@ feature.
 - **Replicas are read-only.** Every write or admin surface except
   `POST /admin/promote` answers `FAILED_PRECONDITION` with
   `details.reason: "read_only_replica"`.
+- **An older build must refuse newer files.** A build that ignores an index file
+  loses its data at the next save. A new index format needs a new manifest
+  version, and the open refuses one that it does not know (ADR-0095).
 - **Every release's files must open.** `tests/integration/release_compat.rs`
   opens a data directory and a backup from each published release since 0.2.0.
   If a change fails it, add a format version and keep the old reader. Never edit
@@ -513,7 +516,8 @@ unless `detach: true` / `retract_node_detach` co-retracts the connected edges.
 - **[docs/guides/provenance-hash-chain.md](docs/guides/provenance-hash-chain.md)** - Tamper-evident provenance hash chain: `aletheia verify`, `verify_chain`/`export_chain_head` MCP tools, external anchoring (Issue #3351)
 
 ### Release & Upgrade
-- **[CHANGELOG.md](CHANGELOG.md)** - Release notes (current release: 0.6.0)
+- **[CHANGELOG.md](CHANGELOG.md)** - Release notes (current release: 0.7.0)
+- **[docs/guides/migration-0.6-to-0.7.md](docs/guides/migration-0.6-to-0.7.md)** - Upgrading a 0.6.x deployment to 0.7.0 (no downgrade after the first open, `segments_to_retain` 2, history flush on by default with cold storage, 1 ms group commit, unknown MCP arguments refused, TypeScript SDK 0.3.0)
 - **[docs/guides/migration-0.5-to-0.6.md](docs/guides/migration-0.5-to-0.6.md)** - Upgrading a 0.5.x deployment to 0.6.0 (integers and floats compare by value, one row per edge, labels on every node, SQL label case, `ORDER BY` aliases, index metric for vector ranks, bootstrap restarted replicas again)
 - **[docs/guides/migration-0.4-to-0.5.md](docs/guides/migration-0.4-to-0.5.md)** - Upgrading a 0.4.x deployment to 0.5.0 (no downgrade after the first write, one live handle per directory, AQL reads the named variable, exact float `=` in `WHERE`, encrypted backups, audit-export format 3)
 - **[docs/guides/migration-0.3-to-0.4.md](docs/guides/migration-0.3-to-0.4.md)** - Upgrading a 0.3.x deployment to 0.4.0 (openCypher null rules in `WHERE`, `with_config` is ephemeral)

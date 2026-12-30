@@ -117,7 +117,8 @@ use super::source::ReplicationSource;
 ///
 /// A new plaintext WAL version needs a new [`PROTOCOL_VERSION`] and a new case
 /// here and in [`encode_entries_payload`]. Then a primary and a replica of
-/// different builds can still talk, in both directions.
+/// different builds can still talk, in both directions. A version that changes
+/// only the header, such as 19, needs neither.
 const fn wire_wal_version(protocol: u32) -> u8 {
     if protocol >= CREATE_IDS_PROTOCOL_VERSION {
         WAL_VERSION_CREATE_VERSION_ID

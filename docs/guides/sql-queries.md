@@ -5,7 +5,7 @@ filters, sorts, SQL:2011 time travel, graph patterns and vector search. It is a
 Rust API, and it only reads.
 
 ```toml
-aletheiadb = { version = "0.6", features = ["sql"] }
+aletheiadb = { version = "0.7", features = ["sql"] }
 ```
 
 ```rust,ignore

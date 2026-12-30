@@ -1,6 +1,6 @@
 {
   "name": "@aletheiadatabase/client",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Official TypeScript client SDK for AletheiaDB — typed bi-temporal graph + vector queries over the HTTP API.",
   "license": "MIT OR Apache-2.0",
   "type": "module",

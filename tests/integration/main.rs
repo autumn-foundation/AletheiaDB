@@ -22,6 +22,7 @@ mod encrypted_open_key;
 mod history_flush;
 mod incremental_saves;
 mod looped_history_reopen;
+mod newer_files_refused;
 #[cfg(feature = "cypher")]
 mod order_by_alias;
 mod ordered_property_index;

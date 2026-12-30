@@ -20,13 +20,19 @@ The SDK targets the **HTTP surface** described by `tests/parity/inventory.json` 
 |-------------|---------------------|-------|
 | `0.1.x` | autumn-server node/edge/traverse/temporal + admin/health routes (Issue #3524 PR1–PR4) | 34 routes wrapped; vector/hybrid/query/schema/stats/batch/lineage were typed stubs (`NotImplementedError`). |
 | `0.2.x` | full autumn-server surface — all 46 tools, including vector/hybrid/`query`/schema/stats/batch/lineage (Issue #3627) | Every stub graduated to a real typed call. `NotImplementedError` is retained (exported) but no longer thrown. HTTP error bodies use the unified nested envelope (Issue #3629); the legacy flat `{success:false,…}` body is still parsed, to the identical typed error, for pre-#3629 servers. `priorityProperties` rides comma-joined on all nine budgetable GET reads, `getSchema` included (Issues #3638 / #3679). **Behavior change (#3679):** when an error body *omits* `retriable`, a `RESOURCE_EXHAUSTED` on HTTP 429 now defaults to retriable on both envelope shapes (previously nested-only bodies defaulted to non-retriable); a stated flag is still always honored verbatim. `statusToCode` now maps 412 → `FAILED_PRECONDITION` and 422 → `INVALID_ARGUMENT` (was `RESOURCE_EXHAUSTED`), matching `AletheiaHttpError::code_str`. A `priorityProperties` entry containing a comma now throws `InvalidArgumentError` instead of being silently split. |
-| next release after `0.2.1` (`0.3.0`) | same as `0.2.x` | **Breaking types (#4288).** Ten methods declared a response type that no server sends. Only the types change: requests and run-time values are the same. See [Response types corrected after 0.2.1](#response-types-corrected-after-021). |
+| `0.3.x` | same as `0.2.x` | **Breaking types (#4288).** Ten methods declared a response type that no server sends. Only the types change: requests and run-time values are the same. See [Response types corrected after 0.2.1](#response-types-corrected-after-021). |
 
 **Package name:** the SDK is published as `@aletheiadatabase/client`. 0.2.1 changes only the documented name (0.2.0 docs said `@aletheiadb/client`, which does not exist on npm).
 
+**Server 0.7.0:** the `0.2.x` and `0.3.x` SDKs work against an AletheiaDB 0.7.0 server. No route was removed and no envelope changed. Use 0.3.0: its types match what the server sends. Changed on the server:
+
+- A create, update, retract or delete with an argument that the tool does not take fails with `INVALID_ARGUMENT` and `details.reason: "unknown_argument"`. It was ignored before.
+- `retractNode` and `retractEdge` take an optional `provenance`. A server before 0.7.0 ignores it.
+- A query result that a row cap cut has `truncated: true`.
+
 **Server 0.6.0:** the `0.2.x` SDK works unchanged against an AletheiaDB 0.6.0 server. No route was removed and no envelope changed. New on the server:
 
-- `parallel` on `listNodes`, `findNodesAtTime` and `query`. The SDK wraps it in the first release after 0.2.1. A server before 0.6.0 does not know the option.
+- `parallel` on `listNodes`, `findNodesAtTime` and `query`. SDK 0.3.0 wraps it. A server before 0.6.0 does not know the option.
 - The property index routes (`enable_property_index`, `drop_property_index`, `list_property_indexes`). The SDK does not wrap them yet. Call the HTTP routes directly.
 
 Some calls that used to succeed now fail with `INVALID_ARGUMENT`: `hybridQuery` with an argument that has no effect (such as `topK` without a query embedding), a route that takes no `as_of_*` time but gets one, and a query with an `ORDER BY` name that is neither an alias nor a variable. Query results can differ: an integer and a float compare by value, a single hop gives one row per edge, every label of a pattern applies, and SQL labels keep their case (see the [0.5 → 0.6 migration guide](../../docs/guides/migration-0.5-to-0.6.md)).
