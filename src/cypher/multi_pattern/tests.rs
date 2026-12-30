@@ -1,4 +1,5 @@
 use super::*;
+use crate::index::adjacency_maintenance::MaintenanceHold;
 
 const ALL: [Tri; 3] = [Tri::True, Tri::False, Tri::Null];
 
@@ -685,9 +686,14 @@ fn a_failing_return_still_fails_under_limit_and_skip() {
 
 /// A graph of `P` nodes with `name` and a tie-heavy `k`, joined by the
 /// distinct `R` edges in `edges`.
-fn order_graph(ks: &[Option<i64>], edges: &[(usize, usize)]) -> AletheiaDB {
+///
+/// The background worker sorts the edges of a node when it compacts them. Tied
+/// rows then change places, so a compaction between two queries makes their
+/// row orders differ. Keep the returned hold until the last query has run.
+fn order_graph(ks: &[Option<i64>], edges: &[(usize, usize)]) -> (AletheiaDB, [MaintenanceHold; 2]) {
     use crate::core::property::PropertyMapBuilder;
     let db = AletheiaDB::new().expect("db");
+    let hold = db.current.hold_adjacency_maintenance();
     let ids: Vec<NodeId> = ks
         .iter()
         .enumerate()
@@ -707,7 +713,7 @@ fn order_graph(ks: &[Option<i64>], edges: &[(usize, usize)]) -> AletheiaDB {
                 .expect("edge");
         }
     }
-    db
+    (db, hold)
 }
 
 /// Run `query` on the multi-variable evaluator and render each row.
@@ -745,7 +751,7 @@ proptest::proptest! {
         skip in proptest::option::of(0usize..6),
         limit in proptest::option::of(0usize..8),
     ) {
-        let db = order_graph(&ks, &edges);
+        let (db, _hold) = order_graph(&ks, &edges);
         let mut tail = order.to_string();
         if let Some(s) = skip {
             tail.push_str(&format!(" SKIP {s}"));
@@ -786,7 +792,7 @@ proptest::proptest! {
         limit in proptest::option::of(0usize..12),
         distinct in proptest::bool::ANY,
     ) {
-        let db = order_graph(&ks, &edges);
+        let (db, _hold) = order_graph(&ks, &edges);
         let ret = if distinct { "DISTINCT a, b, b.k AS bk" } else { "a, b, b.k AS bk" };
         let base = format!("MATCH (a:P)-[:R]->(b:P) RETURN {ret} {order}");
         let full = rendered_rows(&db, &base);

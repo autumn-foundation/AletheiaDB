@@ -41,6 +41,25 @@ pub(crate) fn plan(sizes: &[u64]) -> Option<Range<usize>> {
     Some(sizes.len() - 2..sizes.len())
 }
 
+/// A file merges into the newer ones when they hold this many times its size.
+const TIER: u64 = 6;
+
+/// Like [`plan`], for files that never replace a record of an older one.
+///
+/// A merge frees no space there, so it only has to keep the number of files
+/// small, and the large file can wait. The merge starts at the oldest file that
+/// the newer ones outweigh by [`TIER`].
+pub(crate) fn plan_append_only(sizes: &[u64]) -> Option<Range<usize>> {
+    let mut newer: u64 = sizes.iter().sum();
+    for (at, size) in sizes.iter().enumerate() {
+        newer -= size;
+        if newer > 0 && size.saturating_mul(TIER) <= newer {
+            return Some(at..sizes.len());
+        }
+    }
+    None
+}
+
 /// Whether the newest record of a key stays in the merged file.
 ///
 /// A value always stays. A deletion marker stays while an older file, outside

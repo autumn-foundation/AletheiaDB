@@ -104,6 +104,7 @@ What other options were evaluated?
 | [ADR-0091](0091-saves-write-what-changed.md) | Saves Write What Changed to Sorted Files | 2026-12-29 | storage, durability, performance |
 | [ADR-0092](0092-the-chain-does-not-bind-structural-ids.md) | The Provenance Chain Does Not Bind the Ids of Structural Versions | 2026-12-29 | storage, security, durability |
 | [ADR-0093](0093-the-log-shrinks-after-each-save.md) | The Log Shrinks After Each Save | 2026-12-29 | storage, durability, wal |
+| [ADR-0094](0094-old-history-in-sorted-files.md) | Old History Is Kept in Sorted Files | 2026-12-29 | storage, durability, performance, api |
 | [ADR-0095](0095-older-builds-refuse-newer-index-files.md) | Older Builds Refuse Newer Index Files | 2026-12-30 | storage, durability, wal |
 
 ### Proposed

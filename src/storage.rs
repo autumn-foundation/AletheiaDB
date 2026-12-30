@@ -19,6 +19,8 @@ pub(crate) mod durable_write;
 // Only reached from the (gated) tiered cold-storage tier.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod cold_change_directory;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cold_store;
 // Only reached from the (gated) cold-storage / index-persistence tiers, which
 // use zstd — unavailable on wasm32.
 #[cfg(not(target_arch = "wasm32"))]

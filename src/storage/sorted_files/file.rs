@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use super::bloom::Bloom;
 use super::disk::{Disk, Sink, Source};
-use super::frame::{Place, Sealer, Section, unseal};
+use super::frame::{HEAD_LEN, Place, Sealer, Section, key_version, unseal};
 use super::record::{Key, Record, Value};
 use crate::storage::index_persistence::common::IndexKeyring;
 use crate::storage::index_persistence::{IndexPersistenceError, Result};
@@ -205,6 +205,7 @@ pub(crate) struct FileReader {
     index: Vec<Block>,
     bloom: Bloom,
     keyring: Option<IndexKeyring>,
+    key_version: Option<u32>,
 }
 
 impl std::fmt::Debug for FileReader {
@@ -271,8 +272,12 @@ impl FileReader {
             index: Vec::new(),
             bloom: Bloom::build(&[]),
             keyring,
+            key_version: None,
         };
         let index = reader.section(Section::Index, word(0), half(8))?;
+        let mut head = [0; HEAD_LEN];
+        reader.source.read_exact_at(&mut head, word(0))?;
+        reader.key_version = key_version(&head);
         let (entries, rest) = index.as_chunks::<INDEX_ENTRY>();
         if !rest.is_empty() {
             return Err(corrupted(&reader.path, "the block index is cut off"));
@@ -312,6 +317,11 @@ impl FileReader {
 
     pub(crate) fn size(&self) -> u64 {
         self.size
+    }
+
+    /// The version of the key that sealed the file, or `None` for plaintext.
+    pub(crate) fn key_version(&self) -> Option<u32> {
+        self.key_version
     }
 
     #[cfg(test)]

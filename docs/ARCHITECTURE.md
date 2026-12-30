@@ -172,7 +172,8 @@ classDiagram
         class CurrentStorage
         class HistoricalStorage
         class TieredStorage
-        class RedbColdStorage
+        class ColdStore
+        class SortedColdStorage
     }
     namespace Observability {
         class TelemetryContract {
@@ -187,7 +188,8 @@ classDiagram
     AletheiaDB --> HistoricalStorage : "Owns (Arc<RwLock>)"
     %% Removed the circular dependency arrow
     HistoricalStorage --> TieredStorage : Uses
-    TieredStorage --> RedbColdStorage : Uses
+    TieredStorage --> ColdStore : Uses
+    SortedColdStorage ..|> ColdStore : Implements
 ```
 
 **When to Use Each:**
@@ -1472,10 +1474,10 @@ flowchart TB
             WL["<1μs lookup"]
         end
 
-        subgraph Cold["COLD TIER<br/>(Disk - Redb)"]
+        subgraph Cold["COLD TIER<br/>(Disk)"]
             CV["Old versions"]
             CC["Compressed"]
-            CR["Redb B-Trees"]
+            CR["Sorted files"]
             CL["<1ms lookup"]
         end
     end
@@ -1494,7 +1496,7 @@ flowchart TB
 |------|---------|---------|---------|
 | **Hot** | RAM (DashMap) | 22-70ns | Current state, recent history, live indexes |
 | **Warm** | RAM (LRU Cache) | 100ns-1µs | Recently accessed history |
-| **Cold** | Disk (Redb) | 100µs-1ms | Compressed historical versions |
+| **Cold** | Disk (sorted files) | 100µs-1ms | Compressed historical versions |
 
 ### Data Flow
 
@@ -1504,7 +1506,7 @@ sequenceDiagram
     participant HistoricalStorage
     participant HotTier as Hot Tier (RAM)
     participant WarmCache as Warm Cache (LRU)
-    participant ColdTier as Cold Tier (Redb)
+    participant ColdTier as Cold Tier (Disk)
 
     Client->>HistoricalStorage: get_version(id)
     HistoricalStorage->>HotTier: lookup(id)
@@ -1533,7 +1535,9 @@ sequenceDiagram
 
 `src/db/history_flush.rs` moves versions from the hot to the cold tier
 ([ADR-0089](adr/0089-history-flush-to-cold-tier.md)). The current version of each
-node and edge stays in memory. The order of the steps makes a crash safe:
+node and edge stays in memory. The cold tier is a directory of sorted files
+(`src/storage/cold_store/sorted.rs`, [ADR-0094](adr/0094-old-history-in-sorted-files.md)):
+each batch is one new file, and the flush merges small files after it. The order of the steps makes a crash safe:
 
 ```mermaid
 sequenceDiagram

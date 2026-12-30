@@ -2,7 +2,7 @@ use super::*;
 use proptest::prelude::*;
 
 fn key() -> impl Strategy<Value = Key> {
-    (1u8..=6, any::<u64>(), any::<u64>()).prop_map(|(kind, entity, version)| Key {
+    (1u8..=11, any::<u64>(), any::<u64>()).prop_map(|(kind, entity, version)| Key {
         kind: Kind::from_byte(kind).unwrap(),
         entity,
         version,
@@ -20,7 +20,7 @@ proptest! {
 #[test]
 fn an_unknown_kind_is_refused() {
     assert_eq!(Key::from_bytes(&[0; Key::LEN]), None);
-    assert_eq!(Key::from_bytes(&[7; Key::LEN]), None);
+    assert_eq!(Key::from_bytes(&[12; Key::LEN]), None);
 }
 
 #[test]

@@ -39,6 +39,7 @@ files that it cannot read. It would open with a part of the data and save that
 over the rest ([ADR-0095](../adr/0095-older-builds-refuse-newer-index-files.md)).
 
 So copy the data directory while 0.6.0 is closed, before the first 0.7.0 open.
+If `cold_storage_path` is outside it, copy that file too.
 With the copy you can go back to the state from before the upgrade. To take newer
 data along, make a backup with 0.7.0 (`aletheia backup`). 0.6.0 can restore it to
 a new directory. A backup holds no property index definitions.
@@ -102,6 +103,17 @@ history stayed in memory. Queries give the same answers. A read of an old versio
 can need the disk.
 
 - To keep history in memory, set `auto_flush = false` in `[historical]`.
+- The old versions go to sorted files in the directory with `.sorted` added to
+  `cold_storage_path`, such as `cold.redb.sorted/`
+  ([ADR-0094](../adr/0094-old-history-in-sorted-files.md)). A short text replaces
+  the file `cold.redb` at the first open. Keep both, and add the directory to a job
+  that copies the file.
+- 0.6.0 moved no history to `cold.redb`, so there is nothing to copy. If your code
+  ran a `MigrationService`, or you used a trunk build, the first open copies the
+  file one time. That took 11 s more for 1.6 million small versions, and it needs
+  free disk space for the copy.
+- `RedbConfig` has no effect on a database now. It is for code that builds a
+  `RedbColdStorage` itself.
 - Without cold storage nothing changes.
 - An open with a bad cold storage setting (no path, or a zero batch size, interval
   or `max_hot_versions`) is now an error that names the setting.
@@ -201,6 +213,8 @@ primary runs 0.7.0, it keeps less log for a replica that is down.
   `PatternEndScan`.
 - `FastHashMap` and `FastHashSet` in `core::version` use another hasher type,
   `DenseIdHasher`.
+- `TieredStorage::cold_storage()` returns `&dyn ColdStore`. Import
+  `aletheiadb::storage::cold_store::ColdStore` to call its methods.
 - `HalfLifeOptions` (experimental) has a new field, `scope`, and `with_options` on
   the half-life query types is no longer a `const fn`.
 - `IndexPersistenceManager` and `CheckpointManager` are no longer `UnwindSafe`.

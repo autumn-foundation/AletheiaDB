@@ -50,7 +50,8 @@ use crate::core::id::VersionId;
 use crate::core::temporal::TimeRange;
 use crate::core::version::{EdgeVersion, EntityVersion, NodeVersion};
 use crate::storage::cold_change_directory::ColdChangeDirectory;
-use crate::storage::redb_cold_storage::{ColdStorageStats, RedbColdStorage};
+use crate::storage::cold_store::ColdStore;
+use crate::storage::redb_cold_storage::ColdStorageStats;
 use parking_lot::Mutex;
 use quick_cache::sync::Cache;
 use std::collections::VecDeque;
@@ -297,7 +298,7 @@ impl AtomicTieredMetrics {
 /// - Metrics for monitoring access patterns
 pub struct TieredStorage {
     config: TieredStorageConfig,
-    cold: Arc<RedbColdStorage>,
+    cold: Arc<dyn ColdStore>,
     /// Warm cache for node versions retrieved from cold storage.
     node_warm_cache: Cache<VersionId, Arc<NodeVersion>>,
     /// Warm cache for edge versions retrieved from cold storage.
@@ -343,7 +344,12 @@ impl TieredStorage {
     ///
     /// * `config` - Configuration for caching and prefetching
     /// * `cold` - Cold storage backend
-    pub fn new(config: TieredStorageConfig, cold: Arc<RedbColdStorage>) -> Self {
+    pub fn new(config: TieredStorageConfig, cold: Arc<impl ColdStore + 'static>) -> Self {
+        Self::over(config, cold)
+    }
+
+    /// [`new`](Self::new) for a store whose type is not known.
+    pub(crate) fn over(config: TieredStorageConfig, cold: Arc<dyn ColdStore>) -> Self {
         let warm_cache_size = config.warm_cache_size;
         let cold_change_directory =
             ColdChangeDirectory::new(config.cold_change_directory_max_entries);
@@ -362,17 +368,17 @@ impl TieredStorage {
     }
 
     /// Create with default configuration.
-    pub fn with_default_config(cold: Arc<RedbColdStorage>) -> Self {
+    pub fn with_default_config(cold: Arc<impl ColdStore + 'static>) -> Self {
         Self::new(TieredStorageConfig::default(), cold)
     }
 
     /// Get the cold storage backend.
-    pub fn cold_storage(&self) -> &RedbColdStorage {
-        &self.cold
+    pub fn cold_storage(&self) -> &dyn ColdStore {
+        &*self.cold
     }
 
     /// The shared handle of the cold storage backend.
-    pub(crate) fn cold_storage_arc(&self) -> Arc<RedbColdStorage> {
+    pub(crate) fn cold_storage_arc(&self) -> Arc<dyn ColdStore> {
         Arc::clone(&self.cold)
     }
 
@@ -460,17 +466,27 @@ impl TieredStorage {
     /// Decode every node version held in the cold tier (full scan).
     ///
     /// Used by the temporal changefeed to include versions that have been migrated out of hot
-    /// storage. See [`crate::storage::redb_cold_storage::RedbColdStorage::scan_node_versions`].
+    /// storage.
     pub fn scan_node_versions_cold(&self) -> Result<Vec<NodeVersion>> {
-        self.cold.scan_node_versions()
+        let mut versions = Vec::new();
+        self.cold.visit_node_versions(&mut |version| {
+            versions.push(version);
+            Ok(())
+        })?;
+        Ok(versions)
     }
 
     /// Decode every edge version held in the cold tier (full scan).
     ///
     /// Used by the temporal changefeed to include versions that have been migrated out of hot
-    /// storage. See [`crate::storage::redb_cold_storage::RedbColdStorage::scan_edge_versions`].
+    /// storage.
     pub fn scan_edge_versions_cold(&self) -> Result<Vec<EdgeVersion>> {
-        self.cold.scan_edge_versions()
+        let mut versions = Vec::new();
+        self.cold.visit_edge_versions(&mut |version| {
+            versions.push(version);
+            Ok(())
+        })?;
+        Ok(versions)
     }
 
     /// Windowed changefeed scan of the cold tier, bounded to the `bound`-smallest survivors by
@@ -481,7 +497,7 @@ impl TieredStorage {
     /// decoding a handful of cold rows instead of the whole store. When the directory cannot
     /// vouch for the window (disabled, or the window reaches into an evicted region) it degrades to
     /// the sound full scan
-    /// [`RedbColdStorage::collect_changes_filtered`](crate::storage::redb_cold_storage::RedbColdStorage::collect_changes_filtered).
+    /// [`collect_changes_filtered`](<dyn ColdStore>::collect_changes_filtered).
     /// Both paths funnel every candidate through the same `consider_version`, so the retained page
     /// is byte-identical either way.
     #[allow(clippy::too_many_arguments)]
@@ -672,7 +688,7 @@ impl TieredStorage {
     /// cold-change directory to prevent silent desync on a direct write (see
     /// [`store_node_version`](Self::store_node_version)).
     pub fn store_node_versions_batch(&self, versions: &[NodeVersion]) -> Result<()> {
-        self.cold.store_node_versions_batch(versions)?;
+        self.cold.store_batch(versions, &[])?;
         self.record_cold_cursors(versions.iter().map(node_cursor));
         Ok(())
     }
@@ -681,7 +697,7 @@ impl TieredStorage {
     /// cold-change directory to prevent silent desync on a direct write (see
     /// [`store_node_version`](Self::store_node_version)).
     pub fn store_edge_versions_batch(&self, versions: &[EdgeVersion]) -> Result<()> {
-        self.cold.store_edge_versions_batch(versions)?;
+        self.cold.store_batch(&[], versions)?;
         self.record_cold_cursors(versions.iter().map(edge_cursor));
         Ok(())
     }
@@ -714,9 +730,9 @@ impl TieredStorage {
         self.cold.stats()
     }
 
-    /// Flush cold storage to disk.
+    /// Does nothing: a cold store is durable when a write to it returns.
     pub fn flush(&self) -> Result<()> {
-        self.cold.flush()
+        Ok(())
     }
 }
 

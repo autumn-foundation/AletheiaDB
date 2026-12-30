@@ -57,13 +57,13 @@ impl HistoricalStorage {
         let mut timeline = VectorTimeline::default();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(tiered) = &self.tiered_storage {
-            let read = tiered.cold_storage().for_each_link(
-                |version| {
+            let read = tiered.cold_storage().visit_links(
+                &mut |version| {
                     if let Some(times) = commits.get_mut(&version.node_id) {
                         times.push(version.commit_timestamp);
                     }
                 },
-                |_| {},
+                &mut |_| {},
             );
             if let Err(_error) = read {
                 timeline.unreadable += 1;

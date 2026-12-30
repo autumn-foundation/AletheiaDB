@@ -160,9 +160,9 @@ coverage work has a target. (Add a row to the table above when one lands.)
 - **Crash during checkpoint/snapshot write.** No test simulates a crash *while a
   checkpoint/index snapshot is being written* (partial snapshot file) and
   asserts the reopen falls back to the previous snapshot + full WAL replay.
-- **Cold-tier (Redb) crash consistency.** Recovery tests target the hot tier +
-  WAL; a crash mid-migration to the cold Redb tier, and recovery of the merged
-  extent, is not directly exercised here.
+- **Cold-tier crash consistency.** Not here: see
+  `tests/integration/history_flush.rs` for a crash around a flush, and
+  `src/storage/cold_store/open/tests.rs` for a stopped copy of a Redb file.
 - **Concurrent recovery / reads during replay.** No test drives reads or writes
   concurrently with an in-progress replay.
 

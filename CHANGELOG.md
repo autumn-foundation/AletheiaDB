@@ -35,7 +35,8 @@ In short:
   configured**, and a cut result says `truncated: true`.
 - **The TypeScript SDK is 0.3.0**, with corrected response types.
 - Rust API: `PersistenceConfig`, `RetractNodeRequest`, `RetractEdgeRequest` and the
-  index file structs have new fields, and `PhysicalOp` has new variants.
+  index file structs have new fields, `PhysicalOp` has new variants, and
+  `TieredStorage::cold_storage()` returns `&dyn ColdStore`.
 
 Highlights:
 
@@ -112,6 +113,18 @@ Known issues:
 
 ### Changed
 
+- **Old history on disk is in sorted files, not in a Redb file**
+  ([ADR-0094](docs/adr/0094-old-history-in-sorted-files.md)). They are in the
+  directory with `.sorted` added to `cold_storage_path`. In our test with 1.6
+  million small versions they took 66 MB, and Redb took 570 MB. A flush of
+  2,000 versions took 18 ms, and 27 ms or more with Redb. **The first open
+  replaces the Redb file.** 0.6.0 moved no history to it, so this is quick. A
+  file with history, from a trunk build or from code that ran a
+  `MigrationService`, is copied one time, which takes longer and needs disk space
+  for the copy.
+- Rust API: `TieredStorage::cold_storage()` returns `&dyn ColdStore`. Import
+  `aletheiadb::storage::cold_store::ColdStore` to call its methods.
+  `RedbColdStorage` is still there for code that builds a tier itself.
 - An index save makes about a quarter fewer heap allocations on a database whose
   facts change. It built a property map for each changed version in memory, only
   to copy it to the file data. The files do not change. Backups and checkpoints

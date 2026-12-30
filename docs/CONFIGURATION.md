@@ -373,10 +373,11 @@ never moves. In TOML, a duration is `{ secs = 60, nanos = 0 }`.
 
 ### Cold Storage (Redb) Configuration
 
-The optional on-disk cold tier (`RedbColdStorage`, configured via `RedbConfig`)
-holds unlimited bi-temporal history. The unified config turns it on (see
-[History Flush](#history-flush-configuration)) and uses the defaults below.
-Code that builds a cold store itself can change them.
+A database keeps its cold tier in sorted files
+([ADR-0094](adr/0094-old-history-in-sorted-files.md)). They have no settings of
+their own: see [History Flush](#history-flush-configuration). The settings below
+are for code that builds a `RedbColdStorage` itself. They have no effect on a
+database.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
