@@ -40,18 +40,20 @@ use std::sync::Arc;
 
 use crate::core::id::{EdgeId, NodeId};
 use crate::core::interning::InternedString;
-use crate::core::property::{PropertyMap, PropertyValue};
+use crate::core::property::PropertyMap;
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, TimeRange};
-use crate::core::version::{EdgeVersion, NodeVersion, PropertyDelta, VersionData};
+use crate::core::version::{EdgeVersion, NodeVersion, PropertyDelta, VectorDelta, VersionData};
 
 use super::error::{IndexPersistenceError, Result};
 use super::formats::{
-    EdgeVersionEntry, NodeVersionEntry, PersistedProvenance, PersistedVersionType,
-    TemporalIndexData, legacy_v1::TemporalIndexDataV1, legacy_v4::TemporalIndexDataV4,
+    EdgeVersionEntry, NodeVersionEntry, PersistedPropertyMap, PersistedPropertyValue,
+    PersistedProvenance, PersistedVersionType, TemporalIndexData, legacy_v1::TemporalIndexDataV1,
+    legacy_v4::TemporalIndexDataV4,
 };
 use super::graph::{
-    persist_property_map_in, restore_or_share_property_map, restore_property_map_from,
+    persist_property_map_in, persist_property_value_in, restore_or_share_property_map,
+    restore_property_map_from,
 };
 use super::texts::{Interned, StringIds, TextTable};
 use super::{MANIFEST_VERSION, TEMPORAL_MAGIC};
@@ -102,7 +104,7 @@ pub fn needs_sparse_vector_materialization(data: &VersionData) -> bool {
         VersionData::Delta { delta } => delta
             .vector_deltas
             .values()
-            .any(|d| matches!(d, crate::core::version::VectorDelta::Sparse { .. })),
+            .any(|d| matches!(d, VectorDelta::Sparse { .. })),
         VersionData::Anchor { .. } => false,
     }
 }
@@ -133,6 +135,51 @@ pub fn materialize_version_data_for_persistence(
         }
         anchor @ VersionData::Anchor { .. } => Ok(anchor.clone()),
     }
+}
+
+/// Refuse a delta with a [`VectorDelta::Sparse`], which `what` names in the error.
+///
+/// Without its base vector the change is lost, so the caller must complete it first
+/// with [`materialize_version_data_for_persistence`].
+fn check_no_sparse_vectors(delta: &PropertyDelta, what: impl FnOnce() -> String) -> Result<()> {
+    let sparse = |change: &VectorDelta| matches!(change, VectorDelta::Sparse { .. });
+    match delta
+        .vector_deltas
+        .iter()
+        .find(|(_, change)| sparse(change))
+    {
+        None => Ok(()),
+        Some((key, _)) => Err(IndexPersistenceError::Serialization(format!(
+            "Cannot persist {}: VectorDelta::Sparse found for property key {key:?}. \
+             Call PropertyDelta::materialize_vector_deltas() before persistence to prevent data loss.",
+            what()
+        ))),
+    }
+}
+
+/// The properties that `delta` sets, in key order, with each key once.
+///
+/// A save converts each version in memory, so this makes the entries in place and
+/// builds no [`PropertyMap`] first. A vector change wins over a plain change of the
+/// same key. The caller checked the delta with [`check_no_sparse_vectors`].
+fn persist_delta_properties(
+    delta: &PropertyDelta,
+    strings: &mut impl StringIds,
+) -> Result<PersistedPropertyMap> {
+    let mut entries = Vec::with_capacity(delta.changed.len() + delta.vector_deltas.len());
+    let keys = delta.changed.keys().chain(delta.vector_deltas.keys());
+    entries.extend(keys.map(|key| (key.as_u32(), PersistedPropertyValue::Null)));
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    entries.dedup_by_key(|(key, _)| *key);
+    for (key, persisted) in &mut entries {
+        let key = InternedString::from_raw(*key);
+        if let Some(VectorDelta::Full(vector)) = delta.vector_deltas.get(&key) {
+            *persisted = PersistedPropertyValue::Vector(vector.to_vec());
+        } else if let Some(value) = delta.changed.get(&key) {
+            *persisted = persist_property_value_in(value, strings)?;
+        }
+    }
+    Ok(PersistedPropertyMap { entries })
 }
 
 /// Convert NodeVersion to NodeVersionEntry for persistence.
@@ -177,51 +224,15 @@ pub(crate) fn convert_node_version_in(
             vector_snapshot_id.map(|id| id as u64),
         ),
         VersionData::Delta { delta } => {
-            // For deltas, we persist changed properties AND removed keys
-            let mut builder = crate::core::property::PropertyMapBuilder::new();
-
-            // Add regular changed properties
-            for (key, value) in &delta.changed {
-                builder = builder.insert_by_key(*key, value.clone());
-            }
-
-            // Convert vector deltas to full vectors for persistence
-            // VectorDelta::Sparse instances MUST be materialized before persistence
-            // to prevent data loss. Use PropertyDelta::materialize_vector_deltas() first.
-            for (key, vec_delta) in &delta.vector_deltas {
-                match vec_delta {
-                    crate::core::version::VectorDelta::Full(vec) => {
-                        builder = builder.insert_by_key(*key, PropertyValue::Vector(vec.clone()));
-                    }
-                    crate::core::version::VectorDelta::Sparse { .. } => {
-                        // CRITICAL: Cannot persist sparse deltas without base vector
-                        // This would cause silent data loss - return error instead
-                        return Err(IndexPersistenceError::Serialization(format!(
-                            "Cannot persist NodeVersion {}: VectorDelta::Sparse found for property key {:?}. \
-                             Call PropertyDelta::materialize_vector_deltas() before persistence to prevent data loss.",
-                            version.id.as_u64(),
-                            key
-                        )));
-                    }
-                }
-            }
-
-            // Collect removed property keys (as interned string indices)
-            let removed_keys: Vec<u32> = delta
-                .removed
-                .iter()
-                .map(|k: &crate::core::interning::InternedString| k.as_u32())
-                .collect();
-
-            let props = builder.build();
+            check_no_sparse_vectors(delta, || format!("NodeVersion {}", version.id.as_u64()))?;
             (
                 PersistedVersionType::Delta {
                     // Phase 2: Extract wallclock for persistence format (i64)
                     base_anchor_tx: tx_time.start().wallclock(),
                     base_anchor_tx_logical: tx_time.start().logical(),
-                    removed_keys,
+                    removed_keys: delta.removed.iter().map(|key| key.as_u32()).collect(),
                 },
-                persist_property_map_in(&props, strings)?,
+                persist_delta_properties(delta, strings)?,
                 None,
             )
         }
@@ -296,45 +307,15 @@ pub(crate) fn convert_edge_version_in(
             persist_property_map_in(properties, strings)?,
         ),
         VersionData::Delta { delta } => {
-            // For deltas, we persist changed properties AND removed keys
-            let mut builder = crate::core::property::PropertyMapBuilder::new();
-
-            // Add regular changed properties
-            for (key, value) in &delta.changed {
-                builder = builder.insert_by_key(*key, value.clone());
-            }
-
-            // Convert vector deltas to full vectors for persistence
-            // VectorDelta::Sparse instances MUST be materialized before persistence
-            for (key, vec_delta) in &delta.vector_deltas {
-                match vec_delta {
-                    crate::core::version::VectorDelta::Full(vec) => {
-                        builder = builder.insert_by_key(*key, PropertyValue::Vector(vec.clone()));
-                    }
-                    crate::core::version::VectorDelta::Sparse { .. } => {
-                        // CRITICAL: Cannot persist sparse deltas without base vector
-                        return Err(IndexPersistenceError::Serialization(format!(
-                            "Cannot persist EdgeVersion {}: VectorDelta::Sparse found for property key {:?}. \
-                             Call PropertyDelta::materialize_vector_deltas() before persistence to prevent data loss.",
-                            version.id.as_u64(),
-                            key
-                        )));
-                    }
-                }
-            }
-
-            // Collect removed property keys (as interned string indices)
-            let removed_keys: Vec<u32> = delta.removed.iter().map(|k| k.as_u32()).collect();
-
-            let props = builder.build();
+            check_no_sparse_vectors(delta, || format!("EdgeVersion {}", version.id.as_u64()))?;
             (
                 PersistedVersionType::Delta {
                     // Phase 2: Extract wallclock for persistence format (i64)
                     base_anchor_tx: tx_time.start().wallclock(),
                     base_anchor_tx_logical: tx_time.start().logical(),
-                    removed_keys,
+                    removed_keys: delta.removed.iter().map(|key| key.as_u32()).collect(),
                 },
-                persist_property_map_in(&props, strings)?,
+                persist_delta_properties(delta, strings)?,
             )
         }
     };

@@ -82,7 +82,7 @@ pub fn persist_property_value(value: &PropertyValue) -> Result<PersistedProperty
 }
 
 /// [`persist_property_value`], with the id of a string from `strings`.
-fn persist_property_value_in(
+pub(super) fn persist_property_value_in(
     value: &PropertyValue,
     strings: &mut impl StringIds,
 ) -> Result<PersistedPropertyValue> {

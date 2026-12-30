@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::id::{NodeId, VersionId};
-use crate::core::property::PropertyMapBuilder;
+use crate::core::property::{PropertyMapBuilder, PropertyValue};
 use crate::core::temporal::{BiTemporalInterval, TimeRange};
 use crate::core::version::{NodeVersion, VersionData};
 use crate::storage::index_persistence::formats::*;

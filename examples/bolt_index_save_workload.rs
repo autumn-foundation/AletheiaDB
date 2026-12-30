@@ -31,13 +31,15 @@
 //! The last line has a digest of every node, edge and history after the open.
 //! Compare it between two builds to prove that no answer changed.
 //!
-//! Recorded on trunk `2ac2e92`, digest `9bc9195bf33c431b`:
+//! Recorded on trunk `2ac2e92`, and after a save converts each delta with no
+//! property map in between (`src/storage/index_persistence/temporal.rs`). The
+//! digest is `9bc9195bf33c431b` for both.
 //!
-//! | Phase | Counter | Trunk |
-//! |-------|---------|------:|
-//! | save  | callgrind `Ir` | 811,851,060 |
-//! | save  | DHAT blocks | 632,258 |
-//! | save  | DHAT bytes | 307,383,345 |
+//! | Phase | Counter | Before | After |
+//! |-------|---------|-------:|------:|
+//! | save  | callgrind `Ir` | 811,724,000 | 767,579,244 |
+//! | save  | DHAT blocks | 632,258 | 457,498 |
+//! | save  | DHAT bytes | 307,383,345 | 293,957,145 |
 
 use aletheiadb::config::durable_config_for_data_dir;
 use aletheiadb::prelude::*;
