@@ -3761,7 +3761,7 @@ predecessor. Nothing is written.</p>
 list or a zero <code>max_depth</code>.</li>
 <li>A not-found storage error if a root does not exist.</li>
 </ul>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-38" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#637-655">Source</a><a href="#impl-AletheiaDB-38" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.belief_revisions" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#648-654">Source</a><h4 class="code-header">pub fn <a href="#method.belief_revisions" class="fn">belief_revisions</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-38" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#641-659">Source</a><a href="#impl-AletheiaDB-38" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.belief_revisions" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#652-658">Source</a><h4 class="code-header">pub fn <a href="#method.belief_revisions" class="fn">belief_revisions</a>(
     &amp;self,
     entity: <a class="enum" href="../core/id/enum.EntityId.html" title="enum aletheiadb::core::id::EntityId">EntityId</a>,
     options: &amp;<a class="struct" href="../experimental/temporal/belief_revision/struct.RevisionOptions.html" title="struct aletheiadb::experimental::temporal::belief_revision::RevisionOptions">RevisionOptions</a>,
@@ -3774,7 +3774,7 @@ docs for the classification contract.</p>
 <li><code>NOT_FOUND</code> for an unknown entity.</li>
 <li><code>INVALID_ARGUMENT</code> for a <code>limit</code> of 0 or an unknown <code>property_key</code>.</li>
 </ul>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-39" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#785-1056">Source</a><a href="#impl-AletheiaDB-39" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.review_decision" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#802-863">Source</a><h4 class="code-header">pub fn <a href="#method.review_decision" class="fn">review_decision</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-39" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#789-1060">Source</a><a href="#impl-AletheiaDB-39" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.review_decision" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#806-867">Source</a><h4 class="code-header">pub fn <a href="#method.review_decision" class="fn">review_decision</a>(
     &amp;self,
     query: &amp;<a class="struct" href="../experimental/temporal/belief_revision/struct.DecisionReviewQuery.html" title="struct aletheiadb::experimental::temporal::belief_revision::DecisionReviewQuery">DecisionReviewQuery</a>,
 ) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/belief_revision/struct.DecisionReview.html" title="struct aletheiadb::experimental::temporal::belief_revision::DecisionReview">DecisionReview</a>&gt;</h4></section></summary><div class="docblock"><p>Review a past decision with what is known now: was each premise it was
@@ -3792,7 +3792,7 @@ belongs to another entity.</li>
 <code>1..=MAX_REVIEW_LIMIT</code>.</li>
 <li>A storage error if a version’s properties cannot be rebuilt.</li>
 </ul>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-40" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#1058-1189">Source</a><a href="#impl-AletheiaDB-40" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.source_track_record" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#1072-1089">Source</a><h4 class="code-header">pub fn <a href="#method.source_track_record" class="fn">source_track_record</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-40" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#1062-1227">Source</a><a href="#impl-AletheiaDB-40" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.source_track_record" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/belief_revision.rs.html#1076-1096">Source</a><h4 class="code-header">pub fn <a href="#method.source_track_record" class="fn">source_track_record</a>(
     &amp;self,
     query: &amp;<a class="struct" href="../experimental/temporal/belief_revision/track_record/struct.TrackRecordQuery.html" title="struct aletheiadb::experimental::temporal::belief_revision::track_record::TrackRecordQuery">TrackRecordQuery</a>,
 ) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/belief_revision/track_record/struct.TrackRecordReport.html" title="struct aletheiadb::experimental::temporal::belief_revision::track_record::TrackRecordReport">TrackRecordReport</a>&gt;</h4></section></summary><div class="docblock"><p>Score every provenance source by what became of its claims: how many
@@ -3903,7 +3903,7 @@ changed between its two compared versions.</p>
 <li><code>INVALID_ARGUMENT</code> (<code>alarm_id</code>) for a label-centroid alarm, which has
 no single entity whose versions could be compared.</li>
 </ul>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-45" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#863-1319">Source</a><a href="#impl-AletheiaDB-45" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.knowledge_half_life" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#877-884">Source</a><h4 class="code-header">pub fn <a href="#method.knowledge_half_life" class="fn">knowledge_half_life</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-45" class="impl"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#920-1379">Source</a><a href="#impl-AletheiaDB-45" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.knowledge_half_life" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#934-941">Source</a><h4 class="code-header">pub fn <a href="#method.knowledge_half_life" class="fn">knowledge_half_life</a>(
     &amp;self,
     cohort: <a class="enum" href="../experimental/temporal/half_life/enum.Cohort.html" title="enum aletheiadb::experimental::temporal::half_life::Cohort">Cohort</a>,
     options: &amp;<a class="struct" href="../experimental/temporal/half_life/struct.HalfLifeOptions.html" title="struct aletheiadb::experimental::temporal::half_life::HalfLifeOptions">HalfLifeOptions</a>,
@@ -3917,7 +3917,7 @@ touches the write path.</p>
 <h5 id="errors-126"><a class="doc-anchor" href="#errors-126">§</a>Errors</h5>
 <p>Returns a structured error (Issue #3234 codes) for an invalid cohort or
 option.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.fact_freshness" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#936-997">Source</a><h4 class="code-header">pub fn <a href="#method.fact_freshness" class="fn">fact_freshness</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.fact_freshness" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#988-1057">Source</a><h4 class="code-header">pub fn <a href="#method.fact_freshness" class="fn">fact_freshness</a>(
     &amp;self,
     entity: <a class="enum" href="../core/id/enum.EntityId.html" title="enum aletheiadb::core::id::EntityId">EntityId</a>,
     options: &amp;<a class="struct" href="../experimental/temporal/half_life/struct.HalfLifeOptions.html" title="struct aletheiadb::experimental::temporal::half_life::HalfLifeOptions">HalfLifeOptions</a>,
@@ -3932,9 +3932,9 @@ the analysis clock: the live wall clock by default, or — when
 coordinate, so a past-as-of report is reproducible (re-running it on
 frozen history yields the same age / survival, Issue #3377 AC6).</p>
 <h5 id="errors-127"><a class="doc-anchor" href="#errors-127">§</a>Errors</h5>
-<p><code>NOT_FOUND</code> for an unknown entity; a structured error for an invalid
-option.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.staleness_inventory" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1008-1114">Source</a><h4 class="code-header">pub fn <a href="#method.staleness_inventory" class="fn">staleness_inventory</a>(
+<p><code>NOT_FOUND</code> for an unknown entity, or one outside
+<a href="../experimental/temporal/half_life/struct.HalfLifeOptions.html#structfield.scope" title="field aletheiadb::experimental::temporal::half_life::HalfLifeOptions::scope"><code>HalfLifeOptions::scope</code></a>; a structured error for an invalid option.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.staleness_inventory" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1068-1167">Source</a><h4 class="code-header">pub fn <a href="#method.staleness_inventory" class="fn">staleness_inventory</a>(
     &amp;self,
     cohort: <a class="enum" href="../experimental/temporal/half_life/enum.Cohort.html" title="enum aletheiadb::experimental::temporal::half_life::Cohort">Cohort</a>,
     threshold: <a class="enum" href="../experimental/temporal/half_life/enum.StalenessThreshold.html" title="enum aletheiadb::experimental::temporal::half_life::StalenessThreshold">StalenessThreshold</a>,
@@ -3947,13 +3947,13 @@ re-verification worklist (Issue #3377 AC5).</p>
 is bounded and flags <code>sampled</code> on truncation (AC7).</p>
 <h5 id="errors-128"><a class="doc-anchor" href="#errors-128">§</a>Errors</h5>
 <p>A structured error for an invalid cohort, threshold, or paging argument.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.recheck_schedule" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1132-1143">Source</a><h4 class="code-header">pub fn <a href="#method.recheck_schedule" class="fn">recheck_schedule</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/recheck/struct.RecheckQuery.html" title="struct aletheiadb::experimental::temporal::half_life::recheck::RecheckQuery">RecheckQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/recheck/struct.RecheckSchedule.html" title="struct aletheiadb::experimental::temporal::half_life::recheck::RecheckSchedule">RecheckSchedule</a>&gt;</h4></section></summary><div class="docblock"><p>List the facts of a cohort in the order to check them again: earliest
+</div></details><details class="toggle method-toggle" open><summary><section id="method.recheck_schedule" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1185-1196">Source</a><h4 class="code-header">pub fn <a href="#method.recheck_schedule" class="fn">recheck_schedule</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/recheck/struct.RecheckQuery.html" title="struct aletheiadb::experimental::temporal::half_life::recheck::RecheckQuery">RecheckQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/recheck/struct.RecheckSchedule.html" title="struct aletheiadb::experimental::temporal::half_life::recheck::RecheckSchedule">RecheckSchedule</a>&gt;</h4></section></summary><div class="docblock"><p>List the facts of a cohort in the order to check them again: earliest
 first, dated by when the probability that the fact is still true, given
 when it was last confirmed, falls to <a href="../experimental/temporal/half_life/recheck/struct.RecheckQuery.html#structfield.floor" title="field aletheiadb::experimental::temporal::half_life::recheck::RecheckQuery::floor"><code>RecheckQuery::floor</code></a>.</p>
 <p>To confirm a fact, write its value again; its date moves. See
 <a href="../experimental/temporal/half_life/recheck/index.html" title="mod aletheiadb::experimental::temporal::half_life::recheck"><code>recheck</code></a> for the rules and their limits.</p>
-<p>Reads across namespaces, and rebuilds the history of every entity in the
-cohort, so it costs as much as a cold
+<p>Reads the namespaces in <a href="../experimental/temporal/half_life/struct.HalfLifeOptions.html#structfield.scope" title="field aletheiadb::experimental::temporal::half_life::HalfLifeOptions::scope"><code>HalfLifeOptions::scope</code></a>, and rebuilds the
+history of every entity in the cohort, so it costs as much as a cold
 <a href="struct.AletheiaDB.html#method.knowledge_half_life" title="method aletheiadb::db::AletheiaDB::knowledge_half_life"><code>knowledge_half_life</code></a>.</p>
 <h5 id="errors-129"><a class="doc-anchor" href="#errors-129">§</a>Errors</h5>
 <ul>
@@ -3961,14 +3961,14 @@ cohort, so it costs as much as a cold
 <code>min_events</code> or <code>max_entities</code>, or an empty cohort name.</li>
 <li>A storage error if a version’s properties cannot be rebuilt.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.nowcast" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1163-1173">Source</a><h4 class="code-header">pub fn <a href="#method.nowcast" class="fn">nowcast</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/nowcast/struct.NowcastQuery.html" title="struct aletheiadb::experimental::temporal::half_life::nowcast::NowcastQuery">NowcastQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/nowcast/struct.Nowcast.html" title="struct aletheiadb::experimental::temporal::half_life::nowcast::Nowcast">Nowcast</a>&gt;</h4></section></summary><div class="docblock"><p>Estimate how many facts of a kind began in a window of valid time,
+</div></details><details class="toggle method-toggle" open><summary><section id="method.nowcast" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1216-1226">Source</a><h4 class="code-header">pub fn <a href="#method.nowcast" class="fn">nowcast</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/nowcast/struct.NowcastQuery.html" title="struct aletheiadb::experimental::temporal::half_life::nowcast::NowcastQuery">NowcastQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/nowcast/struct.Nowcast.html" title="struct aletheiadb::experimental::temporal::half_life::nowcast::Nowcast">Nowcast</a>&gt;</h4></section></summary><div class="docblock"><p>Estimate how many facts of a kind began in a window of valid time,
 counting those nobody has recorded yet.</p>
 <p>The database learns of a fact some time after it begins. How long that
 usually takes is in the history already, so a count over last week can be
 corrected for what is still on its way. See <a href="../experimental/temporal/half_life/nowcast/index.html" title="mod aletheiadb::experimental::temporal::half_life::nowcast"><code>nowcast</code></a> for
 the rules and their limits.</p>
-<p>Reads across namespaces, and rebuilds the history of every entity in the
-cohort, so it costs as much as a cold
+<p>Reads the namespaces in <a href="../experimental/temporal/half_life/struct.HalfLifeOptions.html#structfield.scope" title="field aletheiadb::experimental::temporal::half_life::HalfLifeOptions::scope"><code>HalfLifeOptions::scope</code></a>, and rebuilds the
+history of every entity in the cohort, so it costs as much as a cold
 <a href="struct.AletheiaDB.html#method.knowledge_half_life" title="method aletheiadb::db::AletheiaDB::knowledge_half_life"><code>knowledge_half_life</code></a>.</p>
 <h5 id="errors-130"><a class="doc-anchor" href="#errors-130">§</a>Errors</h5>
 <ul>
@@ -3977,7 +3977,7 @@ the analysis, a <code>settled_share</code> outside <code>(0, 1]</code>, a zero <
 <code>max_entities</code>, or an empty cohort name.</li>
 <li>A storage error if a version’s properties cannot be rebuilt.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.volatility_shift" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1193-1202">Source</a><h4 class="code-header">pub fn <a href="#method.volatility_shift" class="fn">volatility_shift</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.volatility_shift" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1246-1255">Source</a><h4 class="code-header">pub fn <a href="#method.volatility_shift" class="fn">volatility_shift</a>(
     &amp;self,
     query: &amp;<a class="struct" href="../experimental/temporal/half_life/shift/struct.VolatilityShiftQuery.html" title="struct aletheiadb::experimental::temporal::half_life::shift::VolatilityShiftQuery">VolatilityShiftQuery</a>,
 ) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/shift/struct.VolatilityShift.html" title="struct aletheiadb::experimental::temporal::half_life::shift::VolatilityShift">VolatilityShift</a>&gt;</h4></section></summary><div class="docblock"><p>Whether facts of a kind change faster, or slower, after a point in valid
@@ -3986,8 +3986,8 @@ time than before it.</p>
 gone. This compares facts of equal age on the two sides of
 <a href="../experimental/temporal/half_life/shift/struct.VolatilityShiftQuery.html#structfield.split" title="field aletheiadb::experimental::temporal::half_life::shift::VolatilityShiftQuery::split"><code>VolatilityShiftQuery::split</code></a> and says whether the difference is larger
 than chance. See <a href="../experimental/temporal/half_life/shift/index.html" title="mod aletheiadb::experimental::temporal::half_life::shift"><code>shift</code></a> for the rules and their limits.</p>
-<p>Reads across namespaces, and rebuilds the history of every entity in the
-cohort, so it costs as much as a cold
+<p>Reads the namespaces in <a href="../experimental/temporal/half_life/struct.HalfLifeOptions.html#structfield.scope" title="field aletheiadb::experimental::temporal::half_life::HalfLifeOptions::scope"><code>HalfLifeOptions::scope</code></a>, and rebuilds the
+history of every entity in the cohort, so it costs as much as a cold
 <a href="struct.AletheiaDB.html#method.knowledge_half_life" title="method aletheiadb::db::AletheiaDB::knowledge_half_life"><code>knowledge_half_life</code></a>.</p>
 <h5 id="errors-131"><a class="doc-anchor" href="#errors-131">§</a>Errors</h5>
 <ul>
@@ -3996,13 +3996,13 @@ time of the analysis, or for a <code>min_z</code> that is not a positive number,
 zero <code>min_events</code> or <code>max_entities</code>, or an empty cohort name.</li>
 <li>A storage error if a version’s properties cannot be rebuilt.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.loose_ends" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1224-1233">Source</a><h4 class="code-header">pub fn <a href="#method.loose_ends" class="fn">loose_ends</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/loose_ends/struct.LooseEndsQuery.html" title="struct aletheiadb::experimental::temporal::half_life::loose_ends::LooseEndsQuery">LooseEndsQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/loose_ends/struct.LooseEnds.html" title="struct aletheiadb::experimental::temporal::half_life::loose_ends::LooseEnds">LooseEnds</a>&gt;</h4></section></summary><div class="docblock"><p>List the properties that should have changed by now because another one
+</div></details><details class="toggle method-toggle" open><summary><section id="method.loose_ends" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1277-1286">Source</a><h4 class="code-header">pub fn <a href="#method.loose_ends" class="fn">loose_ends</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/loose_ends/struct.LooseEndsQuery.html" title="struct aletheiadb::experimental::temporal::half_life::loose_ends::LooseEndsQuery">LooseEndsQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/loose_ends/struct.LooseEnds.html" title="struct aletheiadb::experimental::temporal::half_life::loose_ends::LooseEnds">LooseEnds</a>&gt;</h4></section></summary><div class="docblock"><p>List the properties that should have changed by now because another one
 did: the work email still on record after the employer changed.</p>
 <p>Which properties change together is learned from the history of the
 cohort. To settle one that is still right, write its value again. See
 <a href="../experimental/temporal/half_life/loose_ends/index.html" title="mod aletheiadb::experimental::temporal::half_life::loose_ends"><code>loose_ends</code></a> for the rules and their limits.</p>
-<p>Reads across namespaces, and rebuilds the history of every entity in the
-cohort, also with <a href="../experimental/temporal/half_life/loose_ends/struct.LooseEndsQuery.html#structfield.entity" title="field aletheiadb::experimental::temporal::half_life::loose_ends::LooseEndsQuery::entity"><code>LooseEndsQuery::entity</code></a> set. It reads every property
+<p>Reads the namespaces in <a href="../experimental/temporal/half_life/struct.HalfLifeOptions.html#structfield.scope" title="field aletheiadb::experimental::temporal::half_life::HalfLifeOptions::scope"><code>HalfLifeOptions::scope</code></a>, and rebuilds the
+history of every entity in the cohort, also with <a href="../experimental/temporal/half_life/loose_ends/struct.LooseEndsQuery.html#structfield.entity" title="field aletheiadb::experimental::temporal::half_life::loose_ends::LooseEndsQuery::entity"><code>LooseEndsQuery::entity</code></a> set. It reads every property
 on its own, so it costs several times a cold
 <a href="struct.AletheiaDB.html#method.knowledge_half_life" title="method aletheiadb::db::AletheiaDB::knowledge_half_life"><code>knowledge_half_life</code></a>.</p>
 <h5 id="errors-132"><a class="doc-anchor" href="#errors-132">§</a>Errors</h5>
@@ -4014,14 +4014,14 @@ not a number of at least 1, or a zero <code>limit</code>, <code>min_events</code
 <code>max_entities</code>.</li>
 <li>A storage error if a version’s properties cannot be rebuilt.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.knock_ons" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1254-1279">Source</a><h4 class="code-header">pub fn <a href="#method.knock_ons" class="fn">knock_ons</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/knock_ons/struct.KnockOnQuery.html" title="struct aletheiadb::experimental::temporal::half_life::knock_ons::KnockOnQuery">KnockOnQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/knock_ons/struct.KnockOns.html" title="struct aletheiadb::experimental::temporal::half_life::knock_ons::KnockOns">KnockOns</a>&gt;</h4></section></summary><div class="docblock"><p>List the facts that should have changed by now because a linked node did:
+</div></details><details class="toggle method-toggle" open><summary><section id="method.knock_ons" class="method"><a class="src rightside" href="../../src/aletheiadb/experimental/temporal/half_life.rs.html#1307-1332">Source</a><h4 class="code-header">pub fn <a href="#method.knock_ons" class="fn">knock_ons</a>(&amp;self, query: &amp;<a class="struct" href="../experimental/temporal/half_life/knock_ons/struct.KnockOnQuery.html" title="struct aletheiadb::experimental::temporal::half_life::knock_ons::KnockOnQuery">KnockOnQuery</a>) -&gt; <a class="type" href="../core/error/type.Result.html" title="type aletheiadb::core::error::Result">Result</a>&lt;<a class="struct" href="../experimental/temporal/half_life/knock_ons/struct.KnockOns.html" title="struct aletheiadb::experimental::temporal::half_life::knock_ons::KnockOns">KnockOns</a>&gt;</h4></section></summary><div class="docblock"><p>List the facts that should have changed by now because a linked node did:
 the office still on record for the people of a company that moved.</p>
 <p>Which properties follow each other across the edge is learned from the
 history of both labels and of the edges. To settle a fact that is still
 right, write its value again. See <a href="../experimental/temporal/half_life/knock_ons/index.html" title="mod aletheiadb::experimental::temporal::half_life::knock_ons"><code>knock_ons</code></a> for the
 rules and their limits.</p>
-<p>Reads across namespaces, and rebuilds the history of every node with one
-of the two labels and of every edge of the type, also with
+<p>Reads the namespaces in <a href="../experimental/temporal/half_life/struct.HalfLifeOptions.html#structfield.scope" title="field aletheiadb::experimental::temporal::half_life::HalfLifeOptions::scope"><code>HalfLifeOptions::scope</code></a>, and rebuilds the
+history of every node with one of the two labels and of every edge of the type, also with
 <a href="../experimental/temporal/half_life/knock_ons/struct.KnockOnQuery.html#structfield.changed" title="field aletheiadb::experimental::temporal::half_life::knock_ons::KnockOnQuery::changed"><code>KnockOnQuery::changed</code></a> set.</p>
 <h5 id="errors-133"><a class="doc-anchor" href="#errors-133">§</a>Errors</h5>
 <ul>
