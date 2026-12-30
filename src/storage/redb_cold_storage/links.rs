@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::core::version::PropertyDelta;
+use crate::storage::sorted_files::record::Kind;
 use std::ops::Bound;
 
 /// The links of [`NODE_VERSIONS_TABLE`].
@@ -27,7 +28,7 @@ pub(super) const EDGE_LINKS_TABLE: redb::TableDefinition<'static, u64, &'static 
 const FILL_BATCH_SIZE: usize = 4096;
 
 /// A version type that the cold tier stores.
-pub(super) trait ColdRecord: EntityVersion + Sync + Sized {
+pub(crate) trait ColdRecord: EntityVersion + Sync + Sized {
     /// The table with the whole versions.
     const VERSIONS: redb::TableDefinition<'static, u64, &'static [u8]>;
     /// The table with the links of the same versions.
@@ -35,6 +36,11 @@ pub(super) trait ColdRecord: EntityVersion + Sync + Sized {
 
     fn encode(&self) -> Vec<u8>;
     fn decode(bytes: &[u8]) -> Result<Self>;
+    /// The record kind of the whole versions in sorted files.
+    const KIND: Kind;
+    /// The record kind of their links in sorted files.
+    const LINK_KIND: Kind;
+
     /// The version without its content.
     fn to_link(&self) -> Self;
 }
@@ -48,6 +54,8 @@ fn no_data() -> VersionData {
 impl ColdRecord for NodeVersion {
     const VERSIONS: redb::TableDefinition<'static, u64, &'static [u8]> = NODE_VERSIONS_TABLE;
     const LINKS: redb::TableDefinition<'static, u64, &'static [u8]> = NODE_LINKS_TABLE;
+    const KIND: Kind = Kind::ColdNode;
+    const LINK_KIND: Kind = Kind::ColdNodeLink;
 
     fn encode(&self) -> Vec<u8> {
         encode_node_version(self)
@@ -69,6 +77,8 @@ impl ColdRecord for NodeVersion {
 impl ColdRecord for EdgeVersion {
     const VERSIONS: redb::TableDefinition<'static, u64, &'static [u8]> = EDGE_VERSIONS_TABLE;
     const LINKS: redb::TableDefinition<'static, u64, &'static [u8]> = EDGE_LINKS_TABLE;
+    const KIND: Kind = Kind::ColdEdge;
+    const LINK_KIND: Kind = Kind::ColdEdgeLink;
 
     fn encode(&self) -> Vec<u8> {
         encode_edge_version(self)

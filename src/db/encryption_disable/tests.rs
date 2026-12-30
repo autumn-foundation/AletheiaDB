@@ -102,7 +102,7 @@ fn seed_encrypted_cold_node(db: &AletheiaDB, vid_u64: u64, node_id: u64, name: &
     assert!(cold.is_encrypted(), "seed store is encrypted");
     cold.store_node_version(&node).unwrap();
     assert!(
-        cold.raw_node_value_is_acv1_for_test(vid_u64),
+        cold.stored_key_versions() == [Some(1)].into(),
         "seeded cold value must be ACV1 (encrypted) before disable"
     );
     vid_u64
@@ -602,9 +602,7 @@ fn disable_cold_acv1_to_bare_roundtrip() {
         // On-disk cold value is now BARE (no ACV1 wrapper).
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         assert!(
-            !tiered
-                .cold_storage()
-                .raw_node_value_is_acv1_for_test(cold_vid),
+            tiered.cold_storage().stored_key_versions() == [None].into(),
             "cold value unwrapped to bare after disable"
         );
     }
@@ -623,7 +621,7 @@ fn disable_cold_acv1_to_bare_roundtrip() {
         let cold = tiered.cold_storage();
         assert!(!cold.is_encrypted(), "cold tier built plaintext on reopen");
         assert!(
-            !cold.raw_node_value_is_acv1_for_test(cold_vid),
+            cold.stored_key_versions() == [None].into(),
             "cold value stays bare across reopen"
         );
         let loaded = cold
@@ -686,9 +684,7 @@ fn disable_cold_crash_after_ledger_resumes() {
         assert!(!db.wal.is_encrypted(), "resume stripped the WAL");
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         assert!(
-            !tiered
-                .cold_storage()
-                .raw_node_value_is_acv1_for_test(cold_vid),
+            tiered.cold_storage().stored_key_versions() == [None].into(),
             "resume unwrapped the cold value to bare on disk"
         );
     }

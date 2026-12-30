@@ -288,8 +288,7 @@ impl AletheiaDB {
                 )
             })?;
             let _paused = self.pause_history_flush();
-            tiered.cold_storage().unwrap_encrypted_cold_values()?;
-            tiered.cold_storage().uninstall_cold_keyring();
+            tiered.cold_storage().decrypt()?;
             mark_cold_complete(&manager)?;
         }
 
@@ -451,8 +450,7 @@ impl AletheiaDB {
                     .to_string(),
             )
         })?;
-        tiered.cold_storage().unwrap_encrypted_cold_values()?;
-        tiered.cold_storage().uninstall_cold_keyring();
+        tiered.cold_storage().decrypt()?;
         mark_cold_complete(manager)?;
 
         // Every layer is now settled: binding order — flip the authority BEFORE

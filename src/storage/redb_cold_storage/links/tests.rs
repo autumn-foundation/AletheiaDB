@@ -3,6 +3,7 @@ use crate::core::hlc::HybridTimestamp;
 use crate::core::id::{EdgeId, NodeId};
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::PropertyMapBuilder;
+use crate::core::temporal::TimeRange;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::factory::{Algorithm, create_cipher};
 

@@ -3,6 +3,7 @@ use crate::core::id::{EdgeId, NodeId};
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::PropertyMapBuilder;
 use crate::core::temporal::BiTemporalInterval;
+use crate::core::temporal::TimeRange;
 
 fn create_test_node_version(id: u64) -> NodeVersion {
     let properties = PropertyMapBuilder::new()

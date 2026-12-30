@@ -37,7 +37,7 @@ AletheiaDB provides four persistence layers for different needs:
 - Saves current state to disk
 - Zstd compression (60-75% size reduction)
 
-**3. Cold Storage (Redb)**
+**3. Cold Storage**
 - Unlimited bi-temporal history on disk
 - Three-tier architecture (Hot RAM → Warm Cache → Cold Disk)
 - Enables time-travel queries over years of data
@@ -150,7 +150,7 @@ Three-tier storage architecture for unlimited historical depth while preserving 
 **Architecture:**
 - **Hot Tier (RAM)**: Current state and recent history, 22-70ns lookup
 - **Warm Tier (LRU Cache)**: Recently accessed history, <1µs lookup
-- **Cold Tier (Redb)**: Compressed historical versions, <1ms lookup
+- **Cold Tier (sorted files)**: Compressed historical versions, <1ms lookup
 
 **Quick Start:**
 ```rust
@@ -1456,7 +1456,7 @@ AletheiaDB provides **two persistence systems** (cold storage requires manual se
 |--------|---------|-------|
 | **WAL** | Transaction durability | ✅ Via `open()` |
 | **Index Persistence** | Fast restarts (6-30x) | ✅ Via `open()` |
-| **Cold Storage (Redb)** | Unlimited history | ⚙️ Manual (see guide) |
+| **Cold Storage** | Unlimited history | ⚙️ Manual (see guide) |
 
 ### Quick Setup (WAL + Index Persistence)
 

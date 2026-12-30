@@ -235,7 +235,7 @@ feature.
 |---------|-------|
 | Write-ahead log, durability modes, batch append | [docs/WAL.md](docs/WAL.md) |
 | Persistence: WAL, index persistence, cold storage, `.albk` backup | [PERSISTENCE.md](docs/guides/PERSISTENCE.md), [backup-restore.md](docs/guides/backup-restore.md) |
-| Tiered storage (hot / warm / cold), history flush | [tiered-storage-guide.md](docs/guides/tiered-storage-guide.md), [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) |
+| Tiered storage (hot / warm / cold), history flush | [tiered-storage-guide.md](docs/guides/tiered-storage-guide.md), [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md), [ADR-0094](docs/adr/0094-old-history-in-sorted-files.md) |
 | Vector indexes, temporal vector indexes | [vector-search-integration.md](docs/guides/vector-search-integration.md), [ADR-0072](docs/adr/0072-temporal-vector-snapshot-tiers.md) |
 | Hybrid queries (graph + vector + time) | [hybrid-query-guide.md](docs/guides/hybrid-query-guide.md) |
 | Background adjacency maintenance | [ADR-0060](docs/adr/0060-background-adjacency-maintenance.md), [ADR-0068](docs/adr/0068-buffer-reuse-adjacency-reads.md) |
@@ -283,7 +283,9 @@ feature.
   `historical`.
 - **A history version can be on disk.** Code that reads a version by id uses the
   `*_any_tier` readers of `HistoricalStorage`, not the maps in memory, unless it
-  wants the head. Code that changes a version recalls it first (ADR-0089).
+  wants the head. Code that changes a version recalls it first (ADR-0089). The cold
+  tier is behind `ColdStore` (`src/storage/cold_store.rs`, ADR-0094): a database
+  uses sorted files in `cold.redb.sorted/`, and copies a Redb file at the open.
 - **Structural versions** (`VersionId::is_structural`) are skipped by history,
   `list_changes`, and the version cap (ADR-0061).
 - **The log can be the only copy.** The WAL deletes a segment only below the

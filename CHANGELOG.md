@@ -18,6 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Old history on disk is in sorted files, not in a Redb file.** The
+  history of our test took 66 MB, before 570 MB; its data compresses well. A flush
+  of its 1.6 million versions took 19 to 21 s, before 24 s, and a flush of 2,000
+  took 18 ms, before 27 ms or more. The files are in the directory with `.sorted` added
+  to `cold_storage_path`. **A Redb file is copied at the first open, one time.**
+  That open takes longer and needs disk space for the copy, and an older
+  AletheiaDB cannot open the database after it. Release 0.6.0 moved no history to
+  disk, so this is for builds after it
+  ([ADR-0094](docs/adr/0094-old-history-in-sorted-files.md)).
+- Rust API: `TieredStorage::cold_storage()` returns `&dyn ColdStore`. Import
+  `aletheiadb::storage::cold_store::ColdStore` to call its methods.
+  `RedbColdStorage` is still there for code that builds a tier itself.
 - **The log gets smaller after each index save, and `segments_to_retain` is 2 by
   default** (it was 10). Old log segments went only when a new segment started,
   and at least 640 MB of them stayed. Now each save deletes what it covers, and
@@ -247,7 +259,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A database with cold storage on now moves history to disk after the
   upgrade.** Before, `migration_age_threshold` and `max_hot_versions` had no
   effect, and all history stayed in memory. Set `auto_flush = false` to keep
-  that. After a version moved, an older AletheiaDB cannot read `cold.redb`.
+  that. After a version moved, an older AletheiaDB cannot read the cold tier.
 - **Index files have a new format (5).** They carry the text of string properties.
   Before, that text went in the string table of the process and stayed in memory
   until the end, also for old versions on disk. In our test with 400,000

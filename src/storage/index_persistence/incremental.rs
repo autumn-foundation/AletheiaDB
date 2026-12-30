@@ -307,7 +307,9 @@ impl IncrementalSaves {
         // A replica records its position in the log of the primary, and a
         // promotion can put the local position below it. Recovery uses the LSN
         // of the index manifest, so this one only has to grow.
-        self.store.save(batch, lsn.max(self.store.view().lsn()))
+        self.store
+            .save(batch, lsn.max(self.store.view().lsn()))
+            .map(|_size| ())
     }
 
     /// A version that left memory is in the cold tier now.

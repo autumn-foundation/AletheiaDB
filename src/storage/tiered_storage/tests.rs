@@ -624,7 +624,7 @@ fn test_error_propagation_writes() {
     let tiered = TieredStorage::with_default_config(Arc::new(cold));
 
     // Enable write failure injection
-    tiered.cold_storage().set_fail_writes(true);
+    tiered.cold_storage().as_redb().set_fail_writes(true);
 
     let version = create_test_node_version(1);
     let result = tiered.store_node_version(&version);

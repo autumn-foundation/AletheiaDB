@@ -50,7 +50,7 @@ aletheiadb = { version = "0.6", features = ["encryption-aws-kms"] }
 
 Every persistence layer is encrypted whole-file behind a small plaintext
 detection header: WAL payloads (headers used as AAD), index files (including the
-native HNSW graph file and its mappings sidecar), cold storage (Redb), and
+native HNSW graph file and its mappings sidecar), cold storage, and
 checkpoints. See **[ENCRYPTION.md](../ENCRYPTION.md)** for the layer-by-layer
 breakdown and **[ADR-0028](../adr/0028-encryption-at-rest.md)** for the key
 hierarchy and threat model.

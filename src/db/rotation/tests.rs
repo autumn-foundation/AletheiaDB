@@ -542,7 +542,7 @@ fn rotate_reencrypts_cold() {
             assert!(cold.is_encrypted(), "precondition: cold tier is encrypted");
             cold.store_node_version(&cold_node).unwrap();
             assert_eq!(
-                cold.current_cold_key_version(),
+                cold.key_version(),
                 Some(1),
                 "cold values start at generation 1"
             );
@@ -572,8 +572,8 @@ fn rotate_reencrypts_cold() {
             let tiered = db.historical.read().tiered_storage_arc().unwrap();
             let cold = tiered.cold_storage();
             assert_eq!(
-                cold.cold_value_format_version().unwrap(),
-                Some(2),
+                cold.stored_key_versions(),
+                [Some(2)].into(),
                 "cold values must be re-wrapped at the new generation"
             );
             // The value still decodes (now under the new cold DEK).
@@ -728,8 +728,9 @@ fn an_open_finishes_a_rotation_that_stopped_in_the_cold_tier() {
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         let cold = tiered.cold_storage();
         let manager = db.persistence_manager.as_ref().unwrap();
-        super::install_pending_cold_generation(manager, &enc_cfg, cold).unwrap();
-        cold.reencrypt_cold_values(2).unwrap();
+        let (cipher, version) = super::pending_cold_key(manager, &enc_cfg).unwrap().unwrap();
+        cold.change_key(cipher, version).unwrap();
+        assert_eq!(cold.stored_key_versions(), [Some(2)].into());
         node
     };
     {
@@ -753,16 +754,14 @@ fn a_rotation_without_cold_work_leaves_the_cold_keys_alone() {
     let db = build_db_with_cold(root, &old_key);
     let manager = db.persistence_manager.as_ref().unwrap();
     let enc_cfg = db.encryption_settings().unwrap();
-    let tiered = db.historical.read().tiered_storage_arc().unwrap();
-    let cold = tiered.cold_storage();
-    for (cold_in_scope, version) in [(false, Some(1)), (true, Some(2))] {
+    for (cold_in_scope, version) in [(false, None), (true, Some(2))] {
         let source = KeyProviderConfig::File {
             path: new_key.clone(),
         };
         let ledger = super::RotationLedger::forward_scope(2, source, true, cold_in_scope, false);
         super::write_ledger(manager, &ledger).unwrap();
-        super::install_pending_cold_generation(manager, &enc_cfg, cold).unwrap();
-        assert_eq!(cold.current_cold_key_version(), version);
+        let key = super::pending_cold_key(manager, &enc_cfg).unwrap();
+        assert_eq!(key.map(|(_, version)| version), version);
     }
     super::clear_rotation_state(manager);
 }
@@ -784,8 +783,8 @@ fn a_running_database_finishes_a_pending_cold_rotation() {
         assert!(db.resume_pending_index_rotation().unwrap().is_some());
         assert!(!root.join("data").join("rotation.state").exists());
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
-        let version = tiered.cold_storage().cold_value_format_version().unwrap();
-        assert_eq!(version, Some(2));
+        let versions = tiered.cold_storage().stored_key_versions();
+        assert_eq!(versions, [Some(2)].into());
         // The pause ends with the rotation, and a flush uses the new key.
         db.update_node_with_valid_time(
             node,
@@ -799,6 +798,41 @@ fn a_running_database_finishes_a_pending_cold_rotation() {
     };
     let db = build_db_with_cold(root, &new_key);
     assert_eq!(revisions(&db, node), [0, 1, 2, 3, 4, 5]);
+}
+
+/// The files of the cold tier name the version of their key. A database that
+/// opens after a rotation must write that version, or the next rotation cannot
+/// read them.
+#[test]
+fn cold_history_survives_three_rotations_with_a_flush_after_each() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let keys: Vec<_> = (0..4).map(|n| root.join(format!("{n}.key"))).collect();
+    for key in &keys {
+        crate::encryption::FileKeyProvider::generate_key_file(key).unwrap();
+    }
+    let node = {
+        let db = build_db_with_cold(root, &keys[0]);
+        let node = node_with_cold_history(&db);
+        db.persist_indexes().unwrap();
+        node
+    };
+    let mut expected = vec![0, 1, 2, 3, 4];
+    for (now, next) in keys.iter().zip(&keys[1..]) {
+        let db = build_db_with_cold(root, now);
+        assert_eq!(revisions(&db, node), expected);
+        let rev = expected.len() as i64;
+        let properties = PropertyMapBuilder::new().insert("rev", rev).build();
+        db.update_node_with_valid_time(node, properties, None)
+            .unwrap();
+        expected.push(rev);
+        assert!(db.flush_history().unwrap().versions_moved() >= 1);
+        db.rotate_index_keys(KeyProviderConfig::File { path: next.clone() })
+            .unwrap();
+        assert_eq!(revisions(&db, node), expected);
+    }
+    let db = build_db_with_cold(root, &keys[3]);
+    assert_eq!(revisions(&db, node), expected);
 }
 
 // ── Issue #488 version-provisioning fast-follow ──────────────────────

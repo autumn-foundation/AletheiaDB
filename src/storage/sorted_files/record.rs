@@ -17,6 +17,17 @@ pub(crate) enum Kind {
     VersionKey = 5,
     /// A label or property key. Records name it by its number.
     Name = 6,
+    /// A node version of the cold tier. These four are found by version ID:
+    /// `entity` is the version ID.
+    ColdNode = 7,
+    /// An edge version of the cold tier.
+    ColdEdge = 8,
+    /// The link of a [`Self::ColdNode`]: the version without its content.
+    ColdNodeLink = 9,
+    /// The link of a [`Self::ColdEdge`].
+    ColdEdgeLink = 10,
+    /// The totals of the cold tier. There is one.
+    ColdTotals = 11,
 }
 
 impl Kind {
@@ -28,6 +39,11 @@ impl Kind {
             4 => Self::EdgeVersion,
             5 => Self::VersionKey,
             6 => Self::Name,
+            7 => Self::ColdNode,
+            8 => Self::ColdEdge,
+            9 => Self::ColdNodeLink,
+            10 => Self::ColdEdgeLink,
+            11 => Self::ColdTotals,
             _ => return None,
         })
     }
@@ -134,6 +150,11 @@ impl Batch {
             Key::current(Kind::Name, u64::from(number)),
             Some(text.as_bytes().to_vec()),
         );
+    }
+
+    /// Write a record that has no rule of its own above.
+    pub(crate) fn put(&mut self, key: Key, value: Vec<u8>) {
+        self.push(key, Some(value));
     }
 
     fn push(&mut self, key: Key, value: Value) {
