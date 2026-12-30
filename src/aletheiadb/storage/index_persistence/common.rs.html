@@ -103,7 +103,7 @@
 <a href=#103 id=103 data-nosnippet>103</a>    <span class="doccomment">/// Read (decrypt) cipher for a header `key_version`, or `None` if no
 <a href=#104 id=104 data-nosnippet>104</a>    /// generation matches. A `match_any` single keyring returns its only
 <a href=#105 id=105 data-nosnippet>105</a>    /// cipher for every version (back-compat).
-<a href=#106 id=106 data-nosnippet>106</a>    </span><span class="kw">fn </span>cipher_for_version(<span class="kw-2">&amp;</span><span class="self">self</span>, key_version: u32) -&gt; <span class="prelude-ty">Option</span>&lt;Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt; {
+<a href=#106 id=106 data-nosnippet>106</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>cipher_for_version(<span class="kw-2">&amp;</span><span class="self">self</span>, key_version: u32) -&gt; <span class="prelude-ty">Option</span>&lt;Arc&lt;<span class="kw">dyn </span>Cipher&gt;&gt; {
 <a href=#107 id=107 data-nosnippet>107</a>        <span class="kw">let </span>inner = <span class="self">self</span>.inner.read().unwrap_or_else(|e| e.into_inner());
 <a href=#108 id=108 data-nosnippet>108</a>        <span class="kw">if </span>inner.match_any {
 <a href=#109 id=109 data-nosnippet>109</a>            <span class="kw">return </span>inner.generations.first().map(|g| g.cipher.clone());

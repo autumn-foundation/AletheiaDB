@@ -962,28 +962,32 @@
 <a href=#962 id=962 data-nosnippet>962</a>    </span><span class="kw">pub fn </span>release_dir_lock_for_crash_test(<span class="kw-2">&amp;</span><span class="self">self</span>) {
 <a href=#963 id=963 data-nosnippet>963</a>        <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
 <a href=#964 id=964 data-nosnippet>964</a>        </span><span class="self">self</span>.close_cold_tier_for_crash_test();
-<a href=#965 id=965 data-nosnippet>965</a>        <span class="self">self</span>.dir_lock.release();
-<a href=#966 id=966 data-nosnippet>966</a>    }
-<a href=#967 id=967 data-nosnippet>967</a>
-<a href=#968 id=968 data-nosnippet>968</a>    <span class="doccomment">/// Get the default durability mode for this database.
-<a href=#969 id=969 data-nosnippet>969</a>    </span><span class="kw">pub fn </span>default_durability(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; DurabilityMode {
-<a href=#970 id=970 data-nosnippet>970</a>        <span class="self">self</span>.default_durability
-<a href=#971 id=971 data-nosnippet>971</a>    }
-<a href=#972 id=972 data-nosnippet>972</a>
-<a href=#973 id=973 data-nosnippet>973</a>    <span class="doccomment">/// Returns `true` if encryption at rest is enabled.
-<a href=#974 id=974 data-nosnippet>974</a>    </span><span class="kw">pub fn </span>is_encryption_enabled(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#975 id=975 data-nosnippet>975</a>        <span class="self">self</span>.encryption_manager.is_some()
-<a href=#976 id=976 data-nosnippet>976</a>    }
-<a href=#977 id=977 data-nosnippet>977</a>
-<a href=#978 id=978 data-nosnippet>978</a>    <span class="doccomment">/// Get a reference to the encryption manager, if encryption is enabled.
-<a href=#979 id=979 data-nosnippet>979</a>    </span><span class="kw">pub fn </span>encryption_manager(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">crate</span>::encryption::EncryptionManager&gt;&gt; {
-<a href=#980 id=980 data-nosnippet>980</a>        <span class="self">self</span>.encryption_manager.as_ref()
-<a href=#981 id=981 data-nosnippet>981</a>    }
-<a href=#982 id=982 data-nosnippet>982</a>}
-<a href=#983 id=983 data-nosnippet>983</a>
-<a href=#984 id=984 data-nosnippet>984</a><span class="attr">#[cfg(test)]
-<a href=#985 id=985 data-nosnippet>985</a></span><span class="kw">mod </span>ephemeral_tests;
-<a href=#986 id=986 data-nosnippet>986</a>
-<a href=#987 id=987 data-nosnippet>987</a><span class="attr">#[cfg(test)]
-<a href=#988 id=988 data-nosnippet>988</a></span><span class="kw">mod </span>wal_stall_bound_plumbing_tests;
+<a href=#965 id=965 data-nosnippet>965</a>        <span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#966 id=966 data-nosnippet>966</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(manager) = <span class="kw-2">&amp;</span><span class="self">self</span>.persistence_manager {
+<a href=#967 id=967 data-nosnippet>967</a>            manager.close_for_crash_test();
+<a href=#968 id=968 data-nosnippet>968</a>        }
+<a href=#969 id=969 data-nosnippet>969</a>        <span class="self">self</span>.dir_lock.release();
+<a href=#970 id=970 data-nosnippet>970</a>    }
+<a href=#971 id=971 data-nosnippet>971</a>
+<a href=#972 id=972 data-nosnippet>972</a>    <span class="doccomment">/// Get the default durability mode for this database.
+<a href=#973 id=973 data-nosnippet>973</a>    </span><span class="kw">pub fn </span>default_durability(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; DurabilityMode {
+<a href=#974 id=974 data-nosnippet>974</a>        <span class="self">self</span>.default_durability
+<a href=#975 id=975 data-nosnippet>975</a>    }
+<a href=#976 id=976 data-nosnippet>976</a>
+<a href=#977 id=977 data-nosnippet>977</a>    <span class="doccomment">/// Returns `true` if encryption at rest is enabled.
+<a href=#978 id=978 data-nosnippet>978</a>    </span><span class="kw">pub fn </span>is_encryption_enabled(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#979 id=979 data-nosnippet>979</a>        <span class="self">self</span>.encryption_manager.is_some()
+<a href=#980 id=980 data-nosnippet>980</a>    }
+<a href=#981 id=981 data-nosnippet>981</a>
+<a href=#982 id=982 data-nosnippet>982</a>    <span class="doccomment">/// Get a reference to the encryption manager, if encryption is enabled.
+<a href=#983 id=983 data-nosnippet>983</a>    </span><span class="kw">pub fn </span>encryption_manager(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">crate</span>::encryption::EncryptionManager&gt;&gt; {
+<a href=#984 id=984 data-nosnippet>984</a>        <span class="self">self</span>.encryption_manager.as_ref()
+<a href=#985 id=985 data-nosnippet>985</a>    }
+<a href=#986 id=986 data-nosnippet>986</a>}
+<a href=#987 id=987 data-nosnippet>987</a>
+<a href=#988 id=988 data-nosnippet>988</a><span class="attr">#[cfg(test)]
+<a href=#989 id=989 data-nosnippet>989</a></span><span class="kw">mod </span>ephemeral_tests;
+<a href=#990 id=990 data-nosnippet>990</a>
+<a href=#991 id=991 data-nosnippet>991</a><span class="attr">#[cfg(test)]
+<a href=#992 id=992 data-nosnippet>992</a></span><span class="kw">mod </span>wal_stall_bound_plumbing_tests;
 </code></pre></div></section></main></body></html>

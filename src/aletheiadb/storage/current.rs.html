@@ -3613,177 +3613,189 @@
 <a href=#3613 id=3613 data-nosnippet>3613</a>        CurrentStorageSnapshot::new(lsn, nodes, edges)
 <a href=#3614 id=3614 data-nosnippet>3614</a>    }
 <a href=#3615 id=3615 data-nosnippet>3615</a>
-<a href=#3616 id=3616 data-nosnippet>3616</a>    <span class="doccomment">/// Internal helper to get vector index and configuration.
-<a href=#3617 id=3617 data-nosnippet>3617</a>    ///
-<a href=#3618 id=3618 data-nosnippet>3618</a>    /// If `property_name` is Some, looks up that specific property.
-<a href=#3619 id=3619 data-nosnippet>3619</a>    /// If None, looks up the default property.
-<a href=#3620 id=3620 data-nosnippet>3620</a>    ///
-<a href=#3621 id=3621 data-nosnippet>3621</a>    /// Returns (property_name, index, config).
-<a href=#3622 id=3622 data-nosnippet>3622</a>    </span><span class="kw">fn </span>get_node_vector(<span class="kw-2">&amp;</span><span class="self">self</span>, node_id: NodeId, prop_name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;[f32]&gt;&gt; {
-<a href=#3623 id=3623 data-nosnippet>3623</a>        <span class="self">self</span>.indexes
-<a href=#3624 id=3624 data-nosnippet>3624</a>            .with_node(node_id, |node| {
-<a href=#3625 id=3625 data-nosnippet>3625</a>                node.properties
-<a href=#3626 id=3626 data-nosnippet>3626</a>                    .get(prop_name)
-<a href=#3627 id=3627 data-nosnippet>3627</a>                    .ok_or_else(|| {
-<a href=#3628 id=3628 data-nosnippet>3628</a>                        <span class="kw">crate</span>::core::error::Error::Storage(StorageError::PropertyNotFound(
-<a href=#3629 id=3629 data-nosnippet>3629</a>                            prop_name.to_string(),
-<a href=#3630 id=3630 data-nosnippet>3630</a>                        ))
-<a href=#3631 id=3631 data-nosnippet>3631</a>                    })<span class="question-mark">?
-<a href=#3632 id=3632 data-nosnippet>3632</a>                    </span>.as_arc_vector()
-<a href=#3633 id=3633 data-nosnippet>3633</a>                    .ok_or_else(|| {
-<a href=#3634 id=3634 data-nosnippet>3634</a>                        <span class="kw">crate</span>::core::error::Error::Vector(
-<a href=#3635 id=3635 data-nosnippet>3635</a>                            <span class="kw">crate</span>::core::error::VectorError::InvalidVector {
-<a href=#3636 id=3636 data-nosnippet>3636</a>                                reason: <span class="string">"Property is not a vector"</span>.to_string(),
-<a href=#3637 id=3637 data-nosnippet>3637</a>                            },
-<a href=#3638 id=3638 data-nosnippet>3638</a>                        )
-<a href=#3639 id=3639 data-nosnippet>3639</a>                    })
-<a href=#3640 id=3640 data-nosnippet>3640</a>            })
-<a href=#3641 id=3641 data-nosnippet>3641</a>            .transpose()<span class="question-mark">?
-<a href=#3642 id=3642 data-nosnippet>3642</a>            </span>.ok_or(<span class="kw">crate</span>::core::error::Error::Storage(
-<a href=#3643 id=3643 data-nosnippet>3643</a>                StorageError::NodeNotFound(node_id),
-<a href=#3644 id=3644 data-nosnippet>3644</a>            ))
-<a href=#3645 id=3645 data-nosnippet>3645</a>    }
-<a href=#3646 id=3646 data-nosnippet>3646</a>
-<a href=#3647 id=3647 data-nosnippet>3647</a>    <span class="doccomment">/// Validate that an embedding's dimensions match the index configuration.
-<a href=#3648 id=3648 data-nosnippet>3648</a>    </span><span class="kw">fn </span>validate_embedding_dimensions(embedding: <span class="kw-2">&amp;</span>[f32], config: <span class="kw-2">&amp;</span>HnswConfig) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#3649 id=3649 data-nosnippet>3649</a>        <span class="kw">if </span>embedding.len() != config.dimensions {
-<a href=#3650 id=3650 data-nosnippet>3650</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::core::error::Error::Vector(
-<a href=#3651 id=3651 data-nosnippet>3651</a>                <span class="kw">crate</span>::core::error::VectorError::DimensionMismatch {
-<a href=#3652 id=3652 data-nosnippet>3652</a>                    expected: config.dimensions,
-<a href=#3653 id=3653 data-nosnippet>3653</a>                    actual: embedding.len(),
-<a href=#3654 id=3654 data-nosnippet>3654</a>                },
-<a href=#3655 id=3655 data-nosnippet>3655</a>            ));
-<a href=#3656 id=3656 data-nosnippet>3656</a>        }
-<a href=#3657 id=3657 data-nosnippet>3657</a>        <span class="prelude-val">Ok</span>(())
-<a href=#3658 id=3658 data-nosnippet>3658</a>    }
-<a href=#3659 id=3659 data-nosnippet>3659</a>
-<a href=#3660 id=3660 data-nosnippet>3660</a>    <span class="kw">fn </span>get_vector_index_internal(
-<a href=#3661 id=3661 data-nosnippet>3661</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#3662 id=3662 data-nosnippet>3662</a>        property_name: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#3663 id=3663 data-nosnippet>3663</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(String, Arc&lt;HnswIndex&gt;, HnswConfig)&gt; {
-<a href=#3664 id=3664 data-nosnippet>3664</a>        <span class="kw">let </span>prop_name = <span class="kw">if let </span><span class="prelude-val">Some</span>(name) = property_name {
-<a href=#3665 id=3665 data-nosnippet>3665</a>            name.to_string()
-<a href=#3666 id=3666 data-nosnippet>3666</a>        } <span class="kw">else </span>{
-<a href=#3667 id=3667 data-nosnippet>3667</a>            <span class="self">self</span>.get_default_vector_property_name().ok_or_else(|| {
-<a href=#3668 id=3668 data-nosnippet>3668</a>                <span class="kw">crate</span>::core::error::Error::Vector(<span class="kw">crate</span>::core::error::VectorError::IndexError(
-<a href=#3669 id=3669 data-nosnippet>3669</a>                    <span class="string">"Vector index is not enabled. Call db.vector_index(\"...\").hnsw(...).enable() first."</span>.to_string(),
-<a href=#3670 id=3670 data-nosnippet>3670</a>                ))
-<a href=#3671 id=3671 data-nosnippet>3671</a>            })<span class="question-mark">?
-<a href=#3672 id=3672 data-nosnippet>3672</a>        </span>};
-<a href=#3673 id=3673 data-nosnippet>3673</a>
-<a href=#3674 id=3674 data-nosnippet>3674</a>        <span class="kw">let </span>entry = <span class="self">self</span>.vector_indexes.get(<span class="kw-2">&amp;</span>prop_name).ok_or_else(|| {
-<a href=#3675 id=3675 data-nosnippet>3675</a>            <span class="kw">crate</span>::core::error::Error::Vector(<span class="kw">crate</span>::core::error::VectorError::IndexError(<span class="macro">format!</span>(
-<a href=#3676 id=3676 data-nosnippet>3676</a>                <span class="string">"Vector index not found for property '{prop_name}'"
-<a href=#3677 id=3677 data-nosnippet>3677</a>            </span>)))
-<a href=#3678 id=3678 data-nosnippet>3678</a>        })<span class="question-mark">?</span>;
-<a href=#3679 id=3679 data-nosnippet>3679</a>
-<a href=#3680 id=3680 data-nosnippet>3680</a>        <span class="prelude-val">Ok</span>((
-<a href=#3681 id=3681 data-nosnippet>3681</a>            prop_name,
-<a href=#3682 id=3682 data-nosnippet>3682</a>            entry.value().index.clone(),
-<a href=#3683 id=3683 data-nosnippet>3683</a>            entry.value().config.clone(),
-<a href=#3684 id=3684 data-nosnippet>3684</a>        ))
-<a href=#3685 id=3685 data-nosnippet>3685</a>    }
-<a href=#3686 id=3686 data-nosnippet>3686</a>
-<a href=#3687 id=3687 data-nosnippet>3687</a>    <span class="doccomment">/// Internal helper to execute vector search with common logic.
-<a href=#3688 id=3688 data-nosnippet>3688</a>    ///
-<a href=#3689 id=3689 data-nosnippet>3689</a>    /// Handles:
-<a href=#3690 id=3690 data-nosnippet>3690</a>    /// - Adaptive over-fetch candidate calculation
-<a href=#3691 id=3691 data-nosnippet>3691</a>    /// - Filtering by label
-<a href=#3692 id=3692 data-nosnippet>3692</a>    /// - Excluding specific nodes
-<a href=#3693 id=3693 data-nosnippet>3693</a>    /// - Recording statistics
-<a href=#3694 id=3694 data-nosnippet>3694</a>    </span><span class="kw">fn </span>run_vector_search(
-<a href=#3695 id=3695 data-nosnippet>3695</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#3696 id=3696 data-nosnippet>3696</a>        index: <span class="kw-2">&amp;</span>Arc&lt;HnswIndex&gt;,
-<a href=#3697 id=3697 data-nosnippet>3697</a>        query: <span class="kw-2">&amp;</span>[f32],
-<a href=#3698 id=3698 data-nosnippet>3698</a>        k: usize,
-<a href=#3699 id=3699 data-nosnippet>3699</a>        label_filter: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#3700 id=3700 data-nosnippet>3700</a>        exclude_node: <span class="prelude-ty">Option</span>&lt;NodeId&gt;,
-<a href=#3701 id=3701 data-nosnippet>3701</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, f32)&gt;&gt; {
-<a href=#3702 id=3702 data-nosnippet>3702</a>        <span class="kw">let </span><span class="kw-2">mut </span>results = <span class="kw">if let </span><span class="prelude-val">Some</span>(label) = label_filter {
-<a href=#3703 id=3703 data-nosnippet>3703</a>            <span class="comment">// A read must never add to the process-global interner (it never
-<a href=#3704 id=3704 data-nosnippet>3704</a>            // evicts, so a reader could otherwise exhaust it and block every
-<a href=#3705 id=3705 data-nosnippet>3705</a>            // writer). A label no node carries has no interned id and matches
-<a href=#3706 id=3706 data-nosnippet>3706</a>            // nothing, so resolve it with `get_id` and return empty rather than
-<a href=#3707 id=3707 data-nosnippet>3707</a>            // interning the caller-supplied string.
-<a href=#3708 id=3708 data-nosnippet>3708</a>            </span><span class="kw">let </span><span class="prelude-val">Some</span>(label_id) = GLOBAL_INTERNER.get_id(label) <span class="kw">else </span>{
-<a href=#3709 id=3709 data-nosnippet>3709</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
-<a href=#3710 id=3710 data-nosnippet>3710</a>            };
-<a href=#3711 id=3711 data-nosnippet>3711</a>            <span class="kw">let </span>(candidates, stats) = <span class="self">self</span>.calculate_adaptive_candidates(k, label);
-<a href=#3712 id=3712 data-nosnippet>3712</a>
-<a href=#3713 id=3713 data-nosnippet>3713</a>            <span class="comment">// Important: apply adaptive over-fetch exactly once.
-<a href=#3714 id=3714 data-nosnippet>3714</a>            //
-<a href=#3715 id=3715 data-nosnippet>3715</a>            // `search_with_filter` already performs its own iterative over-fetch expansion to satisfy
-<a href=#3716 id=3716 data-nosnippet>3716</a>            // the requested `k`. Passing our already-overfetched candidate count into that API causes
-<a href=#3717 id=3717 data-nosnippet>3717</a>            // redundant expansion under contention. Instead, fetch `candidates` once and filter locally.
-<a href=#3718 id=3718 data-nosnippet>3718</a>            </span><span class="kw">let </span>candidate_results = index.search(query, candidates)<span class="question-mark">?</span>;
-<a href=#3719 id=3719 data-nosnippet>3719</a>            <span class="kw">let </span>candidate_count = candidate_results.len();
-<a href=#3720 id=3720 data-nosnippet>3720</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = Vec::with_capacity(candidate_count);
-<a href=#3721 id=3721 data-nosnippet>3721</a>
-<a href=#3722 id=3722 data-nosnippet>3722</a>            <span class="kw">for </span>(node_id, similarity) <span class="kw">in </span>candidate_results {
-<a href=#3723 id=3723 data-nosnippet>3723</a>                <span class="comment">// HOT PATH: check_node_label avoids cloning Node and Option overhead (Issue #339)
-<a href=#3724 id=3724 data-nosnippet>3724</a>                </span><span class="kw">if </span><span class="self">self</span>.indexes.check_node_label(node_id, label_id) {
-<a href=#3725 id=3725 data-nosnippet>3725</a>                    results.push((node_id, similarity));
-<a href=#3726 id=3726 data-nosnippet>3726</a>                }
-<a href=#3727 id=3727 data-nosnippet>3727</a>            }
-<a href=#3728 id=3728 data-nosnippet>3728</a>
-<a href=#3729 id=3729 data-nosnippet>3729</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
-<a href=#3730 id=3730 data-nosnippet>3730</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
-<a href=#3731 id=3731 data-nosnippet>3731</a>            }
-<a href=#3732 id=3732 data-nosnippet>3732</a>
-<a href=#3733 id=3733 data-nosnippet>3733</a>            <span class="comment">// Track observed pass rate from actual candidates examined.
-<a href=#3734 id=3734 data-nosnippet>3734</a>            </span>stats.record_search(candidate_count, results.len());
-<a href=#3735 id=3735 data-nosnippet>3735</a>            results
-<a href=#3736 id=3736 data-nosnippet>3736</a>        } <span class="kw">else </span>{
-<a href=#3737 id=3737 data-nosnippet>3737</a>            <span class="comment">// If we need to exclude a node, we might need one more result
-<a href=#3738 id=3738 data-nosnippet>3738</a>            </span><span class="kw">let </span>search_k = <span class="kw">if </span>exclude_node.is_some() {
-<a href=#3739 id=3739 data-nosnippet>3739</a>                k.saturating_add(<span class="number">1</span>)
-<a href=#3740 id=3740 data-nosnippet>3740</a>            } <span class="kw">else </span>{
-<a href=#3741 id=3741 data-nosnippet>3741</a>                k
-<a href=#3742 id=3742 data-nosnippet>3742</a>            };
-<a href=#3743 id=3743 data-nosnippet>3743</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = index.search(query, search_k)<span class="question-mark">?</span>;
+<a href=#3616 id=3616 data-nosnippet>3616</a>    <span class="doccomment">/// The node as it is now, for a save that holds `snapshot_lock`.
+<a href=#3617 id=3617 data-nosnippet>3617</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#3618 id=3618 data-nosnippet>3618</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>node_for_save(<span class="kw-2">&amp;</span><span class="self">self</span>, id: NodeId) -&gt; <span class="prelude-ty">Option</span>&lt;Node&gt; {
+<a href=#3619 id=3619 data-nosnippet>3619</a>        <span class="self">self</span>.indexes.get_node(id)
+<a href=#3620 id=3620 data-nosnippet>3620</a>    }
+<a href=#3621 id=3621 data-nosnippet>3621</a>
+<a href=#3622 id=3622 data-nosnippet>3622</a>    <span class="doccomment">/// The edge as it is now, for a save that holds `snapshot_lock`.
+<a href=#3623 id=3623 data-nosnippet>3623</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#3624 id=3624 data-nosnippet>3624</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>edge_for_save(<span class="kw-2">&amp;</span><span class="self">self</span>, id: EdgeId) -&gt; <span class="prelude-ty">Option</span>&lt;Edge&gt; {
+<a href=#3625 id=3625 data-nosnippet>3625</a>        <span class="self">self</span>.indexes.get_edge(id)
+<a href=#3626 id=3626 data-nosnippet>3626</a>    }
+<a href=#3627 id=3627 data-nosnippet>3627</a>
+<a href=#3628 id=3628 data-nosnippet>3628</a>    <span class="doccomment">/// Internal helper to get vector index and configuration.
+<a href=#3629 id=3629 data-nosnippet>3629</a>    ///
+<a href=#3630 id=3630 data-nosnippet>3630</a>    /// If `property_name` is Some, looks up that specific property.
+<a href=#3631 id=3631 data-nosnippet>3631</a>    /// If None, looks up the default property.
+<a href=#3632 id=3632 data-nosnippet>3632</a>    ///
+<a href=#3633 id=3633 data-nosnippet>3633</a>    /// Returns (property_name, index, config).
+<a href=#3634 id=3634 data-nosnippet>3634</a>    </span><span class="kw">fn </span>get_node_vector(<span class="kw-2">&amp;</span><span class="self">self</span>, node_id: NodeId, prop_name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;[f32]&gt;&gt; {
+<a href=#3635 id=3635 data-nosnippet>3635</a>        <span class="self">self</span>.indexes
+<a href=#3636 id=3636 data-nosnippet>3636</a>            .with_node(node_id, |node| {
+<a href=#3637 id=3637 data-nosnippet>3637</a>                node.properties
+<a href=#3638 id=3638 data-nosnippet>3638</a>                    .get(prop_name)
+<a href=#3639 id=3639 data-nosnippet>3639</a>                    .ok_or_else(|| {
+<a href=#3640 id=3640 data-nosnippet>3640</a>                        <span class="kw">crate</span>::core::error::Error::Storage(StorageError::PropertyNotFound(
+<a href=#3641 id=3641 data-nosnippet>3641</a>                            prop_name.to_string(),
+<a href=#3642 id=3642 data-nosnippet>3642</a>                        ))
+<a href=#3643 id=3643 data-nosnippet>3643</a>                    })<span class="question-mark">?
+<a href=#3644 id=3644 data-nosnippet>3644</a>                    </span>.as_arc_vector()
+<a href=#3645 id=3645 data-nosnippet>3645</a>                    .ok_or_else(|| {
+<a href=#3646 id=3646 data-nosnippet>3646</a>                        <span class="kw">crate</span>::core::error::Error::Vector(
+<a href=#3647 id=3647 data-nosnippet>3647</a>                            <span class="kw">crate</span>::core::error::VectorError::InvalidVector {
+<a href=#3648 id=3648 data-nosnippet>3648</a>                                reason: <span class="string">"Property is not a vector"</span>.to_string(),
+<a href=#3649 id=3649 data-nosnippet>3649</a>                            },
+<a href=#3650 id=3650 data-nosnippet>3650</a>                        )
+<a href=#3651 id=3651 data-nosnippet>3651</a>                    })
+<a href=#3652 id=3652 data-nosnippet>3652</a>            })
+<a href=#3653 id=3653 data-nosnippet>3653</a>            .transpose()<span class="question-mark">?
+<a href=#3654 id=3654 data-nosnippet>3654</a>            </span>.ok_or(<span class="kw">crate</span>::core::error::Error::Storage(
+<a href=#3655 id=3655 data-nosnippet>3655</a>                StorageError::NodeNotFound(node_id),
+<a href=#3656 id=3656 data-nosnippet>3656</a>            ))
+<a href=#3657 id=3657 data-nosnippet>3657</a>    }
+<a href=#3658 id=3658 data-nosnippet>3658</a>
+<a href=#3659 id=3659 data-nosnippet>3659</a>    <span class="doccomment">/// Validate that an embedding's dimensions match the index configuration.
+<a href=#3660 id=3660 data-nosnippet>3660</a>    </span><span class="kw">fn </span>validate_embedding_dimensions(embedding: <span class="kw-2">&amp;</span>[f32], config: <span class="kw-2">&amp;</span>HnswConfig) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#3661 id=3661 data-nosnippet>3661</a>        <span class="kw">if </span>embedding.len() != config.dimensions {
+<a href=#3662 id=3662 data-nosnippet>3662</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::core::error::Error::Vector(
+<a href=#3663 id=3663 data-nosnippet>3663</a>                <span class="kw">crate</span>::core::error::VectorError::DimensionMismatch {
+<a href=#3664 id=3664 data-nosnippet>3664</a>                    expected: config.dimensions,
+<a href=#3665 id=3665 data-nosnippet>3665</a>                    actual: embedding.len(),
+<a href=#3666 id=3666 data-nosnippet>3666</a>                },
+<a href=#3667 id=3667 data-nosnippet>3667</a>            ));
+<a href=#3668 id=3668 data-nosnippet>3668</a>        }
+<a href=#3669 id=3669 data-nosnippet>3669</a>        <span class="prelude-val">Ok</span>(())
+<a href=#3670 id=3670 data-nosnippet>3670</a>    }
+<a href=#3671 id=3671 data-nosnippet>3671</a>
+<a href=#3672 id=3672 data-nosnippet>3672</a>    <span class="kw">fn </span>get_vector_index_internal(
+<a href=#3673 id=3673 data-nosnippet>3673</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#3674 id=3674 data-nosnippet>3674</a>        property_name: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#3675 id=3675 data-nosnippet>3675</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(String, Arc&lt;HnswIndex&gt;, HnswConfig)&gt; {
+<a href=#3676 id=3676 data-nosnippet>3676</a>        <span class="kw">let </span>prop_name = <span class="kw">if let </span><span class="prelude-val">Some</span>(name) = property_name {
+<a href=#3677 id=3677 data-nosnippet>3677</a>            name.to_string()
+<a href=#3678 id=3678 data-nosnippet>3678</a>        } <span class="kw">else </span>{
+<a href=#3679 id=3679 data-nosnippet>3679</a>            <span class="self">self</span>.get_default_vector_property_name().ok_or_else(|| {
+<a href=#3680 id=3680 data-nosnippet>3680</a>                <span class="kw">crate</span>::core::error::Error::Vector(<span class="kw">crate</span>::core::error::VectorError::IndexError(
+<a href=#3681 id=3681 data-nosnippet>3681</a>                    <span class="string">"Vector index is not enabled. Call db.vector_index(\"...\").hnsw(...).enable() first."</span>.to_string(),
+<a href=#3682 id=3682 data-nosnippet>3682</a>                ))
+<a href=#3683 id=3683 data-nosnippet>3683</a>            })<span class="question-mark">?
+<a href=#3684 id=3684 data-nosnippet>3684</a>        </span>};
+<a href=#3685 id=3685 data-nosnippet>3685</a>
+<a href=#3686 id=3686 data-nosnippet>3686</a>        <span class="kw">let </span>entry = <span class="self">self</span>.vector_indexes.get(<span class="kw-2">&amp;</span>prop_name).ok_or_else(|| {
+<a href=#3687 id=3687 data-nosnippet>3687</a>            <span class="kw">crate</span>::core::error::Error::Vector(<span class="kw">crate</span>::core::error::VectorError::IndexError(<span class="macro">format!</span>(
+<a href=#3688 id=3688 data-nosnippet>3688</a>                <span class="string">"Vector index not found for property '{prop_name}'"
+<a href=#3689 id=3689 data-nosnippet>3689</a>            </span>)))
+<a href=#3690 id=3690 data-nosnippet>3690</a>        })<span class="question-mark">?</span>;
+<a href=#3691 id=3691 data-nosnippet>3691</a>
+<a href=#3692 id=3692 data-nosnippet>3692</a>        <span class="prelude-val">Ok</span>((
+<a href=#3693 id=3693 data-nosnippet>3693</a>            prop_name,
+<a href=#3694 id=3694 data-nosnippet>3694</a>            entry.value().index.clone(),
+<a href=#3695 id=3695 data-nosnippet>3695</a>            entry.value().config.clone(),
+<a href=#3696 id=3696 data-nosnippet>3696</a>        ))
+<a href=#3697 id=3697 data-nosnippet>3697</a>    }
+<a href=#3698 id=3698 data-nosnippet>3698</a>
+<a href=#3699 id=3699 data-nosnippet>3699</a>    <span class="doccomment">/// Internal helper to execute vector search with common logic.
+<a href=#3700 id=3700 data-nosnippet>3700</a>    ///
+<a href=#3701 id=3701 data-nosnippet>3701</a>    /// Handles:
+<a href=#3702 id=3702 data-nosnippet>3702</a>    /// - Adaptive over-fetch candidate calculation
+<a href=#3703 id=3703 data-nosnippet>3703</a>    /// - Filtering by label
+<a href=#3704 id=3704 data-nosnippet>3704</a>    /// - Excluding specific nodes
+<a href=#3705 id=3705 data-nosnippet>3705</a>    /// - Recording statistics
+<a href=#3706 id=3706 data-nosnippet>3706</a>    </span><span class="kw">fn </span>run_vector_search(
+<a href=#3707 id=3707 data-nosnippet>3707</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#3708 id=3708 data-nosnippet>3708</a>        index: <span class="kw-2">&amp;</span>Arc&lt;HnswIndex&gt;,
+<a href=#3709 id=3709 data-nosnippet>3709</a>        query: <span class="kw-2">&amp;</span>[f32],
+<a href=#3710 id=3710 data-nosnippet>3710</a>        k: usize,
+<a href=#3711 id=3711 data-nosnippet>3711</a>        label_filter: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#3712 id=3712 data-nosnippet>3712</a>        exclude_node: <span class="prelude-ty">Option</span>&lt;NodeId&gt;,
+<a href=#3713 id=3713 data-nosnippet>3713</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, f32)&gt;&gt; {
+<a href=#3714 id=3714 data-nosnippet>3714</a>        <span class="kw">let </span><span class="kw-2">mut </span>results = <span class="kw">if let </span><span class="prelude-val">Some</span>(label) = label_filter {
+<a href=#3715 id=3715 data-nosnippet>3715</a>            <span class="comment">// A read must never add to the process-global interner (it never
+<a href=#3716 id=3716 data-nosnippet>3716</a>            // evicts, so a reader could otherwise exhaust it and block every
+<a href=#3717 id=3717 data-nosnippet>3717</a>            // writer). A label no node carries has no interned id and matches
+<a href=#3718 id=3718 data-nosnippet>3718</a>            // nothing, so resolve it with `get_id` and return empty rather than
+<a href=#3719 id=3719 data-nosnippet>3719</a>            // interning the caller-supplied string.
+<a href=#3720 id=3720 data-nosnippet>3720</a>            </span><span class="kw">let </span><span class="prelude-val">Some</span>(label_id) = GLOBAL_INTERNER.get_id(label) <span class="kw">else </span>{
+<a href=#3721 id=3721 data-nosnippet>3721</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#3722 id=3722 data-nosnippet>3722</a>            };
+<a href=#3723 id=3723 data-nosnippet>3723</a>            <span class="kw">let </span>(candidates, stats) = <span class="self">self</span>.calculate_adaptive_candidates(k, label);
+<a href=#3724 id=3724 data-nosnippet>3724</a>
+<a href=#3725 id=3725 data-nosnippet>3725</a>            <span class="comment">// Important: apply adaptive over-fetch exactly once.
+<a href=#3726 id=3726 data-nosnippet>3726</a>            //
+<a href=#3727 id=3727 data-nosnippet>3727</a>            // `search_with_filter` already performs its own iterative over-fetch expansion to satisfy
+<a href=#3728 id=3728 data-nosnippet>3728</a>            // the requested `k`. Passing our already-overfetched candidate count into that API causes
+<a href=#3729 id=3729 data-nosnippet>3729</a>            // redundant expansion under contention. Instead, fetch `candidates` once and filter locally.
+<a href=#3730 id=3730 data-nosnippet>3730</a>            </span><span class="kw">let </span>candidate_results = index.search(query, candidates)<span class="question-mark">?</span>;
+<a href=#3731 id=3731 data-nosnippet>3731</a>            <span class="kw">let </span>candidate_count = candidate_results.len();
+<a href=#3732 id=3732 data-nosnippet>3732</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = Vec::with_capacity(candidate_count);
+<a href=#3733 id=3733 data-nosnippet>3733</a>
+<a href=#3734 id=3734 data-nosnippet>3734</a>            <span class="kw">for </span>(node_id, similarity) <span class="kw">in </span>candidate_results {
+<a href=#3735 id=3735 data-nosnippet>3735</a>                <span class="comment">// HOT PATH: check_node_label avoids cloning Node and Option overhead (Issue #339)
+<a href=#3736 id=3736 data-nosnippet>3736</a>                </span><span class="kw">if </span><span class="self">self</span>.indexes.check_node_label(node_id, label_id) {
+<a href=#3737 id=3737 data-nosnippet>3737</a>                    results.push((node_id, similarity));
+<a href=#3738 id=3738 data-nosnippet>3738</a>                }
+<a href=#3739 id=3739 data-nosnippet>3739</a>            }
+<a href=#3740 id=3740 data-nosnippet>3740</a>
+<a href=#3741 id=3741 data-nosnippet>3741</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
+<a href=#3742 id=3742 data-nosnippet>3742</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
+<a href=#3743 id=3743 data-nosnippet>3743</a>            }
 <a href=#3744 id=3744 data-nosnippet>3744</a>
-<a href=#3745 id=3745 data-nosnippet>3745</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
-<a href=#3746 id=3746 data-nosnippet>3746</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
-<a href=#3747 id=3747 data-nosnippet>3747</a>            }
-<a href=#3748 id=3748 data-nosnippet>3748</a>            results
-<a href=#3749 id=3749 data-nosnippet>3749</a>        };
-<a href=#3750 id=3750 data-nosnippet>3750</a>
-<a href=#3751 id=3751 data-nosnippet>3751</a>        results.truncate(k);
-<a href=#3752 id=3752 data-nosnippet>3752</a>        <span class="prelude-val">Ok</span>(results)
-<a href=#3753 id=3753 data-nosnippet>3753</a>    }
-<a href=#3754 id=3754 data-nosnippet>3754</a>}
-<a href=#3755 id=3755 data-nosnippet>3755</a>
-<a href=#3756 id=3756 data-nosnippet>3756</a><span class="kw">impl </span>Default <span class="kw">for </span>CurrentStorage {
-<a href=#3757 id=3757 data-nosnippet>3757</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
-<a href=#3758 id=3758 data-nosnippet>3758</a>        <span class="self">Self</span>::new()
-<a href=#3759 id=3759 data-nosnippet>3759</a>    }
-<a href=#3760 id=3760 data-nosnippet>3760</a>}
-<a href=#3761 id=3761 data-nosnippet>3761</a>
-<a href=#3762 id=3762 data-nosnippet>3762</a><span class="attr">#[cfg(test)]
-<a href=#3763 id=3763 data-nosnippet>3763</a></span><span class="kw">mod </span>tests;
-<a href=#3764 id=3764 data-nosnippet>3764</a>
-<a href=#3765 id=3765 data-nosnippet>3765</a><span class="doccomment">/// Issue #3788: the replica apply gate, exercised through `CurrentStorage`'s
-<a href=#3766 id=3766 data-nosnippet>3766</a>/// own surface rather than the gate primitive in isolation.
-<a href=#3767 id=3767 data-nosnippet>3767</a></span><span class="attr">#[cfg(test)]
-<a href=#3768 id=3768 data-nosnippet>3768</a></span><span class="kw">mod </span>apply_gate_tests;
-<a href=#3769 id=3769 data-nosnippet>3769</a>
-<a href=#3770 id=3770 data-nosnippet>3770</a><span class="attr">#[cfg(test)]
-<a href=#3771 id=3771 data-nosnippet>3771</a></span><span class="kw">mod </span>coverage_tests;
-<a href=#3772 id=3772 data-nosnippet>3772</a>
-<a href=#3773 id=3773 data-nosnippet>3773</a><span class="attr">#[cfg(test)]
-<a href=#3774 id=3774 data-nosnippet>3774</a></span><span class="kw">mod </span>accessor_tests;
-<a href=#3775 id=3775 data-nosnippet>3775</a>
-<a href=#3776 id=3776 data-nosnippet>3776</a><span class="doccomment">/// Issue #3621: WAL replay reruns `update_node_direct`, so the corrected
-<a href=#3777 id=3777 data-nosnippet>3777</a>/// temporal de-indexing must reconstruct the right point-in-time state after a
-<a href=#3778 id=3778 data-nosnippet>3778</a>/// crash-recovery replay. These tests drive `insert_node_direct` /
-<a href=#3779 id=3779 data-nosnippet>3779</a>/// `update_node_direct` — the exact entry points recovery calls at
-<a href=#3780 id=3780 data-nosnippet>3780</a>/// `storage/recovery.rs` (`current.insert_node_direct` / `current.update_node_direct`)
-<a href=#3781 id=3781 data-nosnippet>3781</a>/// — with a temporal vector index enabled, then trigger snapshots via
-<a href=#3782 id=3782 data-nosnippet>3782</a>/// `on_temporal_vector_transaction` (the same hook the commit path fires). A
-<a href=#3783 id=3783 data-nosnippet>3783</a>/// true open→reopen test cannot cover this: the temporal vector index is an
-<a href=#3784 id=3784 data-nosnippet>3784</a>/// in-memory index whose config is not persisted, so replay only repopulates it
-<a href=#3785 id=3785 data-nosnippet>3785</a>/// when it is re-enabled beforehand — which is precisely what exercising the
-<a href=#3786 id=3786 data-nosnippet>3786</a>/// replay entry points here simulates.
-<a href=#3787 id=3787 data-nosnippet>3787</a></span><span class="attr">#[cfg(test)]
-<a href=#3788 id=3788 data-nosnippet>3788</a></span><span class="kw">mod </span>deindex_replay_tests;
+<a href=#3745 id=3745 data-nosnippet>3745</a>            <span class="comment">// Track observed pass rate from actual candidates examined.
+<a href=#3746 id=3746 data-nosnippet>3746</a>            </span>stats.record_search(candidate_count, results.len());
+<a href=#3747 id=3747 data-nosnippet>3747</a>            results
+<a href=#3748 id=3748 data-nosnippet>3748</a>        } <span class="kw">else </span>{
+<a href=#3749 id=3749 data-nosnippet>3749</a>            <span class="comment">// If we need to exclude a node, we might need one more result
+<a href=#3750 id=3750 data-nosnippet>3750</a>            </span><span class="kw">let </span>search_k = <span class="kw">if </span>exclude_node.is_some() {
+<a href=#3751 id=3751 data-nosnippet>3751</a>                k.saturating_add(<span class="number">1</span>)
+<a href=#3752 id=3752 data-nosnippet>3752</a>            } <span class="kw">else </span>{
+<a href=#3753 id=3753 data-nosnippet>3753</a>                k
+<a href=#3754 id=3754 data-nosnippet>3754</a>            };
+<a href=#3755 id=3755 data-nosnippet>3755</a>            <span class="kw">let </span><span class="kw-2">mut </span>results = index.search(query, search_k)<span class="question-mark">?</span>;
+<a href=#3756 id=3756 data-nosnippet>3756</a>
+<a href=#3757 id=3757 data-nosnippet>3757</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(exclude_id) = exclude_node {
+<a href=#3758 id=3758 data-nosnippet>3758</a>                results.retain(|(id, <span class="kw">_</span>)| <span class="kw-2">*</span>id != exclude_id);
+<a href=#3759 id=3759 data-nosnippet>3759</a>            }
+<a href=#3760 id=3760 data-nosnippet>3760</a>            results
+<a href=#3761 id=3761 data-nosnippet>3761</a>        };
+<a href=#3762 id=3762 data-nosnippet>3762</a>
+<a href=#3763 id=3763 data-nosnippet>3763</a>        results.truncate(k);
+<a href=#3764 id=3764 data-nosnippet>3764</a>        <span class="prelude-val">Ok</span>(results)
+<a href=#3765 id=3765 data-nosnippet>3765</a>    }
+<a href=#3766 id=3766 data-nosnippet>3766</a>}
+<a href=#3767 id=3767 data-nosnippet>3767</a>
+<a href=#3768 id=3768 data-nosnippet>3768</a><span class="kw">impl </span>Default <span class="kw">for </span>CurrentStorage {
+<a href=#3769 id=3769 data-nosnippet>3769</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
+<a href=#3770 id=3770 data-nosnippet>3770</a>        <span class="self">Self</span>::new()
+<a href=#3771 id=3771 data-nosnippet>3771</a>    }
+<a href=#3772 id=3772 data-nosnippet>3772</a>}
+<a href=#3773 id=3773 data-nosnippet>3773</a>
+<a href=#3774 id=3774 data-nosnippet>3774</a><span class="attr">#[cfg(test)]
+<a href=#3775 id=3775 data-nosnippet>3775</a></span><span class="kw">mod </span>tests;
+<a href=#3776 id=3776 data-nosnippet>3776</a>
+<a href=#3777 id=3777 data-nosnippet>3777</a><span class="doccomment">/// Issue #3788: the replica apply gate, exercised through `CurrentStorage`'s
+<a href=#3778 id=3778 data-nosnippet>3778</a>/// own surface rather than the gate primitive in isolation.
+<a href=#3779 id=3779 data-nosnippet>3779</a></span><span class="attr">#[cfg(test)]
+<a href=#3780 id=3780 data-nosnippet>3780</a></span><span class="kw">mod </span>apply_gate_tests;
+<a href=#3781 id=3781 data-nosnippet>3781</a>
+<a href=#3782 id=3782 data-nosnippet>3782</a><span class="attr">#[cfg(test)]
+<a href=#3783 id=3783 data-nosnippet>3783</a></span><span class="kw">mod </span>coverage_tests;
+<a href=#3784 id=3784 data-nosnippet>3784</a>
+<a href=#3785 id=3785 data-nosnippet>3785</a><span class="attr">#[cfg(test)]
+<a href=#3786 id=3786 data-nosnippet>3786</a></span><span class="kw">mod </span>accessor_tests;
+<a href=#3787 id=3787 data-nosnippet>3787</a>
+<a href=#3788 id=3788 data-nosnippet>3788</a><span class="doccomment">/// Issue #3621: WAL replay reruns `update_node_direct`, so the corrected
+<a href=#3789 id=3789 data-nosnippet>3789</a>/// temporal de-indexing must reconstruct the right point-in-time state after a
+<a href=#3790 id=3790 data-nosnippet>3790</a>/// crash-recovery replay. These tests drive `insert_node_direct` /
+<a href=#3791 id=3791 data-nosnippet>3791</a>/// `update_node_direct` — the exact entry points recovery calls at
+<a href=#3792 id=3792 data-nosnippet>3792</a>/// `storage/recovery.rs` (`current.insert_node_direct` / `current.update_node_direct`)
+<a href=#3793 id=3793 data-nosnippet>3793</a>/// — with a temporal vector index enabled, then trigger snapshots via
+<a href=#3794 id=3794 data-nosnippet>3794</a>/// `on_temporal_vector_transaction` (the same hook the commit path fires). A
+<a href=#3795 id=3795 data-nosnippet>3795</a>/// true open→reopen test cannot cover this: the temporal vector index is an
+<a href=#3796 id=3796 data-nosnippet>3796</a>/// in-memory index whose config is not persisted, so replay only repopulates it
+<a href=#3797 id=3797 data-nosnippet>3797</a>/// when it is re-enabled beforehand — which is precisely what exercising the
+<a href=#3798 id=3798 data-nosnippet>3798</a>/// replay entry points here simulates.
+<a href=#3799 id=3799 data-nosnippet>3799</a></span><span class="attr">#[cfg(test)]
+<a href=#3800 id=3800 data-nosnippet>3800</a></span><span class="kw">mod </span>deindex_replay_tests;
 </code></pre></div></section></main></body></html>
