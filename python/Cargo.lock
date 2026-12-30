@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "aletheiadb"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "aletheiadb-py"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aletheiadb",
  "chrono",
