@@ -960,6 +960,7 @@ impl AletheiaDB {
         db.restore_vector_index_configs(vector_indexes);
 
         if let (Some(manager), Some(tracker)) = (&db.persistence_manager, &db.persistence_tracker) {
+            let _saves = manager.lock_saves();
             crate::storage::index_persistence::operations::persist_all_indexes(
                 &db.current,
                 &db.historical,

@@ -29,8 +29,8 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use super::iterators::{
-    Aggregation, DeadlinePoll, DeadlinePollIterator, IndexedNodesIterator, NodeScanIterator,
-    PropertyScanIterator, ResultIterator, count_row, count_rows, is_resource_exhausted,
+    Aggregation, DeadlinePoll, DeadlinePollIterator, NodeScanIterator, ResultIterator, count_row,
+    count_rows, is_resource_exhausted,
 };
 use super::{QueryExecutor, QueryRow, RowNeeds};
 use crate::core::error::{Error, Result};
@@ -111,6 +111,7 @@ fn row_local_scan(op: &PhysicalOp) -> Option<(&PhysicalOp, bool)> {
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
         | PhysicalOp::PropertyValuesScan { .. }
+        | PhysicalOp::PatternEndScan { .. }
         | PhysicalOp::NodeLookup { .. } => Some((op, false)),
         PhysicalOp::TemporalNodeScan { .. } | PhysicalOp::TemporalNodeRangeScan { .. } => {
             Some((op, true))
@@ -151,7 +152,7 @@ impl QueryExecutor {
         }
         Ok(Some(match op {
             PhysicalOp::Count { input } => {
-                let Some(chunks) = self.chunks(input, needs) else {
+                let Some(chunks) = self.chunks(input, needs)? else {
                     return Ok(None);
                 };
                 Box::new(ParallelFold::new(chunks, Fold::Count))
@@ -161,14 +162,14 @@ impl QueryExecutor {
                 group_keys,
                 aggregates,
             } => {
-                let Some(chunks) = self.chunks(input, needs) else {
+                let Some(chunks) = self.chunks(input, needs)? else {
                     return Ok(None);
                 };
                 let fold = Aggregation::new(group_keys.clone(), aggregates.clone());
                 Box::new(ParallelFold::new(chunks, Fold::Aggregate(fold)))
             }
             PhysicalOp::Sort { input, .. } => {
-                let Some(chunks) = self.chunks(input, needs) else {
+                let Some(chunks) = self.chunks(input, needs)? else {
                     return Ok(None);
                 };
                 Box::new(ParallelSort {
@@ -183,7 +184,7 @@ impl QueryExecutor {
             PhysicalOp::Distinct { input }
             | PhysicalOp::VectorRerank { input, .. }
             | PhysicalOp::ExactVectorSearch { input, .. } => {
-                let Some(mut chunks) = self.chunks(input, needs) else {
+                let Some(mut chunks) = self.chunks(input, needs)? else {
                     return Ok(None);
                 };
                 chunks.pipeline.op = op.clone();
@@ -195,7 +196,7 @@ impl QueryExecutor {
                 self.build_pipe(op, rows, needs)?
             }
             _ => match row_local_scan(op) {
-                Some((_, true)) => match self.chunks(op, needs) {
+                Some((_, true)) => match self.chunks(op, needs)? {
                     Some(chunks) => Box::new(ParallelScan::new(chunks)?),
                     None => return Ok(None),
                 },
@@ -206,51 +207,21 @@ impl QueryExecutor {
 
     /// Split the rows of `op` into chunks. `None` when they do not split, or
     /// when there is nothing to split or no pool.
-    fn chunks(&self, op: &PhysicalOp, needs: RowNeeds) -> Option<Chunks> {
-        let (scan, _) = row_local_scan(op)?;
-        let pool = query_pool()?;
-        let ids = match scan {
-            PhysicalOp::NodeScan { label, .. } => {
-                // A sparse id space is read in pages, not by range.
-                let ids = NodeScanIterator::new(label.clone(), Arc::clone(&self.current))
-                    .id_range()
-                    .filter(|ids| ids.end - ids.start > CHUNK_IDS as u64)?;
-                StartIds::Range(ids)
-            }
-            PhysicalOp::NodeLookup { node_ids } => {
-                if node_ids.len() <= CHUNK_IDS {
-                    return None;
-                }
-                StartIds::List(node_ids.clone())
-            }
-            PhysicalOp::PropertyScan {
-                label, key, value, ..
-            } => StartIds::List(
-                PropertyScanIterator::new(
-                    label.clone(),
-                    key.clone(),
-                    value,
-                    Arc::clone(&self.current),
-                )
-                .matching_ids(),
-            ),
-            PhysicalOp::PropertyRangeScan {
-                label, key, range, ..
-            } => StartIds::List(
-                IndexedNodesIterator::in_range(label, key, range, &self.current)?.into_ids(),
-            ),
-            PhysicalOp::PropertyValuesScan {
-                label, key, values, ..
-            } => StartIds::List(
-                IndexedNodesIterator::with_values(label, key, values, &self.current)?.into_ids(),
-            ),
-            _ => StartIds::List(self.temporal_scan_candidates()),
+    fn chunks(&self, op: &PhysicalOp, needs: RowNeeds) -> Result<Option<Chunks>> {
+        let Some((scan, _)) = row_local_scan(op) else {
+            return Ok(None);
+        };
+        let Some(pool) = query_pool() else {
+            return Ok(None);
+        };
+        let Some(ids) = self.start_ids_of(scan)? else {
+            return Ok(None);
         };
         let mut executor = self.share();
         // A missed deadline stops every chunk but counts once, in
         // `Chunks::stop`.
         executor.config.counters = None;
-        Some(Chunks {
+        Ok(Some(Chunks {
             pipeline: Pipeline {
                 executor,
                 op: op.clone(),
@@ -260,7 +231,40 @@ impl QueryExecutor {
             pool,
             always: needs.parallel,
             deadline: self.deadline_poll(),
+        }))
+    }
+
+    /// The start nodes of `scan`. `None` when there are too few to split.
+    fn start_ids_of(&self, scan: &PhysicalOp) -> Result<Option<StartIds>> {
+        Ok(match scan {
+            PhysicalOp::NodeScan { label, .. } => self
+                .scan_range(label.as_ref())
+                .filter(|ids| ids.end - ids.start > CHUNK_IDS as u64)
+                .map(StartIds::Range),
+            PhysicalOp::PatternEndScan {
+                label,
+                hops,
+                end,
+                max_edges,
+                ..
+            } => match self.pattern_start_ids(hops, end, *max_edges)? {
+                Some(ids) => Some(StartIds::List(ids)),
+                // Also when there are few: `None` here would repeat the walk.
+                None => self.scan_range(label.as_ref()).map(StartIds::Range),
+            },
+            PhysicalOp::NodeLookup { node_ids } if node_ids.len() <= CHUNK_IDS => None,
+            PhysicalOp::NodeLookup { .. }
+            | PhysicalOp::PropertyScan { .. }
+            | PhysicalOp::PropertyRangeScan { .. }
+            | PhysicalOp::PropertyValuesScan { .. } => self.indexed_ids(scan).map(StartIds::List),
+            _ => Some(StartIds::List(self.temporal_scan_candidates())),
         })
+    }
+
+    /// The ids that a scan of `label` reads. `None` when the id space is sparse:
+    /// such a scan reads pages, not a range.
+    fn scan_range(&self, label: Option<&String>) -> Option<Range<u64>> {
+        NodeScanIterator::new(label.cloned(), Arc::clone(&self.current)).id_range()
     }
 
     /// Another executor over the same storage and with the same settings.

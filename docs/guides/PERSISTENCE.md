@@ -152,7 +152,7 @@ WalConfigBuilder::new()
     .num_stripes(16)                        // Concurrent append stripes (power of 2)
     .stripe_capacity(1024)                  // Ring buffer capacity per stripe
     .segment_size(64 * 1024 * 1024)        // 64MB segment size
-    .segments_to_retain(10)                // Keep last 10 segments
+    .segments_to_retain(10)                // Keep at least 10 old segments
     .durability_mode(DurabilityMode::GroupCommit {
         max_delay_ms: 1,
         max_batch_size: 200,
@@ -234,7 +234,7 @@ PersistenceConfig {
     // Memory-mapped loading for large indexes
     use_mmap: true,
 
-    // Save once more when the database closes
+    // Save once more when the database closes, if something changed
     persist_on_shutdown: true,
 
     // When the background worker saves each kind of index

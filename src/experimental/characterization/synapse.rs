@@ -38,7 +38,7 @@
 //! ```
 
 use crate::AletheiaDB;
-use crate::core::error::{Error, Result};
+use crate::core::error::{Error, Result, existing_node};
 // `IdHashBuilder` for the DashMap below (its shard selector reads the high bits
 // of the hash, so an identity hash collapses every entry into shard 0);
 // `IdentityHasher` for the plain `HashMap`s in the pathfinding code, which have
@@ -241,7 +241,9 @@ impl<'a> Synapse<'a> {
             for edge_id in self.db.get_outgoing_edges(current) {
                 let neighbor = self.db.get_edge_target(edge_id)?;
 
-                let neighbor_node = self.db.get_node(neighbor)?;
+                let Some(neighbor_node) = existing_node(self.db.get_node(neighbor))? else {
+                    continue; // orphaned edge
+                };
                 let neighbor_vec = neighbor_node
                     .properties
                     .get(vector_prop)

@@ -89,7 +89,8 @@ pub struct WalConfig {
     /// Default: "aletheiadb/wal"
     pub wal_dir: std::path::PathBuf,
 
-    /// Number of WAL segments to keep for recovery.
+    /// The fewest old WAL segments to keep. The log keeps more until an index
+    /// save holds their data. Without index persistence it keeps all of them.
     /// Default: 10
     pub segments_to_retain: usize,
 
@@ -344,7 +345,7 @@ impl WalConfigBuilder {
         self
     }
 
-    /// Set the number of WAL segments to retain.
+    /// Set the fewest old WAL segments to keep.
     ///
     /// # Errors
     ///

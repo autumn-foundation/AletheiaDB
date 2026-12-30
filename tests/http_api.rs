@@ -281,6 +281,52 @@ async fn pagination_and_neighbor_deduplication() {
     assert_eq!(n2_count, 1, "neighbor should appear exactly once");
 }
 
+/// Issue #4263: a plain delete keeps the edge. The deleted neighbor is left out
+/// and takes no place in a page.
+#[tokio::test]
+async fn find_neighbors_skips_a_deleted_neighbor() {
+    let (client, db) = client_with_db();
+    let ids: Vec<_> = (0..4)
+        .map(|_| {
+            db.create_node("N", aletheiadb::core::PropertyMap::new())
+                .unwrap()
+        })
+        .collect();
+    let [hub, gone, second, third] = ids[..] else {
+        unreachable!("four nodes")
+    };
+    for target in [gone, second, third] {
+        db.create_edge(hub, target, "K", aletheiadb::core::PropertyMap::new())
+            .unwrap();
+    }
+    let (status, body) = post_query(
+        &client,
+        &json!({ "operation": "bulk_delete_nodes", "node_ids": [gone.as_u64()] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    let mut paged = Vec::new();
+    for offset in 0..3 {
+        let (status, body) = post_query(
+            &client,
+            &json!({
+                "operation": "find_neighbors",
+                "node_id": hub.as_u64(),
+                "limit": 1,
+                "offset": offset
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let page = body["data"].as_array().unwrap();
+        assert_eq!(page.len(), usize::from(offset < 2), "page {offset}: {body}");
+        paged.extend(page.iter().map(|n| n["id"].as_u64().unwrap()));
+    }
+    paged.sort_unstable();
+    assert_eq!(paged, [second.as_u64(), third.as_u64()]);
+}
+
 #[tokio::test]
 async fn bulk_crud_and_bulk_query_endpoints_work() {
     let (client, db) = client_with_db();

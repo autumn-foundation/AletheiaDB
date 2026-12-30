@@ -16,6 +16,8 @@ use super::strings::{
     FileSpace, InternerRemap, load_string_interner_with_keyring, save_string_table_with_keyring,
 };
 use crate::encryption::cipher::Cipher;
+use crate::storage::wal::LSN;
+use crate::storage::wal::retention::SnapshotLsn;
 
 /// Manages index persistence directory structure.
 pub struct IndexPersistenceManager {
@@ -55,6 +57,12 @@ pub struct IndexPersistenceManager {
     /// index file of the directory stores positions in it, never live ids. A
     /// private leaf: a holder takes no other AletheiaDB lock.
     file_space: parking_lot::Mutex<FileSpace>,
+    /// Where to publish the LSN of the manifest on disk. The WAL deletes only
+    /// segments below it. The lock also makes one manifest save at a time, so
+    /// the published LSN is that of the file. A private leaf.
+    snapshot_lsn: parking_lot::Mutex<Option<Arc<SnapshotLsn>>>,
+    /// Held for a whole save. See [`Self::lock_saves`].
+    save_lock: parking_lot::Mutex<()>,
 }
 
 impl IndexPersistenceManager {
@@ -66,6 +74,8 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -84,6 +94,8 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -111,6 +123,8 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -129,6 +143,8 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            snapshot_lsn: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
         }
     }
 
@@ -364,6 +380,18 @@ impl IndexPersistenceManager {
         }
     }
 
+    /// Wait for a running save, and keep other saves out.
+    ///
+    /// Take it before the applied watermark is read. Without it, a slow save
+    /// can put its older file over the file of a later save, while the manifest
+    /// has the LSN of the later one. Recovery would then skip the commits
+    /// between the two.
+    ///
+    /// It comes before every lock of a commit. It is not reentrant.
+    pub(crate) fn lock_saves(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.save_lock.lock()
+    }
+
     /// The LSN of the manifest on disk, before anything else is loaded.
     ///
     /// Returns `None` if there is no readable manifest.
@@ -380,7 +408,22 @@ impl IndexPersistenceManager {
     /// Save the manifest.
     pub fn save_manifest(&self, manifest: &IndexManifest) -> Result<()> {
         self.ensure_directories()?;
-        save_manifest_with_keyring(manifest, &self.manifest_path(), self.keyring().as_ref())
+        let snapshot_lsn = self.snapshot_lsn.lock();
+        // A failed save can leave either manifest on disk, so the lower LSN
+        // holds until the save is done.
+        if let Some(published) = snapshot_lsn.as_ref() {
+            published.lower_to(LSN(manifest.lsn));
+        }
+        save_manifest_with_keyring(manifest, &self.manifest_path(), self.keyring().as_ref())?;
+        if let Some(published) = snapshot_lsn.as_ref() {
+            published.set(LSN(manifest.lsn));
+        }
+        Ok(())
+    }
+
+    /// Publish the LSN of each manifest that this manager saves to `target`.
+    pub(crate) fn publish_snapshot_lsn(&self, target: &Arc<SnapshotLsn>) {
+        *self.snapshot_lsn.lock() = Some(Arc::clone(target));
     }
 
     /// Save the string interner, returning the exact number of strings written.

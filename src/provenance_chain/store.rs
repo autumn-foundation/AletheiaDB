@@ -7,17 +7,25 @@
 //! - `head` — an atomically-rewritten [`ChainHead`] checkpoint (`ALCHEAD1` magic +
 //!   version + payload), enabling fast startup without replaying the whole log.
 //!
-//! The format version names the chain's hash (ADR-0073 Phase 3): `1` is
-//! SHA-256 (32-byte digests), `2` is SHA-384 (48-byte digests). A new store
-//! takes the hash it is opened with; an existing store keeps the hash its
-//! files record.
+//! The format version names the chain's hash (ADR-0073 Phase 3) and its leaf
+//! form (ADR-0092):
+//!
+//! | Leaves | SHA-256 (32 bytes) | SHA-384 (48 bytes) |
+//! |---|---|---|
+//! | 0.6.0 and older: an update can bind the id of a structural version | 1 | 2 |
+//! | No leaf binds such an id | 3 | 4 |
+//!
+//! A new store takes the hash it is opened with; an existing store keeps the
+//! hash its files record. The first record written to an old store changes its
+//! version, so that an old build refuses the chain. It would report the new
+//! leaves as tampering.
 //!
 //! Torn-tail tolerance: [`ChainStore::load`] returns the longest valid prefix of
 //! records. A partially-written trailing frame (crash mid-append) is dropped
 //! rather than failing the load, mirroring WAL recovery.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -29,10 +37,16 @@ use crate::core::durable_fs::fsync_parent_dir;
 
 const LOG_MAGIC: &[u8; 8] = b"ALCHAIN1";
 const HEAD_MAGIC: &[u8; 8] = b"ALCHEAD1";
-/// Format version of a SHA-256 chain (every chain before ADR-0073 Phase 3).
-const FORMAT_VERSION_SHA256: u32 = 1;
-/// Format version of a SHA-384 chain.
-const FORMAT_VERSION_SHA384: u32 = 2;
+/// SHA-256 chain with old leaves.
+const FORMAT_VERSION_SHA256_V1: u32 = 1;
+/// SHA-384 chain with old leaves.
+const FORMAT_VERSION_SHA384_V1: u32 = 2;
+/// SHA-256 chain.
+const FORMAT_VERSION_SHA256: u32 = 3;
+/// SHA-384 chain.
+const FORMAT_VERSION_SHA384: u32 = 4;
+/// Offset of the version in a header, after the magic.
+const VERSION_OFFSET: usize = 8;
 const HEADER_LEN: usize = 12; // magic(8) + version(4)
 
 const fn format_version(hash: ChainHashAlgorithm) -> u32 {
@@ -44,8 +58,8 @@ const fn format_version(hash: ChainHashAlgorithm) -> u32 {
 
 const fn hash_for_version(version: u32) -> Option<ChainHashAlgorithm> {
     match version {
-        FORMAT_VERSION_SHA256 => Some(ChainHashAlgorithm::Sha256),
-        FORMAT_VERSION_SHA384 => Some(ChainHashAlgorithm::Sha384),
+        FORMAT_VERSION_SHA256_V1 | FORMAT_VERSION_SHA256 => Some(ChainHashAlgorithm::Sha256),
+        FORMAT_VERSION_SHA384_V1 | FORMAT_VERSION_SHA384 => Some(ChainHashAlgorithm::Sha384),
         _ => None,
     }
 }
@@ -57,8 +71,15 @@ pub struct ChainStore {
     fsync: ChainFsyncMode,
     /// The chain's hash, from its files (or the caller, for a new store).
     hash: ChainHashAlgorithm,
-    /// Append handle guarded for cross-thread appends.
-    append: Mutex<File>,
+    /// The log, guarded for cross-thread appends.
+    append: Mutex<Log>,
+}
+
+/// The open log file.
+struct Log {
+    file: File,
+    /// The format version in its header.
+    version: u32,
 }
 
 impl ChainStore {
@@ -80,18 +101,19 @@ impl ChainStore {
         let log_path = dir.join("chain.log");
         let head_path = dir.join("head");
 
-        let hash = if log_path.exists() {
+        let version = if log_path.exists() {
             // Validate the existing header eagerly.
             let mut f = File::open(&log_path)?;
             let mut header = [0u8; HEADER_LEN];
             f.read_exact(&mut header)
                 .map_err(|_| ChainError::HeaderMismatch("chain log too short for header".into()))?;
-            validate_header(&header)?
+            validate_header(&header)?;
+            header_version(&header)
         } else {
             // A head checkpoint without a log names the chain's hash; keep it.
-            let hash = match std::fs::read(&head_path) {
-                Ok(bytes) => head_header_hash(&bytes)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_hash,
+            let version = match std::fs::read(&head_path) {
+                Ok(bytes) => format_version(head_header_hash(&bytes)?),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => format_version(new_hash),
                 Err(e) => return Err(e.into()),
             };
             let mut f = OpenOptions::new()
@@ -100,22 +122,23 @@ impl ChainStore {
                 .open(&log_path)?;
             let mut header = Vec::with_capacity(HEADER_LEN);
             header.extend_from_slice(LOG_MAGIC);
-            header.extend_from_slice(&format_version(hash).to_be_bytes());
+            header.extend_from_slice(&version.to_be_bytes());
             f.write_all(&header)?;
             f.sync_all()?;
             // Later appends fsync only the file, so its directory entry must
             // be durable from the start.
             fsync_parent_dir(&log_path);
-            hash
+            version
         };
+        let hash = hash_for_version(version).ok_or_else(|| unsupported_log_version(version))?;
 
-        let append = OpenOptions::new().append(true).open(&log_path)?;
+        let file = OpenOptions::new().append(true).open(&log_path)?;
         Ok(ChainStore {
             log_path,
             head_path,
             fsync,
             hash,
-            append: Mutex::new(append),
+            append: Mutex::new(Log { file, version }),
         })
     }
 
@@ -140,11 +163,28 @@ impl ChainStore {
             .append
             .lock()
             .map_err(|_| ChainError::Io("chain append lock poisoned".into()))?;
-        guard.write_all(&framed)?;
+        self.upgrade_header(&mut guard)?;
+        guard.file.write_all(&framed)?;
         match self.fsync {
-            ChainFsyncMode::PerTransaction => guard.sync_all()?,
+            ChainFsyncMode::PerTransaction => guard.file.sync_all()?,
             ChainFsyncMode::Batched | ChainFsyncMode::Never => {}
         }
+        Ok(())
+    }
+
+    /// Set the format version of an old log before the first new record goes
+    /// into it. The hash does not change, so a crash leaves a valid header.
+    fn upgrade_header(&self, log: &mut Log) -> ChainResult<()> {
+        let version = format_version(self.hash);
+        if log.version == version {
+            return Ok(());
+        }
+        // The append handle writes only at the end.
+        let mut file = OpenOptions::new().write(true).open(&self.log_path)?;
+        file.seek(SeekFrom::Start(VERSION_OFFSET as u64))?;
+        file.write_all(&version.to_be_bytes())?;
+        file.sync_all()?;
+        log.version = version;
         Ok(())
     }
 
@@ -189,9 +229,12 @@ impl ChainStore {
             .append
             .lock()
             .map_err(|_| ChainError::Io("chain append lock poisoned".into()))?;
-        *guard = new_append;
+        *guard = Log {
+            file: new_append,
+            version: format_version(self.hash),
+        };
         if self.fsync == ChainFsyncMode::PerTransaction {
-            guard.sync_all()?;
+            guard.file.sync_all()?;
         }
         Ok(())
     }
@@ -204,7 +247,7 @@ impl ChainStore {
             .append
             .lock()
             .map_err(|_| ChainError::Io("chain append lock poisoned".into()))?;
-        guard.sync_all()?;
+        guard.file.sync_all()?;
         Ok(())
     }
 
@@ -251,9 +294,14 @@ impl ChainStore {
     pub fn write_head_checkpoint(&self, head: &ChainHead) -> ChainResult<()> {
         self.check_hash(head.hash_algorithm())?;
         self.check_hash(head.digest.algorithm())?;
+        let version = self
+            .append
+            .lock()
+            .map_err(|_| ChainError::Io("chain append lock poisoned".into()))?
+            .version;
         let mut payload = Vec::new();
         payload.extend_from_slice(HEAD_MAGIC);
-        payload.extend_from_slice(&format_version(self.hash).to_be_bytes());
+        payload.extend_from_slice(&version.to_be_bytes());
         payload.extend_from_slice(&head.encode());
 
         let tmp_path = self.head_path.with_extension("tmp");
@@ -311,7 +359,7 @@ fn head_header_hash(bytes: &[u8]) -> ChainResult<ChainHashAlgorithm> {
     if &bytes[..8] != HEAD_MAGIC {
         return Err(ChainError::HeaderMismatch("bad head magic".into()));
     }
-    let version = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    let version = header_version(bytes);
     hash_for_version(version)
         .ok_or_else(|| ChainError::HeaderMismatch(format!("unsupported head version {version}")))
 }
@@ -324,10 +372,18 @@ fn validate_header(header: &[u8]) -> ChainResult<ChainHashAlgorithm> {
     if &header[..8] != LOG_MAGIC {
         return Err(ChainError::HeaderMismatch("bad chain log magic".into()));
     }
-    let version = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
-    hash_for_version(version).ok_or_else(|| {
-        ChainError::HeaderMismatch(format!("unsupported chain log version {version}"))
-    })
+    let version = header_version(header);
+    hash_for_version(version).ok_or_else(|| unsupported_log_version(version))
+}
+
+/// The version in a header. The caller has checked its length.
+fn header_version(header: &[u8]) -> u32 {
+    let at = VERSION_OFFSET;
+    u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+}
+
+fn unsupported_log_version(version: u32) -> ChainError {
+    ChainError::HeaderMismatch(format!("unsupported chain log version {version}"))
 }
 
 #[cfg(test)]

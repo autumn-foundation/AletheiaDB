@@ -20,6 +20,7 @@ use rand::rngs::OsRng;
 use rand::{RngCore, TryRngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
@@ -136,8 +137,10 @@ pub struct AuthStore {
     records: DashMap<String, KeyRecord>,
     /// When `Some`, admin mutations are persisted to this JSON file.
     persist_path: Option<PathBuf>,
-    /// Serializes snapshot+write cycles so concurrent saves can't interleave.
-    save_lock: parking_lot::Mutex<()>,
+    /// Ids of revoked keys that the persisted file can still hold, because the
+    /// save of their revocation has not succeeded yet. The lock also
+    /// serializes snapshot+write cycles, so concurrent saves can't interleave.
+    unsaved_revocations: parking_lot::Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for AuthStore {
@@ -163,7 +166,7 @@ impl AuthStore {
         Self {
             records: DashMap::new(),
             persist_path: None,
-            save_lock: parking_lot::Mutex::new(()),
+            unsaved_revocations: parking_lot::Mutex::new(HashSet::new()),
         }
     }
 
@@ -179,7 +182,7 @@ impl AuthStore {
         let store = Self {
             records: DashMap::new(),
             persist_path: Some(path.clone()),
-            save_lock: parking_lot::Mutex::new(()),
+            unsaved_revocations: parking_lot::Mutex::new(HashSet::new()),
         };
         if path.exists() {
             let contents = std::fs::read_to_string(&path)?;
@@ -270,7 +273,7 @@ impl AuthStore {
         };
         self.records.insert(principal.id.clone(), record);
 
-        if let Err(e) = self.save() {
+        if let Err(e) = self.save(&mut self.unsaved_revocations.lock()) {
             // Keep memory and disk consistent: a key we couldn't persist
             // must not silently exist only until the next restart.
             self.records.remove(&principal.id);
@@ -293,23 +296,30 @@ impl AuthStore {
     }
 
     /// Revoke a key by principal id. Takes effect for subsequent
-    /// verifications immediately. Returns whether the id existed.
+    /// verifications immediately. Returns whether there was a key to revoke,
+    /// in memory or in the persisted file.
     ///
     /// # Errors
     ///
     /// Returns a persistence error if the store is file-backed and saving
-    /// fails. The revocation still holds in memory (fail-secure): the key is
-    /// gone for this process even if the file could not be updated.
+    /// fails. The revocation still holds in memory (fail-secure), but the
+    /// file still has the key, and a restart would load it. Call `revoke`
+    /// again with the same id until it returns `Ok`.
     pub fn revoke(&self, id: &str) -> Result<bool, AuthError> {
-        match self.records.remove(id) {
-            None => Ok(false),
-            Some((_, record)) => {
-                if record.persisted {
-                    self.save()?;
-                }
-                Ok(true)
+        // Before the lock: a slow save must not delay the revocation.
+        let removed = self.records.remove(id);
+        let mut unsaved = self.unsaved_revocations.lock();
+        match removed {
+            Some((_, record)) if !record.persisted => return Ok(true),
+            Some(_) => {
+                unsaved.insert(id.to_string());
             }
+            None if !unsaved.contains(id) => return Ok(false),
+            // An earlier revoke removed the key but could not save.
+            None => {}
         }
+        self.save(&mut unsaved)?;
+        Ok(true)
     }
 
     /// Verify a presented key, returning its principal if (and only if) the
@@ -448,13 +458,20 @@ impl AuthStore {
     /// Persist the current set of `persisted` records, atomically
     /// (temp file + rename), with `0600` permissions on unix.
     ///
-    /// A no-op for memory-only stores.
-    fn save(&self) -> Result<(), AuthError> {
-        let Some(path) = &self.persist_path else {
-            return Ok(());
-        };
-        let _guard = self.save_lock.lock();
+    /// Every save writes all keys, so a save that succeeds also settles the
+    /// revocations in `unsaved`, whichever call it belongs to.
+    ///
+    /// Only clears `unsaved` for memory-only stores.
+    fn save(&self, unsaved: &mut HashSet<String>) -> Result<(), AuthError> {
+        if let Some(path) = &self.persist_path {
+            self.write_file(path)?;
+        }
+        unsaved.clear();
+        Ok(())
+    }
 
+    /// Write the file of [`save`](Self::save), which holds the lock.
+    fn write_file(&self, path: &Path) -> Result<(), AuthError> {
         let mut keys: Vec<PersistedKey> = self
             .records
             .iter()

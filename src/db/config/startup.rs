@@ -487,6 +487,9 @@ pub(super) fn open_wal(
         max_read_lsn
     };
     seed_lsn_allocator_from_max(&wal, max_lsn);
+    if let Some(manager) = &persistence.manager {
+        manager.publish_snapshot_lsn(wal.snapshot_lsn());
+    }
     Ok((
         wal,
         StartupEntries {
@@ -780,7 +783,7 @@ impl AletheiaDB {
             complete_from,
         } = entries;
         #[cfg(not(target_arch = "wasm32"))]
-        let loaded_lsn = crate::storage::index_persistence::operations::load_indexes_startup(
+        let loaded = crate::storage::index_persistence::operations::load_indexes_startup(
             manager,
             &self.current,
             &self.historical,
@@ -788,6 +791,8 @@ impl AletheiaDB {
             &self.edge_id_gen,
             &self.version_id_gen,
         )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let loaded_lsn = loaded.map(|snapshot| snapshot.lsn);
         // The ephemeral wasm profile has no persisted indexes.
         #[cfg(target_arch = "wasm32")]
         let loaded_lsn: Option<u64> = {
@@ -797,6 +802,18 @@ impl AletheiaDB {
 
         if let Some(lsn) = loaded_lsn {
             self.apply_manifest_lsn(lsn, tracker);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(snapshot), Some(tracker)) = (loaded, tracker)
+            && snapshot.complete
+        {
+            // With no write after this, a save has nothing to do.
+            let history = self.historical.read();
+            tracker.set_saved_versions(
+                history.get_node_versions().len(),
+                history.get_edge_versions().len(),
+            );
+            tracker.loaded_all_at(snapshot.lsn);
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.historical
@@ -829,8 +846,8 @@ impl AletheiaDB {
         self.replay_with_constraints(entries, replicated.as_ref())
     }
 
-    /// Applies a loaded manifest LSN: the LSN floor, the replication resume
-    /// point, and the tracker start.
+    /// Applies a loaded manifest LSN: the LSN floor, the WAL segments that the
+    /// log can delete, the replication resume point, and the tracker start.
     fn apply_manifest_lsn(&self, lsn: u64, tracker: Option<&Arc<PersistenceTracker>>) {
         // Issue #3420: the manifest holds the next LSN to allocate. It is a
         // second floor, for a WAL truncated below the manifest LSN.
@@ -838,6 +855,7 @@ impl AletheiaDB {
         if manifest_floor > self.wal.current_lsn() {
             self.wal.set_next_lsn(manifest_floor);
         }
+        self.wal.snapshot_lsn().set(manifest_floor);
         // Issue #3355 (Slice B): a replica resumes streaming from here.
         #[cfg(not(target_arch = "wasm32"))]
         self.startup_manifest_lsn
@@ -992,6 +1010,7 @@ impl AletheiaDB {
             config.persistence.policies.clone(),
             Arc::clone(&self.persistence_thread_stopped),
             Arc::clone(&self.in_flight),
+            Arc::clone(&self.current_timestamp),
         );
         self.persistence_thread_handle = Some(handle);
     }

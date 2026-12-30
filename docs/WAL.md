@@ -708,7 +708,7 @@ let config = ConcurrentWalSystemConfig {
     /// Maximum segment size before rotation (default: 64MB)
     segment_size: 64 * 1024 * 1024,
 
-    /// Number of segments to retain (default: 10)
+    /// The fewest sealed segments to keep (default: 10)
     segments_to_retain: 10,
 
     /// Background flush interval in ms (default: 10)
@@ -807,10 +807,25 @@ max_batch_size = 200
 | `num_stripes` | 16-32 | Match expected concurrent writers |
 | `stripe_capacity` | 1024 | Balance memory vs backpressure |
 | `segment_size` | 64-128 MB | Balance rotation overhead vs recovery time |
-| `segments_to_retain` | 10-20 | Enough for recovery + debugging |
+| `segments_to_retain` | 10-20 | The fewest sealed segments to keep. The log keeps more until an index save holds their data (see below) |
 | `durability_mode` | `GroupCommit` | Best balance of ACID + performance |
 | `max_append_block_ms` | 30_000 | Long enough that healthy backpressure never trips it |
 | `acquire_timeout_ms` | 120_000 | Strictly above the flush-wait timeout, so a stuck flusher is reported first. Also bounds the foreground wait for the segment writer lock (Issue #3804) |
+
+## Which Segments Are Deleted
+
+The log deletes a segment when it starts a new one, and only when all of these
+are true ([ADR-0090](adr/0090-the-log-keeps-what-no-snapshot-holds.md)):
+
+- It is older than the last `segments_to_retain` segments.
+- All of its entries are below the LSN of the saved index manifest.
+- It does not hold the last record of a unique constraint. Index files do not
+  hold the constraints.
+
+So the log grows between two index saves. If saves fail, it grows until they work
+again. **A database without index persistence** (`with_wal_config`, or
+`persistence.enabled = false`) **keeps its whole log**, because the log is the
+only copy.
 
 ## Stall Diagnosability (Issue #3798)
 

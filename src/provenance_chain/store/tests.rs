@@ -172,9 +172,9 @@ fn a_sha384_store_round_trips() {
     store.write_head_checkpoint(&head).unwrap();
     assert_eq!(store.read_head_checkpoint().unwrap().unwrap(), head);
 
-    // The log header records version 2.
+    // The log header records version 4.
     let bytes = std::fs::read(dir.path().join("chain.log")).unwrap();
-    assert_eq!(&bytes[8..12], &2u32.to_be_bytes());
+    assert_eq!(&bytes[8..12], &4u32.to_be_bytes());
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_head_of_another_hash_than_the_log_is_refused() {
 #[test]
 fn an_unknown_version_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("chain.log"), b"ALCHAIN1\x00\x00\x00\x03").unwrap();
+    std::fs::write(dir.path().join("chain.log"), b"ALCHAIN1\x00\x00\x00\x05").unwrap();
     assert!(matches!(
         ChainStore::open(
             dir.path(),
@@ -282,7 +282,7 @@ fn an_unknown_version_is_refused() {
         Err(ChainError::HeaderMismatch(_))
     ));
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("head"), b"ALCHEAD1\x00\x00\x00\x03").unwrap();
+    std::fs::write(dir.path().join("head"), b"ALCHEAD1\x00\x00\x00\x05").unwrap();
     assert!(matches!(
         ChainStore::open(
             dir.path(),
@@ -331,4 +331,52 @@ fn writes_fsync_the_chain_directory() {
     drop(store);
     open();
     assert_eq!(take(), vec![], "opening an existing log creates nothing");
+}
+
+/// A chain of 0.6.0 or older keeps its format version until the first new
+/// record. An old build cannot check that record, so it must refuse the chain.
+#[test]
+fn an_old_log_gets_the_new_version_with_its_first_new_record() {
+    for (old, new, hash) in [
+        (1u32, 3u32, ChainHashAlgorithm::Sha256),
+        (2, 4, ChainHashAlgorithm::Sha384),
+    ] {
+        let record = |seq| match hash {
+            ChainHashAlgorithm::Sha256 => rec(seq),
+            ChainHashAlgorithm::Sha384 => rec384(seq),
+        };
+        for rewrite in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || ChainStore::open(dir.path(), ChainFsyncMode::Batched, hash).unwrap();
+            let version = |file: &str| {
+                let bytes = std::fs::read(dir.path().join(file)).unwrap();
+                u32::from_be_bytes(bytes[8..12].try_into().unwrap())
+            };
+            let head = ChainHead::genesis(hash, 1, 2);
+            open().append(&record(1)).unwrap();
+            let log = dir.path().join("chain.log");
+            let mut bytes = std::fs::read(&log).unwrap();
+            bytes[8..12].copy_from_slice(&old.to_be_bytes());
+            std::fs::write(&log, bytes).unwrap();
+
+            let store = open();
+            store.write_head_checkpoint(&head).unwrap();
+            assert_eq!((version("chain.log"), version("head")), (old, old));
+
+            if rewrite {
+                store.rewrite(&[record(1), record(2)]).unwrap();
+            } else {
+                store.append(&record(2)).unwrap();
+            }
+            store.append(&record(3)).unwrap();
+            store.write_head_checkpoint(&head).unwrap();
+            assert_eq!((version("chain.log"), version("head")), (new, new));
+            drop(store);
+
+            let store = open();
+            assert_eq!(store.hash(), hash);
+            assert_eq!(store.load().unwrap(), vec![record(1), record(2), record(3)]);
+            assert_eq!(store.read_head_checkpoint().unwrap(), Some(head));
+        }
+    }
 }

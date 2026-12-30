@@ -137,3 +137,24 @@ fn test_janus_homogeneous_cluster() {
         "Homogeneous node should have low score compared to bridge"
     );
 }
+
+/// Issue #4263: a plain delete keeps the edges of the node.
+#[test]
+fn a_deleted_neighbor_is_not_counted() {
+    use crate::api::transaction::WriteOps;
+    let db = AletheiaDB::new().unwrap();
+    let node = |x: f32| {
+        let props = PropertyMapBuilder::new()
+            .insert_vector("emb", &[x, 0.0])
+            .build();
+        db.create_node("N", props).unwrap()
+    };
+    let (hub, gone, left, right) = (node(5.0), node(1.0), node(0.0), node(10.0));
+    for target in [gone, left, right] {
+        db.create_edge(hub, target, "K", PropertyMapBuilder::new().build())
+            .unwrap();
+    }
+    db.write(|tx| tx.delete_node(gone)).unwrap();
+    let score = JanusDetector::new(&db).analyze_node(hub, "emb").unwrap();
+    assert_eq!(score.neighbor_count, 2);
+}

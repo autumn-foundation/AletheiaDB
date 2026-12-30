@@ -286,6 +286,16 @@ feature.
   wants the head. Code that changes a version recalls it first (ADR-0089).
 - **Structural versions** (`VersionId::is_structural`) are skipped by history,
   `list_changes`, and the version cap (ADR-0061).
+- **The log can be the only copy.** The WAL deletes a segment only below the
+  saved manifest LSN, and keeps the last record of each unique constraint
+  (ADR-0090). State that recovery reads only from the log needs the same care. A
+  manifest LSN comes from `InFlightLsns::applied_watermark`, not `current_lsn()`.
+- **A save copies, then converts.** `copy_state` holds the locks; nothing that
+  converts or writes an index file does. Every save holds
+  `IndexPersistenceManager::lock_saves` from before it reads the watermark; it
+  comes before every lock in the list. A change that writes no WAL record and is
+  in an index file must call `PersistenceTracker::record_mutation`, or the next
+  save can skip it.
 - **One live handle per directory.** Every open takes `writer.lock`
   (`src/storage/dir_lock.rs`, ADR-0077). Code that writes to a data directory
   before it opens the database takes the lock first. A crash test calls
@@ -433,8 +443,11 @@ node itself -- any edges where the deleted node is the source or target **and th
 existed at the deleting transaction's snapshot** remain in storage as **orphaned
 edges**. This edge-preserving behavior is intentional and is retained for
 audit/history use cases where callers manage edge cleanup themselves or need to
-preserve edge records. Traversals that follow these orphaned edges may encounter
-missing endpoints.
+preserve edge records. A query, `find_neighbors`, or path search skips an endpoint
+that no longer exists, and queries do not hop through it (Issue #4263): the live
+rows come back, as with `AS OF` now. Use `existing_node` (`src/core/error.rs`) for a
+new read that follows edges. The MCP `traverse` tool also leaves the deleted node out,
+but a current-state read there still follows the edges behind it.
 
 **Concurrent-write exception (Issue #3416)**: the orphan-preserving behavior applies
 only to *pre-existing* edges. Under snapshot isolation, a `delete_node`/`retract_node`

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Knock-ons (experimental, `semantic-temporal`):
+  `AletheiaDB::knock_ons(&KnockOnQuery)` answers "this node changed, so which
+  linked ones should have changed too?". It learns which properties follow each
+  other across an edge type, and lists the nodes that were linked at the time,
+  still are, and did not follow: the people whose office is still in Munich after
+  their company moved to Berlin. Read-only.
+
 ### Changed
 
 - A property index now answers a list of values: `n.email IN ['a', 'b']`, and an
@@ -15,6 +24,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order do not change. This applies to AQL, Cypher (also to the first node of a
   pattern with several variables), SQL and the query builder, with both kinds of
   index. See `docs/guides/property-indexes.md`.
+- A pattern can now start from the index of a later node:
+  `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'` read every
+  `Person` before. It now reads the index on `(Company, name)` and the incoming
+  edges of that company. `EXPLAIN` shows the scan as `PatternEndScan`. The rows
+  and their order do not change. This applies to AQL and the query builder, not
+  yet to Cypher patterns with several variables. See
+  `docs/guides/property-indexes.md`.
+- **Writes stay fast as the database and its hubs grow** (Issue #4290). The
+  delete of a node with its edges read the whole edge list of the node for each
+  edge. Also, a write could compare its new version id with hundreds of stored
+  ids: with 440,000 nodes and 120,000 edges, an update of a node took 2 to 3
+  times as long as before the edges were there. Both costs are gone. In Rust,
+  `FastHashMap` and `FastHashSet` in `core::version` have a new hasher type,
+  `DenseIdHasher`.
+- Moving history to the cold tier takes about a tenth of the CPU instructions,
+  and a read of an old version from disk about two thirds. Each record set up a
+  new zstd context, which cost much more than the compression. Records are still
+  zstd frames, so files from before this change open, and older builds read the
+  new records.
 
 ### Fixed
 
@@ -24,6 +52,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nodes before they existed, and four more blocks used undefined names. The
   examples now create the data that they read. `just onramp-typescript` runs the
   README and the examples against a real server, and CI does so too.
+- **A revoke of an API key that failed to save can be sent again.** When the key
+  file could not be written (a full disk), `POST /admin/keys/revoke` answered
+  `500` and the key stopped working, as documented. But the repeated revoke
+  answered `404` and wrote nothing, so the key came back at the next restart. It
+  now writes the file. If a revoke answered `500` on an earlier version, look for
+  the key in `GET /admin/keys` after the next restart, and revoke it again.
+- **The daemon records which API key made a write.** `aletheia-daemon` checked
+  the key and then stored the version without `provenance.principal`, on every
+  write route and `/mcp` write tool, so history and a signed audit export could
+  not say who made a change. Creates, updates, deletes and retracts now carry
+  the key's name, as on the stdio MCP server. Versions already stored stay
+  without one.
+- `apply_batch` records the caller on the nodes and edges that it deletes. No
+  MCP server did.
 - **Vector index: a process that died during a save no longer blocks the
   index.** The save writes the usearch file, then the id mappings. A process
   that died between the two left vectors that no node owns. Then
@@ -53,6 +95,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A key rotation that stopped after it re-encrypted the WAL or cold storage, and
   before its end, is finished by the next open. That open could not decrypt cold
   storage, or could give new writes LSNs that were already in use.
+- **The write-ahead log no longer deletes commits that no index save holds.** It
+  kept the last `segments_to_retain` segments (10 of 64 MB by default) and deleted
+  older ones without that check. A crash after more than about 640 MB of log since
+  the last save lost the oldest commits, with no error. A database without index
+  persistence lost them also at a clean close. Every release since 0.1.0 has this
+  problem. The log now keeps a segment until a save holds its data, so it can need
+  more disk space between saves. Without index persistence it keeps everything
+  ([ADR-0090](docs/adr/0090-the-log-keeps-what-no-snapshot-holds.md)).
+- **Unique constraints stay after a key change and in a long log.**
+  `enable_encryption`, `rotate_index_keys` and `disable_encryption` lost every
+  unique constraint at the next open, and so did the deletion of old log segments.
+  If you used one of these with an earlier version, compare
+  `list_unique_constraints()` with what you expect.
+- A background index save no longer passes a commit that is durable but not yet in
+  memory. A crash at that moment lost the commit.
+- **Background index saves no longer stop commits.** The history save held the
+  history lock while it converted every version, for seconds on a large database.
+  Background, shutdown and replica saves now copy the state first and convert the
+  copy with no lock held, as `persist_indexes()` does.
+- **A save with nothing new to write is skipped.** The background saves run on a
+  timer too, and wrote every index file again on an idle database. So did each
+  close, also after an open that wrote nothing or just after `persist_indexes()`.
+- **`aletheia verify` no longer reports tampering on a database that nobody
+  changed.** With the provenance chain on, a batch that updated a node and wrote
+  something else made `verify_chain` fail after a restart. The chain bound an
+  internal version id that the log does not hold. Chains of older versions that
+  failed for this reason pass again. **No downgrade with the chain on:** after
+  this version seals a transaction, 0.6.0 refuses to open the database until you
+  move the chain directory aside
+  ([ADR-0092](docs/adr/0092-the-chain-does-not-bind-structural-ids.md)).
+- `persist_indexes()` works after a history flush when an embedding had a small
+  change. It failed if the flush had moved the version before the change to disk.
+- Two index saves at the same time no longer mix. A slow background save could put
+  its older file over the file of a later `persist_indexes()`, and a crash then
+  lost the commits between them.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in
@@ -193,6 +270,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now, without an error. It now returns the edges of that time, and `WHERE` and
   `ORDER BY` read the properties they had then. A `SYSTEM_TIME BETWEEN` range is
   refused, as on `nodes`. `PhysicalOp` has a new variant, `TemporalEdgeScan`.
+- **TypeScript SDK: ten methods declare the response that the server sends**
+  (Issue #4288). `getNodeAtTime` and the other five point-in-time reads,
+  `getNodeHistory`, `getEdgeHistory`, `query` and `hybridQuery` declared a shape
+  that no server sends, so strict-mode code compiled and then read `undefined`.
+  Only the types change, not the requests or the values. This breaks code that
+  used the old types: see
+  [`COMPATIBILITY.md`](clients/typescript/COMPATIBILITY.md#response-types-corrected-after-021).
 - An open with cold storage no longer decodes every version on disk, and the
   cache of the cold tier is 64 MB. It could grow to 1 GB.
 - **Listing a rare label in a namespace no longer reads the whole namespace.**
@@ -200,6 +284,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `namespace`, tested every node of the namespace. It now reads the label index
   when that is cheaper. On 10,000 nodes, a page of a label that 1% of them have
   runs 81% fewer instructions. The results are the same.
+- **A deleted node no longer fails every query that reaches it** (Issue #4263). A
+  plain `delete_node` or `bulk_delete_nodes` keeps the edges of the node. A
+  current-state hop over such an edge failed the whole query with "Node not
+  found", and HTTP `find_neighbors` answered 500. Both now leave the deleted node
+  out and return the live ones, as `AS OF` now did. A variable-length hop no
+  longer goes through a deleted node, now or at a past time. `SemanticPathfinder`
+  and the navigator, synapse, janus, telepathy and gestalt searches
+  follow the same rule.
 
 ## [0.6.0] - 2026-12-27
 

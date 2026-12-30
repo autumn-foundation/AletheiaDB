@@ -81,22 +81,34 @@ AQL, Cypher, SQL and the Rust query builder use the same planner.
   10 rows that pass the filter. It needs one property sort key and a `LIMIT`.
 - **Cypher patterns with several variables.** The first node of the pattern can
   start from an index: an equality, a range or a list of values.
+- **A later node of a pattern.** In
+  `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'`, an index on
+  `(Company, name)` leads to the company, and its incoming edges lead to the
+  people. The query then starts at those people, not at each `Person`. This works
+  for an equality, a range, a list of values and a node id, over any number of
+  hops, in AQL and the query builder.
 
 A large range scan runs on several cores, as a label scan does. An index-order
 scan runs on one core, because it stops early.
 
 `EXPLAIN` shows `PropertyRangeScan` or `PropertyOrderScan` when an ordered index
-is used, and `PropertyValuesScan` for a list of values.
+is used, and `PropertyValuesScan` for a list of values. `PatternEndScan` shows a
+start from a later node, with that node's index as `end`.
 
 A list that keeps many nodes does not always use the index. With a small `LIMIT`
 the planner can read the label, or the order of an `ORDER BY`, because these stop
 early.
+
+A pattern starts from a later node only when that can read at most a quarter of
+the nodes that the first node would read. The engine counts the edges as it
+follows them. If there are too many, it stops and reads the first nodes instead.
 
 These queries still read the whole label:
 
 - `AS OF` and `BETWEEN` queries. An index holds the current state only.
 - `NOT`, `<>`, `CONTAINS`, `ENDS WITH`, and an `OR` over two properties.
 - `ORDER BY` with no `LIMIT`, or with two or more keys.
+- A Cypher pattern with several variables whose `WHERE` names only a later node.
 
 There are no indexes on edges, and none on two properties together.
 

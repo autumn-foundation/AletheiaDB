@@ -29,7 +29,7 @@
 
 use crate::security::{AdminClass, Authorized};
 use crate::state::ServerState;
-use aletheiadb::mcp::{AletheiaMcpServer, DesignateSubjectRequest, EraseSubjectRequest};
+use aletheiadb::mcp::{DesignateSubjectRequest, EraseSubjectRequest};
 use autumn_web::prelude::{Json, post};
 use serde_json::Value;
 
@@ -54,11 +54,11 @@ fn tool_json(s: String) -> Json<Value> {
     mcp
 )]
 pub async fn designate_subject(
-    _auth: Authorized<AdminClass>,
+    auth: Authorized<AdminClass>,
     state: ServerState,
     Json(req): Json<DesignateSubjectRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.designate_subject(req))
 }
 
@@ -79,10 +79,10 @@ pub async fn designate_subject(
     mcp
 )]
 pub async fn erase_subject(
-    _auth: Authorized<AdminClass>,
+    auth: Authorized<AdminClass>,
     state: ServerState,
     Json(req): Json<EraseSubjectRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.erase_subject(req))
 }

@@ -266,6 +266,7 @@ impl AletheiaDB {
                 if let (Some(manager), Some(tracker)) =
                     (&self.persistence_manager, &self.persistence_tracker)
                 {
+                    let _saves = manager.lock_saves();
                     // Surface (never swallow) a persist failure: replicated
                     // history is not in the local WAL, so a crash before the
                     // next successful persist would lose it silently. The

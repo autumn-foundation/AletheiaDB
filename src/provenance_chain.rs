@@ -36,8 +36,8 @@ pub mod verify;
 
 pub use canonical::{
     CHAIN_GENESIS_DOMAIN, CHAIN_LEAF_DOMAIN, CHAIN_NODE_DOMAIN, CHAIN_TX_DOMAIN, ChainDigest,
-    ChainHashAlgorithm, EntityKind, ProvenanceHashInput, VersionHashInput, chain_step, from_hex,
-    genesis_digest, to_hex, tx_digest, version_leaf,
+    ChainHashAlgorithm, EntityKind, ProvenanceHashInput, RestatedLink, VersionHashInput,
+    chain_step, from_hex, genesis_digest, to_hex, tx_digest, version_leaf,
 };
 pub use config::{ChainConfig, ChainFsyncMode};
 pub use engine::{LastVerified, PendingTx, ProvenanceChain};

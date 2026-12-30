@@ -12,6 +12,19 @@ use thiserror::Error;
 /// Result type alias using AletheiaDB's Error type.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// `Ok(None)` if `node` failed because the node does not exist.
+///
+/// For a read that follows edges: a plain `delete_node` keeps the edges of the
+/// node, so an edge can lead to a node that is gone. The read skips it (Issue
+/// #4263). Other errors pass through.
+pub(crate) fn existing_node<T>(node: Result<T>) -> Result<Option<T>> {
+    match node {
+        Ok(node) => Ok(Some(node)),
+        Err(Error::Storage(StorageError::NodeNotFound(_))) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Extension methods for [`Result`] values using AletheiaDB's error type.
 pub trait ResultExt<T> {
     /// Record an error metric (if this is `Err`) and return the original result.

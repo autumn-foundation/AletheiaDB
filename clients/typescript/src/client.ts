@@ -29,6 +29,7 @@ import type {
   DeleteNodeRequest,
   DiffEdgeVersionsRequest,
   DiffNodeVersionsRequest,
+  EdgeAtTimeResponse,
   EdgeAtTransactionTimeRequest,
   EdgeAtValidTimeRequest,
   EdgeEntity,
@@ -45,6 +46,7 @@ import type {
   ListKeysResponse,
   ListNodesOptions,
   AdjacencyOptions,
+  NodeAtTimeResponse,
   NodeAtTransactionTimeRequest,
   NodeAtValidTimeRequest,
   NodeEntity,
@@ -436,8 +438,8 @@ export class AletheiaClient {
   }
 
   /** `POST /nodes/at_time` — a node's state at `(validTime, transactionTime)`. */
-  getNodeAtTime(req: GetNodeAtTimeRequest): Promise<NodeEntity> {
-    return this.transport.request<NodeEntity>({
+  getNodeAtTime(req: GetNodeAtTimeRequest): Promise<NodeAtTimeResponse> {
+    return this.transport.request<NodeAtTimeResponse>({
       method: 'POST',
       path: '/nodes/at_time',
       body: {
@@ -449,8 +451,8 @@ export class AletheiaClient {
   }
 
   /** `POST /edges/at_time` — an edge's state at `(validTime, transactionTime)`. */
-  getEdgeAtTime(req: GetEdgeAtTimeRequest): Promise<EdgeEntity> {
-    return this.transport.request<EdgeEntity>({
+  getEdgeAtTime(req: GetEdgeAtTimeRequest): Promise<EdgeAtTimeResponse> {
+    return this.transport.request<EdgeAtTimeResponse>({
       method: 'POST',
       path: '/edges/at_time',
       body: {
@@ -462,8 +464,8 @@ export class AletheiaClient {
   }
 
   /** `POST /nodes/at_valid_time` — a node's state at a valid time (tx = now). */
-  getNodeAtValidTime(req: NodeAtValidTimeRequest): Promise<NodeEntity> {
-    return this.transport.request<NodeEntity>({
+  getNodeAtValidTime(req: NodeAtValidTimeRequest): Promise<NodeAtTimeResponse> {
+    return this.transport.request<NodeAtTimeResponse>({
       method: 'POST',
       path: '/nodes/at_valid_time',
       body: { node_id: req.nodeId, valid_time: reqTime(req.validTime) },
@@ -471,8 +473,8 @@ export class AletheiaClient {
   }
 
   /** `POST /nodes/at_transaction_time` — a node's state at a transaction time (valid = now). */
-  getNodeAtTransactionTime(req: NodeAtTransactionTimeRequest): Promise<NodeEntity> {
-    return this.transport.request<NodeEntity>({
+  getNodeAtTransactionTime(req: NodeAtTransactionTimeRequest): Promise<NodeAtTimeResponse> {
+    return this.transport.request<NodeAtTimeResponse>({
       method: 'POST',
       path: '/nodes/at_transaction_time',
       body: { node_id: req.nodeId, transaction_time: reqTime(req.transactionTime) },
@@ -480,8 +482,8 @@ export class AletheiaClient {
   }
 
   /** `POST /edges/at_valid_time` — an edge's state at a valid time (tx = now). */
-  getEdgeAtValidTime(req: EdgeAtValidTimeRequest): Promise<EdgeEntity> {
-    return this.transport.request<EdgeEntity>({
+  getEdgeAtValidTime(req: EdgeAtValidTimeRequest): Promise<EdgeAtTimeResponse> {
+    return this.transport.request<EdgeAtTimeResponse>({
       method: 'POST',
       path: '/edges/at_valid_time',
       body: { edge_id: req.edgeId, valid_time: reqTime(req.validTime) },
@@ -489,8 +491,8 @@ export class AletheiaClient {
   }
 
   /** `POST /edges/at_transaction_time` — an edge's state at a transaction time (valid = now). */
-  getEdgeAtTransactionTime(req: EdgeAtTransactionTimeRequest): Promise<EdgeEntity> {
-    return this.transport.request<EdgeEntity>({
+  getEdgeAtTransactionTime(req: EdgeAtTransactionTimeRequest): Promise<EdgeAtTimeResponse> {
+    return this.transport.request<EdgeAtTimeResponse>({
       method: 'POST',
       path: '/edges/at_transaction_time',
       body: { edge_id: req.edgeId, transaction_time: reqTime(req.transactionTime) },

@@ -7,6 +7,7 @@ fn base() -> VersionHashInput {
         entity_id: 1,
         version_id: 1,
         prev_version_id: None,
+        restated_prev: None,
         label: "Person".to_string(),
         source: None,
         target: None,
@@ -287,7 +288,7 @@ fn sha384_leaves_use_the_same_canonical_encoding() {
     let input = base();
     let leaf = version_leaf(ChainHashAlgorithm::Sha384, &input);
     let expected = crate::crypto_profile::DigestAlgorithm::Sha384
-        .digest(&[CHAIN_LEAF_DOMAIN, &version_canonical(&input)]);
+        .digest(&[CHAIN_LEAF_DOMAIN, &version_canonical(&input, None)]);
     assert_eq!(leaf.as_bytes(), expected.as_slice());
 }
 
@@ -308,4 +309,107 @@ fn chain_hash_algorithm_follows_the_profile_digest() {
     );
     assert_eq!(ChainHashAlgorithm::Sha384.to_string(), "sha384");
     assert_eq!(ChainHashAlgorithm::default(), ChainHashAlgorithm::Sha256);
+}
+
+const HASH: ChainHashAlgorithm = ChainHashAlgorithm::Sha256;
+
+/// Write 10, whose link goes through structural version `structural` to
+/// write 5.
+fn linked(structural: u64, carried: bool) -> VersionHashInput {
+    VersionHashInput {
+        version_id: 10,
+        prev_version_id: Some(structural | STRUCTURAL_VERSION_TAG),
+        restated_prev: Some(RestatedLink {
+            prev_write_id: 5,
+            carried,
+        }),
+        ..base()
+    }
+}
+
+/// The leaf that 0.6.0 sealed for `input`.
+fn old_leaf(input: &VersionHashInput) -> ChainDigest {
+    version_leaf(
+        HASH,
+        &VersionHashInput {
+            restated_prev: None,
+            ..input.clone()
+        },
+    )
+}
+
+/// Issue #4292.
+#[test]
+fn the_leaf_does_not_bind_a_structural_id() {
+    let leaf = version_leaf(HASH, &linked(11, true));
+    assert_eq!(leaf, version_leaf(HASH, &linked(900_000, true)));
+
+    // It binds the kind of the link and the write behind it.
+    assert_ne!(leaf, version_leaf(HASH, &linked(11, false)));
+    let mut other_write = linked(11, true);
+    other_write.restated_prev = Some(RestatedLink {
+        prev_write_id: 6,
+        carried: true,
+    });
+    assert_ne!(leaf, version_leaf(HASH, &other_write));
+
+    // A direct link to the same write is another leaf.
+    let mut direct = linked(11, true);
+    direct.prev_version_id = Some(5);
+    direct.restated_prev = None;
+    assert_ne!(leaf, version_leaf(HASH, &direct));
+}
+
+#[test]
+fn the_leaf_of_a_direct_link_did_not_change() {
+    let mut input = base();
+    input.version_id = 2;
+    input.prev_version_id = Some(1);
+    assert_eq!(version_canonical(&input, None)[PREV_ID_OFFSET - 1], 1);
+    assert_eq!(
+        &version_canonical(&input, None)[PREV_ID_OFFSET..PREV_ID_OFFSET + 8],
+        &1u64.to_be_bytes()
+    );
+    assert!(leaf_matches(HASH, &input, &version_leaf(HASH, &input)));
+}
+
+#[test]
+fn an_old_leaf_matches_after_replay_changed_the_structural_id() {
+    let last_tried = 10 + STRUCTURAL_ID_SEARCH;
+    // (sealed id, id after replay, carried, matches)
+    for (sealed, now, carried, matches) in [
+        (11, 11, true, true),
+        (900_000, 900_000, true, true),
+        (11, 900_000, true, true),
+        (last_tried, 900_000, true, true),
+        (last_tried + 1, 900_000, true, false),
+        (10, 900_000, true, false),
+        (6, 900_000, false, true),
+        (9, 900_000, false, true),
+        (10, 900_000, false, false),
+        // A carry-forward version was sealed, a re-asserted head is stored.
+        (11, 6, false, false),
+        // The other way round.
+        (6, 11, true, false),
+    ] {
+        assert_eq!(
+            leaf_matches(
+                HASH,
+                &linked(now, carried),
+                &old_leaf(&linked(sealed, carried))
+            ),
+            matches,
+            "sealed {sealed}, now {now}, carried {carried}"
+        );
+    }
+}
+
+#[test]
+fn an_old_leaf_does_not_match_edited_content() {
+    let sealed = old_leaf(&linked(11, true));
+    for now in [11, 900_000] {
+        let mut edited = linked(now, true);
+        edited.label = "Company".to_string();
+        assert!(!leaf_matches(HASH, &edited, &sealed));
+    }
 }

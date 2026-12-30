@@ -777,11 +777,8 @@ denials render identically on **both** surfaces as the nested
 longer emits the legacy flat `{"success":false,…}` shape, and its 403 now carries
 `error.details.{required_class,principal_role}` too). Authenticated writes stamp the principal's name into
 version provenance (`provenance.principal`, composing with the
-caller-supplied `source`) on the structured create/update node/edge
-paths of both surfaces — deletes/retracts and HTTP AQL-statement writes
-(`execute_query`/`bulk_execute_query`) do NOT stamp a principal yet
-(destructive-op attribution needs a WAL payload extension to survive
-crash recovery; tracked as Issue #3427); anonymous writes
+caller-supplied `source`) on creates, updates, deletes and retracts, on the
+stdio MCP server, the daemon and HTTP `/query`; anonymous writes
 record no principal. MCP
 sessions authenticate via `ALETHEIADB_MCP_API_KEY`; key lifecycle is served
 by the HTTP `/admin/keys*` endpoints. Programmatic
@@ -1006,7 +1003,7 @@ entries with the version-pinned ref, `depth`, `status`, plus `has_more` /
 `reader`-class. Errors use the #3234 structured codes (`NOT_FOUND` for a
 dangling ref, `INVALID_ARGUMENT` for self/cycle, `FAILED_PRECONDITION` for
 already-recorded), all non-retriable. Durable persistence of lineage is a
-#3413 follow-up; the #3427 attribution caveat applies. See
+#3413 follow-up; see also the
 [docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
 
 **Confidence tripwire (experimental, `semantic-reasoning`):**
@@ -1125,6 +1122,13 @@ in valid time, and says whether the difference is larger than chance. See
 changed with it?". It learns which properties of a label or edge type change together,
 and lists those left behind when their companion moved. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#loose-ends-which-facts-should-have-changed-with-this-one).
+
+**Knock-ons (experimental, `semantic-temporal`):**
+`knock_ons(&KnockOnQuery)` answers "this node changed, so which linked ones should have
+changed too?": the company moved, and these people still have the old office. It learns
+which properties follow each other across an edge type, and lists the nodes that were
+linked at the time, still are, and did not follow. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#knock-ons-which-linked-records-should-have-changed-too).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version

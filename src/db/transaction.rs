@@ -5,7 +5,7 @@ use crate::api::transaction::{ReadTransaction, WriteTransaction};
 use crate::core::error::{Result, ResultExt};
 use crate::core::temporal::Timestamp;
 use crate::db::AletheiaDB;
-use crate::storage::index_persistence::tracker::PersistenceTracker;
+use crate::storage::index_persistence::tracker::{IndexPart, PersistenceTracker};
 use crate::storage::wal::WriteOptions;
 use std::sync::Arc;
 
@@ -16,13 +16,13 @@ use std::sync::Arc;
 fn record_tx_mutations(tracker: Option<&Arc<PersistenceTracker>>, tx: &WriteTransaction) {
     if let Some(tracker) = tracker {
         if tx.has_node_writes() || tx.has_edge_writes() {
-            tracker.record_graph_mutation();
-            tracker.record_temporal_mutation();
+            tracker.record_mutation(IndexPart::Graph);
+            tracker.record_mutation(IndexPart::Temporal);
             // Labels are interned strings, so node/edge writes always mutate the interner
-            tracker.record_string_mutation();
+            tracker.record_mutation(IndexPart::Strings);
         }
         if tx.has_vector_writes() {
-            tracker.record_vector_mutation();
+            tracker.record_mutation(IndexPart::Vector);
         }
     }
 }

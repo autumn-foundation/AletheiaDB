@@ -49,19 +49,34 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::LSN;
 use super::group_commit::DEFAULT_ACQUIRE_TIMEOUT_MS;
+use super::retention::{Retention, SnapshotLsn};
 use super::ring_buffer::PendingEntry;
+#[cfg(not(target_arch = "wasm32"))]
+use super::serialization::serialize_operation_into;
+use super::serialization::{OP_DECLARE_UNIQUE_CONSTRAINT, OP_DROP_UNIQUE_CONSTRAINT};
 use super::writer_lock::{WriterGuard, WriterLock, WriterPhase, WriterSite};
+use super::{LSN, WalEntry, WalOperation};
 
 use crate::core::error::{Error, Result, StorageError};
 
 use super::segment_reader::{
     WAL_HEADER_SIZE, WAL_KEYVERSIONED_HEADER_SIZE, WAL_MAGIC, WAL_VERSION_CREATE_VERSION_ID,
-    WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID, is_keyversioned,
+    WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID, is_keyversioned, parse_entry_at,
 };
 use crate::encryption::wal_encryption::WalKeyring;
 use arc_swap::ArcSwapOption;
+
+/// Size of the LSN, timestamp and checksum in front of each entry's operation.
+const WAL_ENTRY_HEADER_SIZE: usize = 24;
+
+/// Whether an entry of this type declares or drops a unique constraint.
+fn is_constraint_record(op_type: u8) -> bool {
+    matches!(
+        op_type,
+        OP_DECLARE_UNIQUE_CONSTRAINT | OP_DROP_UNIQUE_CONSTRAINT
+    )
+}
 
 /// Metadata about a WAL segment's LSN range.
 ///
@@ -128,7 +143,8 @@ pub struct FlushCoordinatorConfig {
     pub wal_dir: PathBuf,
     /// Maximum segment size in bytes before rotation.
     pub segment_size: usize,
-    /// Number of segments to retain.
+    /// The fewest sealed segments to keep. The log keeps more while recovery
+    /// needs them.
     pub segments_to_retain: usize,
     /// Flush interval in milliseconds (for background thread).
     pub flush_interval_ms: u64,
@@ -299,6 +315,8 @@ pub struct FlushCoordinator {
     /// feed's gap-withholding turns the residual all-sealed-truncated corner
     /// into an observable stall rather than silent skip.
     truncated_up_to_lsn: AtomicU64,
+    /// What recovery still needs from the log.
+    retention: Retention,
     /// The first sealed segment that may not be on disk yet: an async mode
     /// seals without a sync, and an earlier process may have done so too.
     /// [`Self::sync_all_segments`] moves it. Changed under `writer`.
@@ -332,6 +350,7 @@ impl FlushCoordinator {
             current_segment_max_lsn: AtomicU64::new(0),
             current_segment_entry_count: AtomicU64::new(0),
             truncated_up_to_lsn: AtomicU64::new(0),
+            retention: Retention::default(),
             first_unsynced_segment: AtomicU64::new(0),
             #[cfg(test)]
             test_stall_fsync: AtomicBool::new(false),
@@ -470,7 +489,8 @@ impl FlushCoordinator {
         let meta_path = self.segment_meta_path(segment_id);
         let mut bytes = [0u8; 24];
         File::open(&meta_path).ok()?.read_exact(&mut bytes).ok()?;
-        SegmentMetadata::from_bytes(&bytes)
+        // The file is not synced, so a power loss can leave only zeros in it.
+        SegmentMetadata::from_bytes(&bytes).filter(|metadata| metadata.entry_count > 0)
     }
 
     /// Read the format version byte + optional `key_version` from an existing
@@ -870,41 +890,131 @@ impl FlushCoordinator {
         }
     }
 
-    /// Clean up old segments beyond retention policy.
+    /// Delete the sealed segments that are past `segments_to_retain` and that
+    /// recovery does not need (see [`retention`](super::retention)).
     fn cleanup_old_segments(&self) -> Result<()> {
+        if !self.retention.has_snapshot() {
+            return Ok(());
+        }
         let current_id = self.current_segment_id.load(Ordering::Relaxed);
         let retain_from = current_id.saturating_sub(self.config.segments_to_retain as u64);
-
-        if let Ok(entries) = std::fs::read_dir(&self.config.wal_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-
-                // Check for .log files
-                let is_old_segment = path.extension().is_some_and(|ext| ext == "log")
-                    && path
-                        .file_stem()
-                        .and_then(|s| s.to_string_lossy().parse::<u64>().ok())
-                        .is_some_and(|id| id < retain_from);
-
-                // Check for .log.meta files
-                let is_old_meta = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|name| {
-                        name.ends_with(".log.meta")
-                            && name
-                                .strip_suffix(".log.meta")
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .is_some_and(|id| id < retain_from)
-                    });
-
-                if is_old_segment || is_old_meta {
-                    let _ = std::fs::remove_file(&path);
+        let Ok(files) = std::fs::read_dir(&self.config.wal_dir) else {
+            return Ok(());
+        };
+        for path in files.flatten().map(|file| file.path()) {
+            let id = path
+                .extension()
+                .filter(|ext| *ext == "log")
+                .and_then(|_| path.file_stem()?.to_str()?.parse::<u64>().ok());
+            let Some(id) = id.filter(|id| *id < retain_from) else {
+                continue;
+            };
+            let metadata = self.read_segment_metadata(id);
+            let free = match &metadata {
+                Some(metadata) => self.retention.frees(id, metadata),
+                // No range is known. Only a segment with no entry is free.
+                None => path
+                    .metadata()
+                    .is_ok_and(|file| file.len() <= WAL_KEYVERSIONED_HEADER_SIZE as u64),
+            };
+            if free && std::fs::remove_file(&path).is_ok() {
+                let _ = std::fs::remove_file(self.segment_meta_path(id));
+                if let Some(metadata) = metadata {
+                    self.truncated_up_to_lsn
+                        .fetch_max(metadata.max_lsn.0, Ordering::Relaxed);
                 }
             }
         }
-
         Ok(())
+    }
+
+    /// Take over a segment of an earlier process that startup has read.
+    ///
+    /// The last segment of a process has no metadata file, because nothing
+    /// sealed it. Without one the log could never delete the segment.
+    pub(crate) fn adopt_segment(&self, segment_id: u64, entries: &[WalEntry]) -> Result<()> {
+        for entry in entries {
+            self.retention.note(entry, segment_id);
+        }
+        if entries.is_empty() || self.read_segment_metadata(segment_id).is_some() {
+            return Ok(());
+        }
+        let lsns = || entries.iter().map(|entry| entry.lsn.0);
+        // A constraint record can be a copy with an LSN from long before.
+        let min = entries
+            .iter()
+            .filter(|entry| {
+                !matches!(
+                    entry.operation,
+                    WalOperation::DeclareUniqueConstraint { .. }
+                        | WalOperation::DropUniqueConstraint { .. }
+                )
+            })
+            .map(|entry| entry.lsn.0)
+            .min();
+        let (Some(first), Some(max)) = (lsns().min(), lsns().max()) else {
+            return Ok(());
+        };
+        self.write_segment_metadata(segment_id, min.unwrap_or(first), max, entries.len() as u64)
+    }
+
+    /// Record the unique-constraint records among `entries`, which are on disk
+    /// in the active segment.
+    fn note_constraint_records(&self, entries: &[PendingEntry]) {
+        for entry in entries {
+            // The operation type follows the fixed-size entry header.
+            let op_type = entry.data.get(WAL_ENTRY_HEADER_SIZE);
+            if op_type.is_some_and(|op_type| is_constraint_record(*op_type))
+                && let Ok((parsed, _)) =
+                    parse_entry_at(&entry.data, 0, WAL_VERSION_CREATE_VERSION_ID)
+            {
+                let segment_id = self.current_segment_id.load(Ordering::Relaxed);
+                self.retention.note(&parsed, segment_id);
+            }
+        }
+    }
+
+    /// Copy the constraint records that recovery needs from `segment_ids` to the
+    /// active segment, and sync it.
+    ///
+    /// A copy keeps its LSN, so its place among later records does not change.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy_constraint_records(&self, segment_ids: &[u64]) -> Result<()> {
+        {
+            let mut writer_guard = self.lock_writer_bounded(WriterSite::KeyRotation)?;
+            let records = self.retention.constraint_records_in(segment_ids);
+            if records.is_empty() {
+                return Ok(());
+            }
+            let copies = records
+                .iter()
+                .map(|record| {
+                    let mut data = Vec::new();
+                    serialize_operation_into(
+                        record.lsn,
+                        record.timestamp,
+                        &record.operation,
+                        &mut data,
+                    )?;
+                    Ok(PendingEntry::new_async(record.lsn, data))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            self.ensure_segment_open(&mut writer_guard)?;
+            // The segment does not hold the history around a copy, so the copies
+            // do not count in its LSN range.
+            let min = self.current_segment_min_lsn.load(Ordering::Relaxed);
+            let stats =
+                self.write_batch_locked(&mut writer_guard, &copies, true, Instant::now())?;
+            if !stats.segment_rotated {
+                self.current_segment_min_lsn.store(min, Ordering::Relaxed);
+            }
+        }
+        self.sync_all_segments()
+    }
+
+    /// The manifest LSN that decides which segments the log can delete.
+    pub(crate) fn snapshot_lsn(&self) -> &Arc<SnapshotLsn> {
+        self.retention.snapshot_lsn()
     }
 
     /// Truncate WAL segments up to the specified LSN.
@@ -1015,13 +1125,36 @@ impl FlushCoordinator {
     /// gapped batch. `None` still means "nothing ever truncated, no sealed
     /// metadata": every LSN is satisfiable (modulo the active segment, which
     /// the feed's gap-withholding covers).
+    ///
+    /// A segment that stays for its constraint record can have a gap after it.
+    /// The feed cannot serve across that gap, so only the segments after the
+    /// last gap count.
     pub fn get_replication_min_lsn(&self) -> Option<LSN> {
         let truncated = self.truncated_up_to_lsn.load(Ordering::Relaxed);
-        match self.get_min_lsn() {
+        let first = self.first_segment_after_gaps();
+        let min = self
+            .list_segments_with_metadata()
+            .into_iter()
+            .filter(|(id, _)| *id >= first)
+            .map(|(_, metadata)| metadata.min_lsn)
+            .min();
+        match min {
             Some(min) => Some(min),
             None if truncated > 0 => Some(LSN(truncated.saturating_add(1))),
             None => None,
         }
+    }
+
+    /// The first segment of the unbroken run of ids that ends at the newest one.
+    fn first_segment_after_gaps(&self) -> u64 {
+        let mut ids: Vec<u64> = super::segment_reader::sorted_segment_paths(&self.config.wal_dir)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.reverse();
+        let run = ids.windows(2).take_while(|pair| pair[1] + 1 == pair[0]);
+        let last = run.count();
+        ids.get(last).copied().unwrap_or(0)
     }
 
     /// Best-known maximum LSN actually written to disk (Issue #3355
@@ -1359,6 +1492,8 @@ impl FlushCoordinator {
         self.current_segment_size
             .fetch_add(bytes_written as u64, Ordering::Relaxed);
 
+        self.note_constraint_records(entries);
+
         // Check for rotation
         let segment_rotated = self.maybe_rotate_segment(writer_guard)?;
 
@@ -1428,61 +1563,50 @@ impl FlushCoordinator {
     /// The caller MUST have already captured every old-generation entry in a
     /// durable snapshot outside the WAL (the index manifest, persisted BEFORE
     /// the rotation ledger was written), so deleting these segments loses
-    /// nothing. The forward driver and crash-resume both guarantee this.
+    /// nothing. A snapshot does not hold the unique constraints, so this copies
+    /// their records to the active segment first. The forward driver and crash-resume both guarantee this.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn retire_old_generation_segments(&self, keep_key_version: u32) -> Result<usize> {
         let current_id = self.current_segment_id.load(Ordering::Relaxed);
-        let mut removed = 0usize;
-        if let Ok(entries) = std::fs::read_dir(&self.config.wal_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().is_none_or(|ext| ext != "log") {
-                    continue;
-                }
-                let Some(segment_id) = path
-                    .file_stem()
-                    .and_then(|s| s.to_string_lossy().parse::<u64>().ok())
-                else {
-                    continue;
-                };
+        let old: Vec<(u64, PathBuf)> =
+            super::segment_reader::sorted_segment_paths(&self.config.wal_dir)
+                .into_iter()
                 // Never remove the active segment.
-                if segment_id >= current_id {
-                    continue;
-                }
-                let is_old_generation = match Self::read_segment_header_id(&path) {
+                .filter(|(segment_id, _)| *segment_id < current_id)
+                .filter(|(_, path)| match Self::read_segment_header_id(path) {
                     Some((_, Some(kv))) => kv != keep_key_version,
                     // Legacy header (pre-#3617) = old generation.
                     Some((_, None)) => true,
                     // Unreadable/empty header: leave it (defensive).
-                    _ => false,
-                };
-                if is_old_generation {
-                    // DEFECT #3617-PR2: a `remove_file` failure MUST propagate, not
-                    // be swallowed. Swallowing it let the rotation driver report
-                    // success (and clear the ledger) while a stranded old-DEK
-                    // segment remained on disk — after the operator dropped the old
-                    // MEK it could no longer be decrypted, wedging startup and
-                    // leaving the DB permanently unopenable. A NotFound race (the
-                    // file was already removed) is benign and treated as removed;
-                    // any other error propagates so the caller leaves the ledger
-                    // pending for a later resume.
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => {
-                            removed += 1;
-                            let _ = std::fs::remove_file(self.segment_meta_path(segment_id));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            // Already gone (benign race): treat as retired.
-                            let _ = std::fs::remove_file(self.segment_meta_path(segment_id));
-                        }
-                        Err(e) => {
-                            return Err(StorageError::IoError(format!(
-                                "Failed to retire old-generation WAL segment {path:?}: {e}"
-                            ))
-                            .into());
-                        }
-                    }
+                    None => false,
+                })
+                .collect();
+        let old_ids: Vec<u64> = old.iter().map(|(segment_id, _)| *segment_id).collect();
+        self.copy_constraint_records(&old_ids)?;
+
+        let mut removed = 0usize;
+        for (segment_id, path) in old {
+            // DEFECT #3617-PR2: a `remove_file` failure MUST propagate, not
+            // be swallowed. Swallowing it let the rotation driver report
+            // success (and clear the ledger) while a stranded old-DEK
+            // segment remained on disk — after the operator dropped the old
+            // MEK it could no longer be decrypted, wedging startup and
+            // leaving the DB permanently unopenable. A NotFound race (the
+            // file was already removed) is benign and treated as removed;
+            // any other error propagates so the caller leaves the ledger
+            // pending for a later resume.
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                // Already gone (benign race): treat as retired.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(StorageError::IoError(format!(
+                        "Failed to retire old-generation WAL segment {path:?}: {e}"
+                    ))
+                    .into());
                 }
             }
+            let _ = std::fs::remove_file(self.segment_meta_path(segment_id));
         }
         Ok(removed)
     }

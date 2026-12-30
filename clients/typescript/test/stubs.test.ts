@@ -82,9 +82,19 @@ describe('vector / query / schema / stats / batch / lineage wiring (#3627)', () 
   it('hybridQuery -> POST /hybrid_query with graph + vector + temporal params', async () => {
     const { req, result } = await capture(
       {
-        results: [{ entity: nodeFixture(3, 'Person', {}), similarity_score: 0.71 }],
+        results: [
+          {
+            node: nodeFixture(3, 'Person', {}),
+            similarity_score: 0.71,
+            timestamp: '1704067200000000',
+            traversal_path: null,
+          },
+        ],
         count: 1,
-        as_of_valid_time: '2024-01-01T00:00:00Z',
+        temporal_query: {
+          valid_time: '1704067200000000',
+          transaction_time: '1717200000000000',
+        },
       },
       (db) =>
         db.hybridQuery({
@@ -129,7 +139,7 @@ describe('vector / query / schema / stats / batch / lineage wiring (#3627)', () 
   });
 
   it('query -> POST /query with language/query/params/limit + #3368 limits override', async () => {
-    const body = { language: 'cypher', columns: ['n'], rows: [], row_count: 0 };
+    const body = { language: 'cypher', columns: [{ name: 'entity', type: 'node|edge', description: 'The node or edge.' }], rows: [], row_count: 0 };
     const { req, result } = await capture(body, (db) =>
       db.query({
         language: 'cypher',
