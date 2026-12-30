@@ -112,6 +112,37 @@ let page = db.staleness_inventory(
 Errors follow the structured code contract: `INVALID_ARGUMENT` for a `limit` of
 0 or a non-finite / negative `HalfLives` threshold.
 
+## Whose history counts: namespaces
+
+Several agents can share one database, each in its own [namespace](namespaces-guide.md).
+By default every read on this page pools all of them. Set a scope to keep an agent to
+what it may see:
+
+```rust
+use aletheiadb::core::namespace::{Namespace, NamespaceScope};
+use aletheiadb::experimental::temporal::half_life::HalfLifeOptions;
+
+let scope = NamespaceScope::list(vec![
+    Namespace::new("shared")?,
+    Namespace::new("agent:planner")?,
+])?;
+let options = HalfLifeOptions::new().with_scope(scope);
+```
+
+The options go into every query, so one line covers all eight reads. The answer is the
+one of a database that holds nothing else:
+
+- Records out of scope are not listed, and **nothing is learned from them**. If another
+  agent's `email` changes daily, that does not make yours look stale.
+- They do not use up `max_entities` either.
+- `fact_freshness` answers `NOT_FOUND` for a fact out of scope, as for one that does not
+  exist. `for_entity` and `for_changed` list nothing for one.
+- An edge is in scope by its own namespace. `knock_ons` also needs both of its ends in
+  scope.
+- A deleted record still counts in the namespace it had.
+
+Unlike the scoped graph reads, the default is every namespace, not `default`.
+
 ## Recheck schedule: which facts should I check again, and when?
 
 Freshness and the staleness inventory go by age. A ten-year-old address reads as
@@ -152,7 +183,7 @@ that age to tell.
 - `schedule.stats` can differ from `knowledge_half_life` for the same cohort. See
   the [design plan](../plans/2026-12-25-recheck-schedule.md#differences-from-knowledge_half_life).
 
-It reads across namespaces and costs as much as a cold `knowledge_half_life`.
+It costs as much as a cold `knowledge_half_life`.
 
 ## Nowcast: how much of last week have I not heard about yet?
 
@@ -186,7 +217,7 @@ if let Some(e) = &week.estimate {
 - It assumes that facts keep arriving as late as they used to. The limits are in the
   [design plan](../plans/2026-12-26-nowcast.md#limits).
 
-It reads across namespaces and costs as much as a cold `knowledge_half_life`.
+It costs as much as a cold `knowledge_half_life`.
 
 ## Volatility shift: is this kind of fact changing faster than it used to?
 
@@ -224,7 +255,7 @@ if shift.verdict == ShiftVerdict::Faster {
 - A fact counts from when it was recorded, not from the `valid_from` it was given. A
   history loaded in one import says nothing about the time before the import.
 
-It reads across namespaces and costs as much as a cold `knowledge_half_life`. The
+It costs as much as a cold `knowledge_half_life`. The
 rules and limits are in the [design plan](../plans/2026-12-27-volatility-shift.md).
 
 ## Loose ends: which facts should have changed with this one?
@@ -260,7 +291,7 @@ for end in db.loose_ends(&query)?.items {
 - It learns from what was recorded. If nobody ever updates the email, there is no pair
   to find.
 
-It reads across namespaces. It rebuilds the history of the whole cohort, also for one
+It rebuilds the history of the whole cohort, also for one
 entity: 10,000 nodes with 20 properties and 5 updates each took 0.7 seconds, against 0.1
 for `knowledge_half_life`. The rules and limits are in the
 [design plan](../plans/2026-12-28-loose-ends.md).
@@ -296,13 +327,13 @@ for left in db.knock_ons(&query)?.items {
   nothing else.**
 - It says which facts to check, not what they should be.
 
-It reads across namespaces. It rebuilds the history of both labels and of the edges, also
+It rebuilds the history of both labels and of the edges, also
 for one node. The rules, costs and limits are in the
 [design plan](../plans/2026-12-29-knock-ons.md).
 
 ## Semantics & caveats
 
-- Cohort statistics are computed once per `(cohort, as-of)` and served from a
+- Cohort statistics are computed once per `(cohort, as-of, options)` and served from a
   warm cache (`CohortStatsCache`), so `knowledge_half_life` and `fact_freshness`
   share one Kaplan–Meier pass.
 - `as_of_transaction_time` pins the analysis clock so ages and censored

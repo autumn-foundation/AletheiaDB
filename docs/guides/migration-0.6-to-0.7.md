@@ -201,6 +201,8 @@ primary runs 0.7.0, it keeps less log for a replica that is down.
   `PatternEndScan`.
 - `FastHashMap` and `FastHashSet` in `core::version` use another hasher type,
   `DenseIdHasher`.
+- `HalfLifeOptions` (experimental) has a new field, `scope`, and `with_options` on
+  the half-life query types is no longer a `const fn`.
 - `IndexPersistenceManager` and `CheckpointManager` are no longer `UnwindSafe`.
 
 ---

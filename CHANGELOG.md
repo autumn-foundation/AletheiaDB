@@ -64,6 +64,14 @@ Known issues:
 
 ### Added
 
+- Half-life reads in a namespace scope (experimental, `semantic-temporal`):
+  `HalfLifeOptions::with_scope(NamespaceScope)` keeps `knowledge_half_life`,
+  `fact_freshness`, `staleness_inventory`, `recheck_schedule`, `nowcast`,
+  `volatility_shift`, `loose_ends` and `knock_ons` to the namespaces an agent may
+  see. Records out of scope are not listed, teach nothing, and do not use up the
+  entity cap. The default is still every namespace. In code: a struct literal of
+  `HalfLifeOptions` needs the new `scope` field, and `with_options` on the query
+  types is no longer a `const fn`.
 - Knock-ons (experimental, `semantic-temporal`):
   `AletheiaDB::knock_ons(&KnockOnQuery)` answers "this node changed, so which
   linked ones should have changed too?". It learns which properties follow each
@@ -104,6 +112,10 @@ Known issues:
 
 ### Changed
 
+- An index save makes about a quarter fewer heap allocations on a database whose
+  facts change. It built a property map for each changed version in memory, only
+  to copy it to the file data. The files do not change. Backups and checkpoints
+  use the same code.
 - **An older version refuses a data directory that this version opened**
   ([ADR-0095](docs/adr/0095-older-builds-refuse-newer-index-files.md)). 0.6.0
   ignores index files that it cannot read. It would open with only what the log

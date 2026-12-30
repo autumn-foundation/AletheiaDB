@@ -306,29 +306,40 @@ fn locate_in_scope(
 }
 
 /// The interned namespace of the entity behind `reference`. The namespace is
-/// immutable, so the pinned version answers; if history no longer holds it in
-/// memory, the entity's head version does. Fails closed to the unresolved
-/// sentinel when neither is available.
+/// immutable, so the pinned version answers; if no tier holds it, the entity's
+/// head version does. Fails closed to the unresolved sentinel when neither is
+/// available.
 fn namespace_id_of(historical: &HistoricalStorage, reference: LineageRef) -> NamespaceId {
-    match reference.entity {
-        EntityId::Node(node_id) => historical
-            .node_version_any_tier(reference.version)
-            .or_else(|| {
-                historical
-                    .get_current_node_version(node_id)
-                    .and_then(|head| historical.node_version_any_tier(head))
-            })
+    let pinned = version_namespace_id(historical, reference.entity, reference.version);
+    pinned.unwrap_or_else(|| entity_namespace_id(historical, reference.entity))
+}
+
+/// The interned namespace of `entity`, live or deleted, from its head version.
+/// Fails closed to the unresolved sentinel, which no user scope contains.
+pub(super) fn entity_namespace_id(historical: &HistoricalStorage, entity: EntityId) -> NamespaceId {
+    let head = match entity {
+        EntityId::Node(id) => historical.get_current_node_version(id),
+        EntityId::Edge(id) => historical.get_current_edge_version(id),
+    };
+    head.and_then(|version| version_namespace_id(historical, entity, version))
+        .unwrap_or_else(unresolved_namespace_id)
+}
+
+/// The interned namespace recorded with `version` of `entity`, or `None` if no
+/// tier holds that version.
+fn version_namespace_id(
+    historical: &HistoricalStorage,
+    entity: EntityId,
+    version: VersionId,
+) -> Option<NamespaceId> {
+    match entity {
+        EntityId::Node(_) => historical
+            .node_version_any_tier(version)
             .map(|v| historical.node_version_namespace_id(&v)),
-        EntityId::Edge(edge_id) => historical
-            .edge_version_any_tier(reference.version)
-            .or_else(|| {
-                historical
-                    .get_current_edge_version(edge_id)
-                    .and_then(|head| historical.edge_version_any_tier(head))
-            })
+        EntityId::Edge(_) => historical
+            .edge_version_any_tier(version)
             .map(|v| historical.edge_version_namespace_id(&v)),
     }
-    .unwrap_or_else(unresolved_namespace_id)
 }
 
 #[cfg(test)]
