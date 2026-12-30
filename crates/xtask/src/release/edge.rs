@@ -182,26 +182,64 @@ const STAMPED: [(&str, &str, Stamp); 3] = [
     ("python/pyproject.toml", "project", Stamp::Python),
 ];
 
-/// Rewrite the root crate, the Python crate and `pyproject.toml` to the
-/// edge versions. CI only: the stamped tree is never committed.
+/// The lockfiles that name a stamped crate, with the package and its version.
+/// maturin runs `cargo package --list --locked` for the source distribution,
+/// which fails when the lockfile has another version than the manifest.
+const STAMPED_LOCKS: [(&str, &str, Stamp); 3] = [
+    ("Cargo.lock", "aletheiadb", Stamp::Cargo),
+    ("python/Cargo.lock", "aletheiadb", Stamp::Cargo),
+    ("python/Cargo.lock", "aletheiadb-py", Stamp::PythonCrate),
+];
+
+/// The text of a `Cargo.lock` with the version of `package` set to `version`.
+///
+/// # Errors
+///
+/// Returns an error unless the lockfile has the package exactly one time.
+pub fn set_lock_version(text: &str, package: &str, version: &str) -> Result<String> {
+    let name = format!("name = \"{package}\"\nversion = \"");
+    let mut parts = text.split(&name);
+    let (Some(before), Some(after), None) = (parts.next(), parts.next(), parts.next()) else {
+        bail!("the lockfile does not have the package {package} exactly one time");
+    };
+    let (_, rest) = after
+        .split_once('"')
+        .with_context(|| format!("{package} has no version in the lockfile"))?;
+    Ok(format!("{before}{name}{version}\"{rest}"))
+}
+
+/// Rewrite the root crate, the Python crate, `pyproject.toml` and the
+/// lockfiles to the edge versions. CI only: the stamped tree is never committed.
 ///
 /// # Errors
 ///
 /// Returns an error when a file cannot be read, has no version, or cannot
 /// be written.
 pub fn stamp(root: &Path, version: &EdgeVersion) -> Result<()> {
-    for (file, section, which) in STAMPED {
-        let path = root.join(file);
-        let text = smop::fs::read_string(&path)?;
-        let v = match which {
+    let version_for = |which| {
+        Ok::<_, anyhow::Error>(match which {
             Stamp::Cargo => version.cargo.clone(),
             Stamp::PythonCrate => version.python_crate()?,
             Stamp::Python => version.python.clone(),
-        };
+        })
+    };
+    for (file, section, which) in STAMPED {
+        let path = root.join(file);
+        let text = smop::fs::read_string(&path)?;
+        let v = version_for(which)?;
         let stamped =
             set_table_version(&text, section, &v).with_context(|| format!("stamping {file}"))?;
         smop::fs::write_string(&path, stamped)?;
         println!("{file}: {v}");
+    }
+    for (file, package, which) in STAMPED_LOCKS {
+        let path = root.join(file);
+        let text = smop::fs::read_string(&path)?;
+        let v = version_for(which)?;
+        let stamped =
+            set_lock_version(&text, package, &v).with_context(|| format!("stamping {file}"))?;
+        smop::fs::write_string(&path, stamped)?;
+        println!("{file}: {package} {v}");
     }
     Ok(())
 }

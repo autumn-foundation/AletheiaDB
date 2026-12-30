@@ -77,7 +77,7 @@ fn stamping_a_table_with_no_version_fails() {
 }
 
 #[test]
-fn stamps_the_three_manifests_in_a_tree() {
+fn stamps_the_manifests_and_lockfiles_in_a_tree() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     std::fs::create_dir(root.join("python")).expect("mkdir");
@@ -92,12 +92,35 @@ fn stamps_the_three_manifests_in_a_tree() {
         "[build-system]\nrequires = [\"maturin\"]\n\n[project]\nname = \"aletheiadatabase\"\nversion = \"0.5.0\"\n",
     )
     .expect("write");
+    let package = |name: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"0.5.0\"\n\n");
+    let engine = package("aletheiadb") + &package("aes");
+    std::fs::write(root.join("Cargo.lock"), &engine).expect("write");
+    std::fs::write(
+        root.join("python/Cargo.lock"),
+        engine + &package("aletheiadb-py"),
+    )
+    .expect("write");
     let v = edge_version("0.5.0", "20261214181723", SHA).expect("version");
     stamp(root, &v).expect("stamp");
     let read = |f: &str| std::fs::read_to_string(root.join(f)).expect("read");
     assert!(read("Cargo.toml").contains(&format!("version = \"{}\"", v.cargo)));
     assert!(read("python/Cargo.toml").contains("version = \"0.5.1-dev20261214181723\""));
     assert!(read("python/pyproject.toml").contains(&format!("version = \"{}\"", v.python)));
+    let locked =
+        |name: &str, version: &str| format!("name = \"{name}\"\nversion = \"{version}\"\n");
+    for lock in ["Cargo.lock", "python/Cargo.lock"] {
+        assert!(read(lock).contains(&locked("aletheiadb", &v.cargo)));
+        assert!(read(lock).contains(&locked("aes", "0.5.0")), "{lock}");
+    }
+    let python_crate = v.python_crate().expect("python crate");
+    assert!(read("python/Cargo.lock").contains(&locked("aletheiadb-py", &python_crate)));
+}
+
+#[test]
+fn a_lockfile_needs_the_package_one_time() {
+    let entry = "name = \"aletheiadb\"\nversion = \"0.5.0\"\n";
+    assert!(set_lock_version("", "aletheiadb", "1").is_err());
+    assert!(set_lock_version(&entry.repeat(2), "aletheiadb", "1").is_err());
 }
 
 #[test]
@@ -106,6 +129,10 @@ fn the_real_manifests_can_be_stamped() {
     for (file, section, _) in STAMPED {
         let text = std::fs::read_to_string(root.join(file)).expect("read");
         set_table_version(&text, section, "9.9.9").unwrap_or_else(|e| panic!("{file}: {e}"));
+    }
+    for (file, package, _) in STAMPED_LOCKS {
+        let text = std::fs::read_to_string(root.join(file)).expect("read");
+        set_lock_version(&text, package, "9.9.9").unwrap_or_else(|e| panic!("{file}: {e}"));
     }
 }
 
