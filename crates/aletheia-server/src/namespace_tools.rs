@@ -59,11 +59,11 @@ fn tool_json(s: String) -> Json<Value> {
     mcp
 )]
 pub async fn create_namespace(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<CreateNamespaceRequest>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
+    let server = state.mcp_server_for(&auth);
     tool_json(server.create_namespace(req))
 }
 

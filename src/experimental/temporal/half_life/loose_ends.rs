@@ -124,35 +124,47 @@ impl LooseEndsQuery {
                 "cohort must be a node label or an edge type",
             ));
         }
-        if !(self.min_share > 0.0 && self.min_share <= 1.0) {
-            return Err(invalid_argument(
-                "min_share",
-                "min_share must be greater than 0 and at most 1",
-            ));
-        }
-        if !(self.min_lift.is_finite() && self.min_lift >= 1.0) {
-            return Err(invalid_argument(
-                "min_lift",
-                "min_lift must be a number of at least 1",
-            ));
-        }
-        if self.limit == 0 {
-            return Err(invalid_argument("limit", "limit must be greater than 0"));
-        }
-        i64::try_from(self.window.as_micros())
-            .ok()
-            .filter(|&window| window > 0)
-            .filter(|&window| {
-                now.checked_add(window)
-                    .is_some_and(|end| Timestamp::new(end, 0).is_ok())
-            })
-            .ok_or_else(|| {
-                invalid_argument(
-                    "window",
-                    "window must be at least a microsecond and end in representable time",
-                )
-            })
+        validate_thresholds(self.window, self.min_share, self.min_lift, self.limit, now)
     }
+}
+
+/// Check what the queries for pairs have in common, and return the window in
+/// microseconds.
+pub(super) fn validate_thresholds(
+    window: Duration,
+    min_share: f64,
+    min_lift: f64,
+    limit: usize,
+    now: i64,
+) -> Result<i64> {
+    if !(min_share > 0.0 && min_share <= 1.0) {
+        return Err(invalid_argument(
+            "min_share",
+            "min_share must be greater than 0 and at most 1",
+        ));
+    }
+    if !(min_lift.is_finite() && min_lift >= 1.0) {
+        return Err(invalid_argument(
+            "min_lift",
+            "min_lift must be a number of at least 1",
+        ));
+    }
+    if limit == 0 {
+        return Err(invalid_argument("limit", "limit must be greater than 0"));
+    }
+    i64::try_from(window.as_micros())
+        .ok()
+        .filter(|&window| window > 0)
+        .filter(|&window| {
+            now.checked_add(window)
+                .is_some_and(|end| Timestamp::new(end, 0).is_ok())
+        })
+        .ok_or_else(|| {
+            invalid_argument(
+                "window",
+                "window must be at least a microsecond and end in representable time",
+            )
+        })
 }
 
 /// A property that changes along with another one.
@@ -228,35 +240,35 @@ pub struct LooseEnds {
 
 /// The value a property has now.
 #[derive(Debug, Clone, Copy)]
-struct Current {
-    since: Timestamp,
+pub(super) struct Current {
+    pub(super) since: Timestamp,
     /// Transaction time of the first write that dated a value from `since`.
-    recorded: Timestamp,
+    pub(super) recorded: Timestamp,
     /// Transaction time of the write that last stated it.
-    confirmed: Timestamp,
+    pub(super) confirmed: Timestamp,
 }
 
 /// One property of one entity, in valid time.
 #[derive(Debug)]
-struct Track {
-    key: String,
+pub(super) struct Track {
+    pub(super) key: String,
     /// When it had a value, as `(start, end]`, one run per value.
-    held: Vec<(i64, i64)>,
+    pub(super) held: Vec<(i64, i64)>,
     /// When a value was replaced or removed, ascending. The end of the entity
     /// itself is not a change.
-    changes: Vec<i64>,
-    current: Option<Current>,
+    pub(super) changes: Vec<i64>,
+    pub(super) current: Option<Current>,
 }
 
 impl Track {
     /// Whether it had a value just before `t`.
-    fn held_before(&self, t: i64) -> bool {
+    pub(super) fn held_before(&self, t: i64) -> bool {
         let next = self.held.partition_point(|&(_, end)| end < t);
         self.held.get(next).is_some_and(|&(start, _)| start < t)
     }
 
     /// Whether it changed in `[from, to]`.
-    fn changed_within(&self, from: i64, to: i64) -> bool {
+    pub(super) fn changed_within(&self, from: i64, to: i64) -> bool {
         let next = self.changes.partition_point(|&c| c < from);
         self.changes.get(next).is_some_and(|&c| c <= to)
     }
@@ -293,9 +305,9 @@ impl Track {
         }
     }
 
-    /// Time in `[from, to]` that it had a value, and the part of that with a
-    /// change no further than `window` away.
-    fn exposure(&self, from: i64, to: i64, window: i64) -> (i64, i64) {
+    /// The times with a change no further than `window` away, ascending and
+    /// apart.
+    pub(super) fn near_changes(&self, window: i64) -> Vec<(i64, i64)> {
         let mut near: Vec<(i64, i64)> = Vec::with_capacity(self.changes.len());
         for &change in &self.changes {
             let (start, end) = (change.saturating_sub(window), change.saturating_add(window));
@@ -304,6 +316,13 @@ impl Track {
                 _ => near.push((start, end)),
             }
         }
+        near
+    }
+
+    /// Time in `[from, to]` that it had a value, and the part of that with a
+    /// change no further than `window` away.
+    fn exposure(&self, from: i64, to: i64, window: i64) -> (i64, i64) {
+        let near = self.near_changes(window);
         let overlap = |a: (i64, i64), b: (i64, i64)| (a.1.min(b.1) - a.0.max(b.0)).max(0);
         let (mut watched, mut covered) = (0, 0);
         for &run in &self.held {
@@ -324,14 +343,72 @@ impl Track {
 
 /// One entity's history, read as properties.
 #[derive(Debug)]
-struct Record {
+pub(super) struct Record {
     entity: EntityId,
     /// Valid time from which changes to it would have been seen: its first
     /// record, or its first change if that is earlier.
-    from: i64,
+    pub(super) from: i64,
     /// Its end, or the time of the analysis.
-    until: i64,
-    tracks: Vec<Track>,
+    pub(super) until: i64,
+    pub(super) tracks: Vec<Track>,
+}
+
+impl Record {
+    /// Read `history`, an entity's versions from its first write, as of valid
+    /// time `now`. `None` if there is nothing to compare in it. Also returns how
+    /// many properties were left out because `is_erased` marks a value of theirs.
+    pub(super) fn read(
+        entity: EntityId,
+        history: &EntityHistory,
+        now: i64,
+        is_erased: impl Fn(&PropertyValue) -> bool,
+    ) -> (Option<Self>, usize) {
+        let written = |index: usize| {
+            let version = &history.versions[index];
+            version.temporal.transaction_time().start()
+        };
+        let measured = measure_properties(&history.versions, now, is_erased);
+        let tracks: Vec<_> = measured
+            .properties
+            .into_iter()
+            .map(|(key, lifespans, standing)| {
+                let end = |l: &super::recheck::Lifespan| {
+                    l.since
+                        .wallclock()
+                        .saturating_add(l.observed.duration_micros)
+                };
+                Track {
+                    key,
+                    held: lifespans
+                        .iter()
+                        .map(|l| (l.since.wallclock(), end(l)))
+                        .collect(),
+                    changes: lifespans
+                        .iter()
+                        .filter(|l| !l.observed.censored)
+                        .map(end)
+                        .filter(|&t| Some(t) != measured.gone_from)
+                        .collect(),
+                    current: standing.zip(lifespans.last()).map(|(s, last)| Current {
+                        since: s.since,
+                        recorded: last.recorded,
+                        confirmed: written(s.confirmed_by),
+                    }),
+                }
+            })
+            .collect();
+        let record = (!tracks.is_empty()).then(|| {
+            let first_change = tracks.iter().filter_map(|t| t.changes.first()).min();
+            let first_record = written(0).wallclock();
+            Self {
+                entity,
+                from: first_change.map_or(first_record, |&t| t.min(first_record)),
+                until: measured.gone_from.unwrap_or(now),
+                tracks,
+            }
+        });
+        (record, measured.erased)
+    }
 }
 
 /// Collects one entity at a time, then finds the pairs and what they left open.
@@ -371,52 +448,9 @@ impl<'q> Finder<'q> {
                 .versions
                 .retain(|v| v.temporal.transaction_time().start() <= as_of);
         }
-        let written = |index: usize| {
-            let version = &history.versions[index];
-            version.temporal.transaction_time().start()
-        };
-        let measured = measure_properties(&history.versions, self.now, is_erased);
-        self.erased += measured.erased;
-        let tracks: Vec<_> = measured
-            .properties
-            .into_iter()
-            .map(|(key, lifespans, standing)| {
-                let end = |l: &super::recheck::Lifespan| {
-                    l.since
-                        .wallclock()
-                        .saturating_add(l.observed.duration_micros)
-                };
-                Track {
-                    key,
-                    held: lifespans
-                        .iter()
-                        .map(|l| (l.since.wallclock(), end(l)))
-                        .collect(),
-                    changes: lifespans
-                        .iter()
-                        .filter(|l| !l.observed.censored)
-                        .map(end)
-                        .filter(|&t| Some(t) != measured.gone_from)
-                        .collect(),
-                    current: standing.zip(lifespans.last()).map(|(s, last)| Current {
-                        since: s.since,
-                        recorded: last.recorded,
-                        confirmed: written(s.confirmed_by),
-                    }),
-                }
-            })
-            .collect();
-        if tracks.is_empty() {
-            return;
-        }
-        let first_change = tracks.iter().filter_map(|t| t.changes.first()).min();
-        let first_record = written(0).wallclock();
-        self.records.push(Record {
-            entity,
-            from: first_change.map_or(first_record, |&t| t.min(first_record)),
-            until: measured.gone_from.unwrap_or(self.now),
-            tracks,
-        });
+        let (record, erased) = Record::read(entity, &history, self.now, is_erased);
+        self.erased += erased;
+        self.records.extend(record);
     }
 
     /// The pairs of properties that change together.
@@ -574,4 +608,4 @@ impl<'q> Finder<'q> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -104,6 +104,6 @@ build: 0.7 s for 10,000 nodes with 20 properties and 5 updates each, where
 ## Not done
 
 - No MCP tool (experimental cohorts ship in no build yet).
-- No pairs across an edge ("the company moved, so its people's office did"). That is the
-  natural next step.
+- No pairs across an edge ("the company moved, so its people's office did"). See
+  [knock-ons](2026-12-29-knock-ons.md).
 - No cache of the pairs. A caller that asks after every write needs one.

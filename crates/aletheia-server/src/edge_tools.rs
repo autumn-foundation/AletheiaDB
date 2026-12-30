@@ -693,11 +693,11 @@ pub async fn get_incoming_edges(
     mcp
 )]
 pub async fn create_edge(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<CreateEdgeRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.create_edge(req))
 }
 
@@ -709,11 +709,11 @@ pub async fn create_edge(
     mcp
 )]
 pub async fn update_edge(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<UpdateEdgeRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.update_edge(req))
 }
 
@@ -725,11 +725,11 @@ pub async fn update_edge(
     mcp
 )]
 pub async fn delete_edge(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<DeleteEdgeRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.delete_edge(req))
 }
 
@@ -741,10 +741,10 @@ pub async fn delete_edge(
     mcp
 )]
 pub async fn retract_edge(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<RetractEdgeRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.retract_edge(req))
 }

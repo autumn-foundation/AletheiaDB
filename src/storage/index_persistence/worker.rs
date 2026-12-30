@@ -8,7 +8,8 @@
 //! - **Policy Enforcement**: Monitors mutation counts and time elapsed for each index type.
 //! - **Automatic Triggering**: Executes persistence operations when thresholds are met.
 //! - **Graceful Shutdown**: Saves all indexes one last time on shutdown, unless
-//!   the database closes with `PersistenceConfig::persist_on_shutdown` off.
+//!   the files on disk are up to date or the database closes with
+//!   `PersistenceConfig::persist_on_shutdown` off.
 //! - **Crash Safety**: Isolates persistence failures from the main application thread.
 //!
 //! # Architecture
@@ -40,7 +41,11 @@
 //! 1. Checks for shutdown signal.
 //! 2. Evaluates policies for each index type (vector, graph, temporal, strings).
 //! 3. If a threshold is met (mutations or time), triggers persistence for that index.
+//!    An index that has nothing new since its last save is skipped.
 //! 4. Logs any errors but continues running (unless it panics).
+//!
+//! A save copies the graph and the history under their locks, and then converts
+//! and writes the copy with no lock held. So a commit waits for the copy only.
 //!
 //! # Crash Safety
 //!
@@ -58,6 +63,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 
+use crate::api::transaction::write::InFlightLsns;
+use crate::core::commit_clock::CommitClock;
 use crate::index::temporal::TemporalIndexes;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
@@ -69,10 +76,11 @@ use super::formats::{
     TemporalAdjacencyIndexManifestEntry,
 };
 use super::operations::{
-    persist_all_indexes, persist_graph_index, persist_string_interner, persist_temporal_index,
-    persist_vector_indexes,
+    copy_state, persist_all_indexes_at_lsn, persist_graph_index_from_snapshot,
+    persist_string_interner, persist_temporal_adjacency_index,
+    persist_temporal_index_from_snapshot, persist_vector_indexes,
 };
-use super::tracker::PersistenceTracker;
+use super::tracker::{IndexPart, PersistenceTracker};
 
 /// Update the manifest file to reflect persisted index state.
 ///
@@ -304,6 +312,201 @@ fn report_shutdown_persist(result: crate::core::error::Result<()>) -> Option<Str
     Some(message)
 }
 
+/// What the background worker saves, and when.
+struct BackgroundSaver {
+    current: Arc<CurrentStorage>,
+    historical: Arc<RwLock<HistoricalStorage>>,
+    temporal_indexes: Arc<TemporalIndexes>,
+    wal: Arc<ConcurrentWalSystem>,
+    manager: Arc<IndexPersistenceManager>,
+    tracker: Arc<PersistenceTracker>,
+    policies: PersistencePolicies,
+    in_flight: Arc<InFlightLsns>,
+    clock: Arc<CommitClock>,
+    /// A deterministic failure (e.g. the string interner at capacity) suspends
+    /// the background saves of that part until restart, instead of retrying
+    /// every cycle forever (configurable interner cap fix).
+    suspensions: Suspensions,
+}
+
+/// One [`PersistSuspension`] for each part.
+#[derive(Default)]
+struct Suspensions {
+    vector: PersistSuspension,
+    graph: PersistSuspension,
+    temporal: PersistSuspension,
+    strings: PersistSuspension,
+}
+
+impl BackgroundSaver {
+    /// The number of changes and the seconds after which `part` is saved.
+    fn limits(&self, part: IndexPart) -> (u64, u64) {
+        let p = &self.policies;
+        let (changes, seconds) = match part {
+            IndexPart::Vector => (p.vector.mutation_threshold, p.vector.time_interval_secs),
+            IndexPart::Graph => (p.graph.mutation_threshold, p.graph.time_interval_secs),
+            IndexPart::Temporal => (p.temporal.version_threshold, p.temporal.time_interval_secs),
+            IndexPart::Strings => (
+                p.strings.new_strings_threshold,
+                p.strings.time_interval_secs,
+            ),
+        };
+        (u64::from(changes), u64::from(seconds))
+    }
+
+    /// Whether the files on disk already have `part` as it is at `watermark`.
+    fn is_saved(&self, part: IndexPart, watermark: u64) -> bool {
+        self.tracker.is_saved(part, watermark)
+            && (part != IndexPart::Temporal || {
+                let history = self.historical.read();
+                self.tracker.saved_versions_are(
+                    history.get_node_versions().len(),
+                    history.get_edge_versions().len(),
+                )
+            })
+    }
+
+    /// Whether the policy asks for a save of `part`, and it has something new.
+    fn is_due(&self, part: IndexPart, suspension: &PersistSuspension, watermark: u64) -> bool {
+        let (changes, seconds) = self.limits(part);
+        if suspension.is_suspended()
+            || (self.tracker.unsaved_mutations(part) < changes
+                && self.tracker.seconds_since_save(part) < seconds)
+        {
+            return false;
+        }
+        if self.is_saved(part, watermark) {
+            self.tracker.touch(part);
+            return false;
+        }
+        true
+    }
+
+    /// Save each part that its policy asks for, and then the manifest.
+    ///
+    /// `copied` runs after the locks are released and before the conversion.
+    /// Tests use it to write in that window.
+    fn save_due(&self, copied: &dyn Fn()) {
+        let (manager, tracker) = (&self.manager, &self.tracker);
+        let _saves = manager.lock_saves();
+        // CRITICAL: Read the LSN BEFORE anything is copied. This ensures the
+        // manifest records a conservative LSN, preventing data loss during
+        // recovery if concurrent writes happen during persistence. A commit
+        // that is durable but not applied yet is in no index file, so the LSN
+        // must not pass it.
+        let watermark = match self.in_flight.applied_watermark(&self.clock, &self.wal) {
+            Ok(lsn) => lsn,
+            Err(e) => return crate::storage::wal::log_wal_diagnostic(&e.to_string()),
+        };
+        let lsn = tracker.lsn_to_record(watermark);
+        let Suspensions {
+            vector,
+            graph,
+            temporal,
+            strings,
+        } = &self.suspensions;
+        let mut saved = false;
+
+        if self.is_due(IndexPart::Vector, vector, watermark) {
+            saved |= vector.attempt("vector indexes", || {
+                persist_vector_indexes(&self.current, manager, Some(tracker), lsn)
+            }) == Some(true);
+        }
+
+        let wanted = (
+            self.is_due(IndexPart::Graph, graph, watermark),
+            self.is_due(IndexPart::Temporal, temporal, watermark),
+        );
+        if wanted.0 || wanted.1 {
+            let copy = match copy_state(
+                &self.current,
+                &self.historical,
+                Some(tracker),
+                lsn,
+                wanted,
+                || self.in_flight.check_not_diverged("persist indexes"),
+            ) {
+                Ok(copy) => copy,
+                // A commit failed during this cycle. No manifest either.
+                Err(e) => return crate::storage::wal::log_wal_diagnostic(&e.to_string()),
+            };
+            copied();
+            if let Some(copy) = copy.graph {
+                saved |= graph.attempt("graph index", || {
+                    persist_graph_index_from_snapshot(&copy, manager, Some(tracker), lsn)
+                }) == Some(true);
+            }
+            if let Some(copy) = copy.history {
+                saved |= temporal.attempt("temporal index", || {
+                    persist_temporal_adjacency_index(&self.historical, manager)?;
+                    persist_temporal_index_from_snapshot(
+                        &copy,
+                        &self.historical,
+                        manager,
+                        tracker,
+                        lsn,
+                    )
+                }) == Some(true);
+            }
+        }
+
+        if self.is_due(IndexPart::Strings, strings, watermark) {
+            saved |= strings.attempt("string interner", || {
+                persist_string_interner(manager, tracker, lsn)
+            }) == Some(true);
+        }
+
+        // CRITICAL FIX (Issue #1011): Update manifest after any index persistence
+        // This ensures manifest stays in sync with index files on disk, preventing
+        // recovery failures after crashes (e.g., string ID mismatches in temporal data).
+        // Without this, manifest is only saved on clean shutdown, which never happens
+        // when the process is killed via Ctrl+C or crashes.
+        //
+        // We use the safe LSN from tracker (min of component LSNs) to ensuring
+        // the manifest doesn't jump ahead of lagging components.
+        // Issue #3799: no manifest if the fence was set during the cycle.
+        if should_update_manifest(saved, self.in_flight.diverged_lsn().is_some()) {
+            update_manifest(
+                manager,
+                &self.historical,
+                tracker,
+                tracker.get_last_persisted_node_count(),
+                tracker.get_last_persisted_edge_count(),
+                tracker.get_last_persisted_string_count(),
+            );
+        }
+    }
+
+    /// The last save, when the database closes.
+    ///
+    /// Returns `false` when the files on disk were up to date.
+    fn save_all_at_shutdown(&self) -> bool {
+        let _saves = self.manager.lock_saves();
+        // A transaction can outlive the database handle, so a commit can be in
+        // flight here too.
+        let watermark = self.in_flight.applied_watermark(&self.clock, &self.wal);
+        if let Ok(watermark) = watermark
+            && IndexPart::ALL
+                .into_iter()
+                .all(|part| self.is_saved(part, watermark))
+            && self.manager.manifest_lsn_on_disk() == Some(watermark)
+        {
+            return false;
+        }
+        report_shutdown_persist(watermark.and_then(|watermark| {
+            persist_all_indexes_at_lsn(
+                &self.current,
+                &self.historical,
+                &self.temporal_indexes,
+                &self.manager,
+                &self.tracker,
+                self.tracker.lsn_to_record(watermark),
+            )
+        }));
+        true
+    }
+}
+
 /// Spawn a background thread for automatic index persistence.
 ///
 /// This thread periodically checks persistence policies and triggers index saves when:
@@ -354,25 +557,30 @@ pub(crate) fn spawn_background_persistence_thread(
     tracker: Arc<PersistenceTracker>,
     policies: PersistencePolicies,
     stopped_flag: Arc<AtomicBool>,
-    in_flight: Arc<crate::api::transaction::write::InFlightLsns>,
+    in_flight: Arc<InFlightLsns>,
+    clock: Arc<CommitClock>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let saver = BackgroundSaver {
+            current,
+            historical,
+            temporal_indexes,
+            wal,
+            manager,
+            tracker,
+            policies,
+            in_flight,
+            clock,
+            suspensions: Default::default(),
+        };
         // Wrap entire thread in panic handler to prevent silent failures
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (tracker, in_flight) = (&saver.tracker, &saver.in_flight);
             // Check policies every second
             let check_interval = std::time::Duration::from_secs(1);
 
-            // Per-index suspension latches: a deterministic failure (e.g. the
-            // string interner at capacity) suspends that index's background
-            // persistence until restart, instead of retrying every cycle forever
-            // (configurable interner cap fix).
-            let vector_suspension = PersistSuspension::default();
-            let graph_suspension = PersistSuspension::default();
-            let temporal_suspension = PersistSuspension::default();
-            let string_suspension = PersistSuspension::default();
-
             while !tracker.is_shutdown() {
-                park_until_shutdown_or(&tracker, check_interval);
+                park_until_shutdown_or(tracker, check_interval);
 
                 // Skip if shutdown signaled
                 if tracker.is_shutdown() {
@@ -385,88 +593,7 @@ pub(crate) fn spawn_background_persistence_thread(
                     continue;
                 }
 
-                // Track if any index was persisted this cycle
-                let mut any_index_persisted = false;
-
-                // CRITICAL: Capture snapshot state BEFORE persistence operations start
-                // This ensures the manifest records a conservative LSN that is guaranteed
-                // to be consistent with what gets written to disk, preventing data loss
-                // during recovery if concurrent writes happen during persistence.
-                let snapshot_lsn = tracker.lsn_to_record(wal.current_lsn().0);
-
-                // Check vector index policy
-                let vector_mutations = tracker.get_vector_mutations();
-                let vector_seconds = tracker.seconds_since_vector_persist();
-                if (vector_mutations >= policies.vector.mutation_threshold as u64
-                    || vector_seconds >= policies.vector.time_interval_secs as u64)
-                    && vector_suspension.attempt("vector indexes", || {
-                        persist_vector_indexes(&current, &manager, Some(&tracker), snapshot_lsn)
-                    }) == Some(true)
-                {
-                    any_index_persisted = true;
-                }
-
-                // Check graph index policy
-                let graph_mutations = tracker.get_graph_mutations();
-                let graph_seconds = tracker.seconds_since_graph_persist();
-                if (graph_mutations >= policies.graph.mutation_threshold as u64
-                    || graph_seconds >= policies.graph.time_interval_secs as u64)
-                    && graph_suspension.attempt("graph index", || {
-                        persist_graph_index(&current, &manager, Some(&tracker), snapshot_lsn)
-                    }) == Some(true)
-                {
-                    any_index_persisted = true;
-                }
-
-                // Check temporal index policy
-                let temporal_mutations = tracker.get_temporal_mutations();
-                let temporal_seconds = tracker.seconds_since_temporal_persist();
-                if (temporal_mutations >= policies.temporal.version_threshold as u64
-                    || temporal_seconds >= policies.temporal.time_interval_secs as u64)
-                    && temporal_suspension.attempt("temporal index", || {
-                        persist_temporal_index(
-                            &historical,
-                            &temporal_indexes,
-                            &manager,
-                            &tracker,
-                            snapshot_lsn,
-                        )
-                    }) == Some(true)
-                {
-                    any_index_persisted = true;
-                }
-
-                // Check string interner policy
-                let string_mutations = tracker.get_string_mutations();
-                let string_seconds = tracker.seconds_since_string_persist();
-                if (string_mutations >= policies.strings.new_strings_threshold as u64
-                    || string_seconds >= policies.strings.time_interval_secs as u64)
-                    && string_suspension.attempt("string interner", || {
-                        persist_string_interner(&manager, &tracker, snapshot_lsn)
-                    }) == Some(true)
-                {
-                    any_index_persisted = true;
-                }
-
-                // CRITICAL FIX (Issue #1011): Update manifest after any index persistence
-                // This ensures manifest stays in sync with index files on disk, preventing
-                // recovery failures after crashes (e.g., string ID mismatches in temporal data).
-                // Without this, manifest is only saved on clean shutdown, which never happens
-                // when the process is killed via Ctrl+C or crashes.
-                //
-                // We use the safe LSN from tracker (min of component LSNs) to ensuring
-                // the manifest doesn't jump ahead of lagging components.
-                // Issue #3799: no manifest if the fence was set during the cycle.
-                if should_update_manifest(any_index_persisted, in_flight.diverged_lsn().is_some()) {
-                    update_manifest(
-                        &manager,
-                        &historical,
-                        &tracker,
-                        tracker.get_last_persisted_node_count(),
-                        tracker.get_last_persisted_edge_count(),
-                        tracker.get_last_persisted_string_count(),
-                    );
-                }
+                saver.save_due(&|| {});
             }
 
             // The database closed with `persist_on_shutdown` off. The WAL
@@ -482,14 +609,7 @@ pub(crate) fn spawn_background_persistence_thread(
                 crate::storage::wal::log_wal_diagnostic(&e.to_string());
                 return;
             }
-            report_shutdown_persist(persist_all_indexes(
-                &current,
-                &historical,
-                &temporal_indexes,
-                &wal,
-                &manager,
-                &tracker,
-            ));
+            saver.save_all_at_shutdown();
         }));
 
         // Set stopped flag and log regardless of normal exit or panic

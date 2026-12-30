@@ -578,3 +578,138 @@ fn entry_lists_keep_no_slack_after_a_bulk_build() {
         3
     );
 }
+
+/// One version of an edge at `(valid_from, tx_from)`, open in both times.
+fn insert_open(index: &TemporalAdjacencyIndex, edge: u64, valid_from: i64, tx_from: i64) {
+    index
+        .insert_edge(
+            EdgeId::new(edge).unwrap(),
+            NodeId::new(1).unwrap(),
+            NodeId::new(2).unwrap(),
+            InternedString::from_raw(0),
+            valid_from.into(),
+            TIMESTAMP_MAX,
+            tx_from.into(),
+            TIMESTAMP_MAX,
+        )
+        .unwrap();
+}
+
+fn close(index: &TemporalAdjacencyIndex, edge: u64, valid_from: i64, tx_from: i64, tx_end: i64) {
+    index.close_edge_transaction_time_of(
+        EdgeId::new(edge).unwrap(),
+        NodeId::new(1).unwrap(),
+        NodeId::new(2).unwrap(),
+        valid_from.into(),
+        tx_from.into(),
+        tx_end.into(),
+    );
+}
+
+/// `(edge, valid_from, tx_from, tx_to)` of each entry, in list order. Checks
+/// that both directions hold the same.
+fn listed(index: &TemporalAdjacencyIndex) -> Vec<(u64, Timestamp, Timestamp, Timestamp)> {
+    let list = |entries: &[TemporalAdjacencyEntry]| {
+        entries
+            .iter()
+            .map(|e| (e.edge_id.as_u64(), e.valid_from, e.tx_from, e.tx_to))
+            .collect::<Vec<_>>()
+    };
+    let outgoing = list(&index.outgoing.get(&NodeId::new(1).unwrap()).unwrap());
+    let incoming = list(&index.incoming.get(&NodeId::new(2).unwrap()).unwrap());
+    assert_eq!(outgoing, incoming);
+    outgoing
+}
+
+/// The close of a version searches this order (Issue #4290). The edges of a
+/// hub that one transaction wrote all have the same `valid_from`.
+#[test]
+fn entries_with_the_same_valid_from_are_in_edge_and_transaction_order() {
+    let index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+    for (edge, valid_from, tx_from) in [
+        (3, 5, 5),
+        (1, 5, 9),
+        (4, 5, 5),
+        (1, 5, 5),
+        (9, 2, 5),
+        (2, 5, 5),
+        (0, 7, 5),
+        (1, 5, 7),
+    ] {
+        insert_open(&index, edge, valid_from, tx_from);
+    }
+    let order: Vec<_> = listed(&index)
+        .into_iter()
+        .map(|(edge, valid_from, tx_from, _)| (edge, valid_from, tx_from))
+        .collect();
+    let at = |edge, valid_from: i64, tx_from: i64| (edge, valid_from.into(), tx_from.into());
+    assert_eq!(
+        order,
+        [
+            at(9, 2, 5),
+            at(1, 5, 5),
+            at(1, 5, 7),
+            at(1, 5, 9),
+            at(2, 5, 5),
+            at(3, 5, 5),
+            at(4, 5, 5),
+            at(0, 7, 5),
+        ]
+    );
+}
+
+#[test]
+fn close_without_an_exact_entry_closes_the_latest_open_one() {
+    let index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+    insert_open(&index, 1, 5, 5);
+    insert_open(&index, 1, 8, 8);
+    insert_open(&index, 2, 9, 9);
+    let ends = |index: &TemporalAdjacencyIndex| -> Vec<Timestamp> {
+        listed(index).into_iter().map(|e| e.3).collect()
+    };
+
+    close(&index, 1, 6, 6, 20);
+    assert_eq!(
+        ends(&index),
+        [TIMESTAMP_MAX, 20.into(), TIMESTAMP_MAX],
+        "no entry at (6, 6): the latest open entry of edge 1"
+    );
+    close(&index, 1, 8, 8, 30);
+    assert_eq!(
+        ends(&index),
+        [30.into(), 20.into(), TIMESTAMP_MAX],
+        "the entry at (8, 8) is closed already"
+    );
+    close(&index, 1, 5, 5, 40);
+    assert_eq!(ends(&index), [30.into(), 20.into(), TIMESTAMP_MAX]);
+}
+
+proptest::proptest! {
+    /// The binary search closes the same entry as a scan of the whole list.
+    #[test]
+    fn close_agrees_with_a_full_scan(
+        inserts in proptest::collection::vec((0u64..6, 0i64..4, 0i64..4), 1..60),
+        closes in proptest::collection::vec((0u64..7, 0i64..5, 0i64..5), 0..60),
+    ) {
+        let index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+        for (edge, valid_from, tx_from) in inserts {
+            insert_open(&index, edge, valid_from, tx_from);
+        }
+        let mut model = listed(&index);
+        for (i, (edge, valid_from, tx_from)) in closes.into_iter().enumerate() {
+            let tx_end = 100 + i as i64;
+            let open = |e: &(u64, Timestamp, Timestamp, Timestamp)| {
+                e.0 == edge && e.3 == TIMESTAMP_MAX
+            };
+            let pos = model
+                .iter()
+                .rposition(|e| open(e) && e.1 == valid_from.into() && e.2 == tx_from.into())
+                .or_else(|| model.iter().rposition(open));
+            if let Some(pos) = pos {
+                model[pos].3 = tx_end.into();
+            }
+            close(&index, edge, valid_from, tx_from, tx_end);
+            proptest::prop_assert_eq!(&listed(&index), &model);
+        }
+    }
+}

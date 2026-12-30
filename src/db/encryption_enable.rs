@@ -614,6 +614,7 @@ impl AletheiaDB {
             self.persistence_config.policies.clone(),
             std::sync::Arc::clone(&self.persistence_thread_stopped),
             std::sync::Arc::clone(&self.in_flight),
+            std::sync::Arc::clone(&self.current_timestamp),
         );
         self.persistence_thread_handle = Some(handle);
     }

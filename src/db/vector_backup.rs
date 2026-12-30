@@ -193,7 +193,7 @@ impl AletheiaDB {
         if !configs.is_empty()
             && let Some(ref tracker) = self.persistence_tracker
         {
-            tracker.record_vector_mutation();
+            tracker.record_mutation(crate::storage::index_persistence::tracker::IndexPart::Vector);
         }
     }
 
@@ -209,6 +209,7 @@ impl AletheiaDB {
         let Some(manager) = self.persistence_manager.as_ref() else {
             return Ok(());
         };
+        let _saves = manager.lock_saves();
         crate::storage::index_persistence::operations::persist_vector_indexes(
             &self.current,
             manager,

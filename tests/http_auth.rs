@@ -68,6 +68,42 @@ fn create_node_op() -> Value {
     json!({ "operation": "create_node", "label": "Person", "properties": {"name": "X"} })
 }
 
+/// A revoke that could not save the key file must save it when it is sent again.
+/// If it does not, the key works again after a restart.
+#[tokio::test]
+async fn a_repeated_revoke_reaches_the_key_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("keys.json");
+    let store = Arc::new(AuthStore::with_persistence(&path).expect("open key store"));
+    let admin = mint(&store, "admin", Role::Admin);
+    let (leaked, leaked_key) = store.create_key("leaked", Role::Reader).expect("create");
+    let state = AppState::new(Arc::new(AletheiaDB::new().expect("create DB")));
+    let auth = AuthState::new(store, AuthMode::Required);
+    let client =
+        build_test_client_with_auth(state, auth, &ServerConfig::default()).expect("build router");
+    let revoke = async || {
+        client
+            .post("/admin/keys/revoke")
+            .header("Authorization", &format!("Bearer {admin}"))
+            .json(&json!({ "id": leaked.id }))
+            .send()
+            .await
+            .status
+            .as_u16()
+    };
+
+    // The save cannot create its temp file, as on a full disk.
+    let blocker = path.with_extension("tmp");
+    std::fs::create_dir(&blocker).expect("block the save");
+    assert_eq!(revoke().await, 500);
+    std::fs::remove_dir(&blocker).expect("unblock the save");
+    assert_eq!(revoke().await, 200);
+
+    let reloaded = AuthStore::with_persistence(&path).expect("reload");
+    assert!(reloaded.verify(&leaked_key).is_none());
+    assert_eq!(revoke().await, 404);
+}
+
 // ---------------------------------------------------------------------------
 // Uniform 401 contract
 // ---------------------------------------------------------------------------

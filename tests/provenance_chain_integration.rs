@@ -616,3 +616,146 @@ fn chain_verifies_after_replay_of_creates_whose_ids_are_not_dense() {
     assert!(report.passed, "after replay: {:?}", report.reason);
     assert_eq!(report.transactions_checked, 3);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #4292: the WAL does not log the id of a structural version
+// (ADR-0061), and replay can give it another one. The chain must not depend
+// on it.
+// ---------------------------------------------------------------------------
+
+/// How the first session ends.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Close,
+    Crash,
+    /// A crash that also loses every record of the chain log.
+    CrashWithoutChainLog,
+}
+
+/// Run `write` (it returns a node and the number of commits), end the session,
+/// open again, and require a clean verify with the head sealed before.
+fn assert_verifies_after_reopen(
+    index_persistence: bool,
+    end: End,
+    write: impl FnOnce(&AletheiaDB) -> (aletheiadb::NodeId, u64),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || {
+        let mut config = enabled_config(dir.path());
+        config.persistence.enabled = index_persistence;
+        config
+    };
+    let db = AletheiaDB::with_unified_config(config()).unwrap();
+    let (node, commits) = write(&db);
+    wait_for_head_seq(&db, commits);
+    let before = db.verify_chain().unwrap();
+    assert!(before.passed, "before the close: {:?}", before.reason);
+    let anchor = db.export_chain_head().unwrap();
+    if end == End::Close {
+        drop(db);
+    } else {
+        db.simulate_crash();
+    }
+    if end == End::CrashWithoutChainLog {
+        let log = dir.path().join("chain").join("chain.log");
+        let bytes = std::fs::read(&log).unwrap();
+        std::fs::write(&log, &bytes[..12]).unwrap();
+    }
+
+    let db = AletheiaDB::with_unified_config(config()).unwrap();
+    let after = db.verify_chain().unwrap();
+    assert!(after.passed, "after the reopen: {:?}", after.reason);
+    assert_eq!(after.head_digest_hex, before.head_digest_hex);
+    let extends = db.verify_chain_against(&anchor).unwrap();
+    assert!(extends.passed, "against the anchor: {:?}", extends.reason);
+    let entity = db
+        .verify_entity_chain(EntityKind::Node, node.as_u64())
+        .unwrap();
+    assert!(entity.passed, "entity verify: {:?}", entity.reason);
+}
+
+#[test]
+fn chain_verifies_after_replay_of_a_batch_with_an_update() {
+    for end in [End::Close, End::Crash, End::CrashWithoutChainLog] {
+        assert_verifies_after_reopen(false, end, |db| {
+            use aletheiadb::api::transaction::WriteOps;
+            let a = db.create_node("Doc", props("a")).unwrap();
+            db.write(|tx| {
+                tx.update_node(a, props("a2"))?;
+                tx.create_node("Doc", props("b"))
+            })
+            .unwrap();
+            (a, 2)
+        });
+    }
+}
+
+#[test]
+fn chain_verifies_after_replay_of_batches_that_update_nodes_and_edges() {
+    for end in [End::Close, End::Crash, End::CrashWithoutChainLog] {
+        assert_verifies_after_reopen(false, end, |db| {
+            use aletheiadb::api::transaction::WriteOps;
+            let a = db.create_node("Doc", props("a")).unwrap();
+            let b = db.create_node("Doc", props("b")).unwrap();
+            let e = db.create_edge(a, b, "CITES", props("e")).unwrap();
+            for round in ["1", "2"] {
+                db.write(|tx| {
+                    tx.update_node(a, props(round))?;
+                    tx.update_edge(e, props(round))?;
+                    tx.update_node(b, props(round))
+                })
+                .unwrap();
+            }
+            (a, 5)
+        });
+    }
+}
+
+/// A backfill re-asserts the head, so the next write links to a re-asserted
+/// version and not to a carry-forward one.
+#[test]
+fn chain_verifies_after_replay_of_writes_after_a_backfill() {
+    for end in [End::Close, End::Crash, End::CrashWithoutChainLog] {
+        assert_verifies_after_reopen(false, end, |db| {
+            use aletheiadb::api::transaction::WriteOps;
+            let now = aletheiadb::core::temporal::time::now().wallclock();
+            let at = |seconds: i64| Some((now - seconds * 1_000_000).into());
+            let a = db
+                .create_node_with_valid_time("Doc", props("a"), at(300))
+                .unwrap();
+            db.update_node_with_valid_time(a, props("a2"), at(100))
+                .unwrap();
+            db.write(|tx| {
+                tx.update_node_with_valid_time(a, props("backfill"), at(200))?;
+                tx.create_node("Doc", props("b"))
+            })
+            .unwrap();
+            db.write(|tx| {
+                tx.update_node(a, props("a3"))?;
+                tx.create_node("Doc", props("c"))
+            })
+            .unwrap();
+            db.write(|tx| tx.delete_node(a)).unwrap();
+            (a, 5)
+        });
+    }
+}
+
+/// The index files cannot hold a list of strings in the history. The graph
+/// still loads from its index, and replay makes the history again with new
+/// structural ids above all others.
+#[test]
+fn chain_verifies_when_only_the_graph_index_loads() {
+    assert_verifies_after_reopen(true, End::Close, |db| {
+        use aletheiadb::PropertyValue;
+        use aletheiadb::api::transaction::WriteOps;
+        let a = db.create_node("Doc", props("a")).unwrap();
+        let list =
+            PropertyValue::array(vec![PropertyValue::string("x"), PropertyValue::string("y")]);
+        for value in [list, PropertyValue::Int(1)] {
+            let properties = PropertyMapBuilder::new().insert("t", value).build();
+            db.write(|tx| tx.update_node(a, properties)).unwrap();
+        }
+        (a, 3)
+    });
+}

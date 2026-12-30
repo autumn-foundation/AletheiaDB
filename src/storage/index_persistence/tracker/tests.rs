@@ -3,15 +3,15 @@
 //! This module verifies the `PersistenceTracker`'s ability to count mutations
 //! and track LSNs to trigger automatic background saves.
 
-use crate::storage::index_persistence::tracker::PersistenceTracker;
+use crate::storage::index_persistence::tracker::{IndexPart, PersistenceTracker};
 
 #[test]
 fn test_tracker_initialization() {
     let tracker = PersistenceTracker::new();
-    assert_eq!(tracker.get_vector_mutations(), 0);
-    assert_eq!(tracker.get_graph_mutations(), 0);
-    assert_eq!(tracker.get_temporal_mutations(), 0);
-    assert_eq!(tracker.get_string_mutations(), 0);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Vector), 0);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Graph), 0);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Temporal), 0);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Strings), 0);
     assert!(!tracker.is_shutdown());
 }
 
@@ -19,42 +19,56 @@ fn test_tracker_initialization() {
 fn test_mutation_counting() {
     let tracker = PersistenceTracker::new();
 
-    tracker.record_vector_mutation();
-    tracker.record_vector_mutation();
-    assert_eq!(tracker.get_vector_mutations(), 2);
+    tracker.record_mutation(IndexPart::Vector);
+    tracker.record_mutation(IndexPart::Vector);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Vector), 2);
 
-    tracker.record_graph_mutation();
-    assert_eq!(tracker.get_graph_mutations(), 1);
+    tracker.record_mutation(IndexPart::Graph);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Graph), 1);
 
-    tracker.record_temporal_mutation();
-    tracker.record_temporal_mutation();
-    tracker.record_temporal_mutation();
-    assert_eq!(tracker.get_temporal_mutations(), 3);
+    tracker.record_mutation(IndexPart::Temporal);
+    tracker.record_mutation(IndexPart::Temporal);
+    tracker.record_mutation(IndexPart::Temporal);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Temporal), 3);
 
-    tracker.record_string_mutation();
-    assert_eq!(tracker.get_string_mutations(), 1);
+    tracker.record_mutation(IndexPart::Strings);
+    assert_eq!(tracker.unsaved_mutations(IndexPart::Strings), 1);
 }
 
+/// A change that is counted while a save runs is not in the file.
 #[test]
-fn test_reset_mutations() {
+fn a_save_covers_only_the_changes_before_it() {
     let tracker = PersistenceTracker::new();
+    for part in IndexPart::ALL {
+        tracker.record_mutation(part);
+        let mark = tracker.start_save(part);
+        tracker.record_mutation(part);
+        tracker.finish_save(mark, 5);
+        assert_eq!(tracker.unsaved_mutations(part), 1, "{part:?}");
+        assert!(!tracker.is_saved(part, 5), "{part:?}");
 
-    tracker.record_vector_mutation();
-    tracker.record_graph_mutation();
-    tracker.record_temporal_mutation();
-    tracker.record_string_mutation();
+        let mark = tracker.start_save(part);
+        tracker.finish_save(mark, 5);
+        assert_eq!(tracker.unsaved_mutations(part), 0, "{part:?}");
+        assert!(tracker.is_saved(part, 5), "{part:?}");
+        assert!(!tracker.is_saved(part, 6), "a commit came after: {part:?}");
+    }
+    assert_eq!(tracker.get_safe_manifest_lsn(), 5);
+}
 
-    assert_eq!(tracker.reset_vector_mutations(), 1);
-    assert_eq!(tracker.get_vector_mutations(), 0);
-
-    assert_eq!(tracker.reset_graph_mutations(), 1);
-    assert_eq!(tracker.get_graph_mutations(), 0);
-
-    assert_eq!(tracker.reset_temporal_mutations(), 1);
-    assert_eq!(tracker.get_temporal_mutations(), 0);
-
-    assert_eq!(tracker.reset_string_mutations(), 1);
-    assert_eq!(tracker.get_string_mutations(), 0);
+/// The history of a replica is not in its local WAL, so the WAL position does
+/// not show that something changed.
+#[test]
+fn a_replica_never_counts_as_saved() {
+    let tracker = PersistenceTracker::new();
+    tracker.loaded_all_at(9);
+    assert!(tracker.is_saved(IndexPart::Graph, 9));
+    tracker.follow_primary(9);
+    assert!(!tracker.is_saved(IndexPart::Graph, 9));
+    tracker.finish_save(tracker.start_save(IndexPart::Graph), 9);
+    assert!(!tracker.is_saved(IndexPart::Graph, 9));
+    tracker.stop_following_primary();
+    assert!(!tracker.is_saved(IndexPart::Graph, 9));
 }
 
 #[test]
@@ -81,12 +95,8 @@ fn test_time_tracking() {
     let tracker = PersistenceTracker::new();
     // Just verify it doesn't panic and returns reasonable values
     // We can't mock SystemTime easily without a trait, but we can check bounds
-    let seconds = tracker.seconds_since_vector_persist();
+    let seconds = tracker.seconds_since_save(IndexPart::Vector);
     assert!(seconds < 100); // Should be very recent
-
-    // Reset should update timestamp (conceptually), but hard to test without sleep
-    // or dependency injection. Main goal is ensuring no panics.
-    tracker.reset_vector_mutations();
 }
 
 /// On a replica only the applier moves the recorded LSN (Issue #4160).
@@ -99,13 +109,8 @@ fn a_replica_does_not_record_its_local_wal_position() {
     // The resume point can be behind what an earlier persist recorded.
     tracker.follow_primary(5);
     assert_eq!(tracker.lsn_to_record(9), 5);
-    for update in [
-        PersistenceTracker::update_vector_lsn,
-        PersistenceTracker::update_graph_lsn,
-        PersistenceTracker::update_temporal_lsn,
-        PersistenceTracker::update_string_lsn,
-    ] {
-        update(&tracker, 7);
+    for part in IndexPart::ALL {
+        tracker.finish_save(tracker.start_save(part), 7);
     }
     assert_eq!(tracker.lsn_to_record(9), 7);
 

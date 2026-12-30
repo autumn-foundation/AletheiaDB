@@ -36,6 +36,9 @@ These read-only products fall out of that one measurement:
 - **Loose ends** (`loose_ends`) — which facts stayed as they were when a fact that
   usually changes with them did. See
   [below](#loose-ends-which-facts-should-have-changed-with-this-one).
+- **Knock-ons** (`knock_ons`) — the same across an edge: which linked records stayed
+  as they were when a node changed. See
+  [below](#knock-ons-which-linked-records-should-have-changed-too).
 
 It is a **pure read** over already-stored history: no writes, no storage-format
 change. Its result is fully determined by `(cohort, options, as-of transaction
@@ -262,6 +265,41 @@ entity: 10,000 nodes with 20 properties and 5 updates each took 0.7 seconds, aga
 for `knowledge_half_life`. The rules and limits are in the
 [design plan](../plans/2026-12-28-loose-ends.md).
 
+## Knock-ons: which linked records should have changed too?
+
+Acme moves to Berlin. The people who work there still have an office in Munich, and
+nothing on their own records changed. When other companies moved, the offices of their
+people moved with them. Knock-ons learns such pairs across an edge type and lists the
+records that were left behind:
+
+```rust
+use aletheiadb::experimental::temporal::half_life::KnockOnQuery;
+
+let query = KnockOnQuery::new("Company", "WORKS_AT", "Person").for_changed(acme);
+for left in db.knock_ons(&query)?.items {
+    // left.node: Ann; left.property: "office"
+    // left.cause: Acme; left.because: "city"; left.share: 0.9
+}
+```
+
+- Leave out `for_changed` to list what every company left behind, latest change first.
+- Only nodes that were linked before the change and still are count. So **end the edge
+  when the relation ends** (`retract_edge`), or people who left are listed too.
+- `pairs` holds what was learned. By default a pair needs 20 changes of the cause, 80% of
+  the linked records following within 30 days, and twice the share that any other moment
+  has (`background`). Each change counts once: a company of a thousand people that moved
+  once is one change.
+- If both ends have the same label (`Person` `REPORTS_TO` `Person`), set the direction.
+  It is seen from the node that changes: `Direction::Incoming` finds the reports of a
+  manager who moved.
+- **To settle one that is still right, write its value again in an update that changes
+  nothing else.**
+- It says which facts to check, not what they should be.
+
+It reads across namespaces. It rebuilds the history of both labels and of the edges, also
+for one node. The rules, costs and limits are in the
+[design plan](../plans/2026-12-29-knock-ons.md).
+
 ## Semantics & caveats
 
 - Cohort statistics are computed once per `(cohort, as-of)` and served from a
@@ -278,7 +316,8 @@ for `knowledge_half_life`. The rules and limits are in the
   `src/experimental/temporal/half_life/recheck.rs`,
   `src/experimental/temporal/half_life/nowcast.rs`,
   `src/experimental/temporal/half_life/shift.rs`,
-  `src/experimental/temporal/half_life/loose_ends.rs`
+  `src/experimental/temporal/half_life/loose_ends.rs`,
+  `src/experimental/temporal/half_life/knock_ons.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)
 - [Belief-Revision Audit](belief-revision.md) — the shared event oracle
 - [Temporal Drift Alarms demo](drift-alarms-demo.md)
