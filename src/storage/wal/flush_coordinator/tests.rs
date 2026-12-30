@@ -101,7 +101,7 @@ fn test_ensure_segment_open_rolls_past_mismatched_version_segment() {
     assert_eq!(coordinator.current_segment_id(), 2);
     let new_segment = std::fs::read(dir.path().join("000002.log")).unwrap();
     assert_eq!(&new_segment[0..4], &WAL_MAGIC);
-    assert_eq!(new_segment[4], WAL_VERSION_CREATE_VERSION_ID);
+    assert_eq!(new_segment[4], WAL_VERSION_NEW_INDEX_FILES);
 
     // ...and a full-directory replay succeeds, with the new entry's
     // principal intact.
@@ -421,7 +421,7 @@ fn test_wal_header() {
 
     assert!(data.len() >= WAL_HEADER_SIZE);
     assert_eq!(&data[0..4], &WAL_MAGIC);
-    assert_eq!(data[4], WAL_VERSION_CREATE_VERSION_ID);
+    assert_eq!(data[4], WAL_VERSION_NEW_INDEX_FILES);
 }
 
 #[test]

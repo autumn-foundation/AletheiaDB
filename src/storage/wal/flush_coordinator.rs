@@ -62,7 +62,8 @@ use crate::core::error::{Error, Result, StorageError};
 
 use super::segment_reader::{
     WAL_HEADER_SIZE, WAL_KEYVERSIONED_HEADER_SIZE, WAL_MAGIC, WAL_VERSION_CREATE_VERSION_ID,
-    WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID, is_keyversioned, parse_entry_at,
+    WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES, WAL_VERSION_NEW_INDEX_FILES, is_keyversioned,
+    parse_entry_at,
 };
 use crate::encryption::wal_encryption::WalKeyring;
 use arc_swap::ArcSwapOption;
@@ -157,7 +158,7 @@ pub struct FlushCoordinatorConfig {
     ///
     /// When the cell holds a keyring, entries are encrypted (4-byte
     /// length-prefixed) under its CURRENT generation and fresh segments use the
-    /// keyversioned (v18) header stamping that generation's `key_version`; a
+    /// keyversioned (v20) header stamping that generation's `key_version`; a
     /// full-MEK rotation advances the current generation so subsequent segments
     /// are written under the new DEK while legacy/old-DEK segments still replay
     /// under the retained old generation. When empty (`None`), segments use the
@@ -498,7 +499,7 @@ impl FlushCoordinator {
     ///
     /// Returns `None` when the file cannot be read, is shorter than a full
     /// header, or does not start with the WAL magic bytes. For a keyversioned
-    /// (v16 or v18) segment the second element carries the stamped `key_version`; every
+    /// (v16, v18 or v20) segment the second element carries the stamped `key_version`; every
     /// legacy (5-byte header) segment yields `None` there.
     fn read_segment_header_id(path: &Path) -> Option<(u8, Option<u32>)> {
         let mut header = [0u8; WAL_KEYVERSIONED_HEADER_SIZE];
@@ -522,8 +523,8 @@ impl FlushCoordinator {
 
     /// The (version, key_version) a freshly created segment is stamped with,
     /// derived from the configured WAL keyring's CURRENT generation (Issue
-    /// #3617). Encrypted → keyversioned (v18) header stamping the current
-    /// generation's `key_version`; plaintext → the create-version-id (v17) header.
+    /// #3617). Encrypted → keyversioned (v20) header stamping the current
+    /// generation's `key_version`; plaintext → the v19 header.
     ///
     /// Reading the keyring here (rather than caching a version) is what lets a
     /// force-roll pick up the NEW generation the moment the rotation driver
@@ -532,10 +533,10 @@ impl FlushCoordinator {
     fn current_write_format(&self) -> (u8, Option<u32>) {
         match self.config.wal_keyring.load().as_ref() {
             Some(keyring) => (
-                WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID,
+                WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES,
                 Some(keyring.current_version()),
             ),
-            None => (WAL_VERSION_CREATE_VERSION_ID, None),
+            None => (WAL_VERSION_NEW_INDEX_FILES, None),
         }
     }
 
@@ -558,8 +559,8 @@ impl FlushCoordinator {
         }
         writer_guard.set_phase(WriterPhase::Open);
 
-        // New segments use the create-version-id payload format (Issue #4143). For an
-        // ENCRYPTED WAL they are additionally wrapped in the keyversioned (v18)
+        // New segments use the newest payload format (v19). For an
+        // ENCRYPTED WAL they are additionally wrapped in the keyversioned (v20)
         // container (Issue #3617), whose 9-byte header stamps the WAL DEK
         // generation (`key_version`) the frames are encrypted under, so a
         // full-MEK rotation can advance the write generation while legacy/old-DEK
@@ -663,6 +664,43 @@ impl FlushCoordinator {
 
         self.current_segment_id.store(segment_id, Ordering::Relaxed);
 
+        Ok(())
+    }
+
+    /// Make sure that a segment with the version of this build is on disk, so
+    /// that an older build refuses the directory (ADR-0095).
+    ///
+    /// Call it before the first write of an index file. A commit alone also
+    /// starts such a segment, but a save can come without one: after an open
+    /// that replayed the log of an older build. With `skip_empty`, a directory
+    /// with no segment stays empty: there is nothing that a build can lose.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the segment cannot be written and synced.
+    pub(crate) fn refuse_older_builds(&self, skip_empty: bool) -> Result<()> {
+        let segments = super::segment_reader::sorted_segment_paths(&self.config.wal_dir);
+        if segments.is_empty() && skip_empty {
+            return Ok(());
+        }
+        let marked = |path: &Path| {
+            Self::read_segment_header_id(path)
+                .is_some_and(|(version, _)| version >= WAL_VERSION_NEW_INDEX_FILES)
+        };
+        if segments.iter().rev().any(|(_, path)| marked(path)) {
+            return Ok(());
+        }
+        let write_failed = |e| {
+            Error::Storage(StorageError::IoError(format!(
+                "Failed to start a WAL segment: {e}"
+            )))
+        };
+        let mut writer_guard = self.lock_writer_bounded(WriterSite::Flush)?;
+        self.ensure_segment_open(&mut writer_guard)?;
+        if let Some(writer) = writer_guard.as_mut() {
+            writer.flush().map_err(write_failed)?;
+            writer.get_ref().sync_data().map_err(write_failed)?;
+        }
         Ok(())
     }
 
