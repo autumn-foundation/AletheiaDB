@@ -113,10 +113,10 @@ fn a_manifest_of_a_newer_version_stops_the_open() {
     save_manifest(&newer, &path).unwrap();
     let before = std::fs::read(&path).unwrap();
 
-    let error = AletheiaDB::with_unified_config(config(dir.path()))
-        .err()
-        .expect("an open that ignores the index files loses data")
-        .to_string();
+    let Err(error) = AletheiaDB::with_unified_config(config(dir.path())) else {
+        panic!("an open that ignores the index files loses data");
+    };
+    let error = error.to_string();
     assert!(error.contains("newer version of AletheiaDB"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
 
