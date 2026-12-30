@@ -239,6 +239,70 @@ fn persistence_revoke_survives_reload() {
     assert_eq!(reloaded.list()[0].id, p1.id);
 }
 
+/// Make every save of the store at `path` fail until the directory is removed.
+/// It also stops a test that runs as root, unlike a read-only directory.
+fn block_saves(path: &std::path::Path) -> std::path::PathBuf {
+    let blocker = path.with_extension("tmp");
+    std::fs::create_dir(&blocker).expect("block saves");
+    blocker
+}
+
+#[test]
+fn a_failed_revoke_can_be_repeated_until_it_is_saved() {
+    let dir = tempdir();
+    let path = dir.path().join("keys.json");
+    let store = AuthStore::with_persistence(&path).expect("create store");
+    let (principal, key) = store.create_key("leaked", Role::Admin).expect("create");
+
+    let blocker = block_saves(&path);
+    assert!(store.revoke(&principal.id).is_err());
+    assert!(store.verify(&key).is_none(), "revoked in memory at once");
+    assert!(
+        store.revoke(&principal.id).is_err(),
+        "a repeated revoke must not hide that the file still has the key"
+    );
+
+    std::fs::remove_dir(&blocker).expect("unblock saves");
+    assert!(store.revoke(&principal.id).expect("repeated revoke"));
+    let reloaded = AuthStore::with_persistence(&path).expect("reload");
+    assert!(reloaded.verify(&key).is_none());
+    assert!(
+        !store.revoke(&principal.id).expect("nothing left"),
+        "a saved revocation is not kept"
+    );
+}
+
+#[test]
+fn any_later_save_settles_a_failed_revoke() {
+    let dir = tempdir();
+    let path = dir.path().join("keys.json");
+    let store = AuthStore::with_persistence(&path).expect("create store");
+    let (principal, key) = store.create_key("leaked", Role::Admin).expect("create");
+
+    let blocker = block_saves(&path);
+    assert!(store.revoke(&principal.id).is_err());
+    assert!(store.create_key("blocked", Role::Reader).is_err());
+    std::fs::remove_dir(&blocker).expect("unblock saves");
+
+    store.create_key("next", Role::Reader).expect("create");
+    let reloaded = AuthStore::with_persistence(&path).expect("reload");
+    assert!(reloaded.verify(&key).is_none());
+    assert!(!store.revoke(&principal.id).expect("nothing left"));
+}
+
+#[test]
+fn revoking_a_bootstrap_key_needs_no_save() {
+    let dir = tempdir();
+    let path = dir.path().join("keys.json");
+    let store = AuthStore::with_persistence(&path).expect("create store");
+    let principal = store
+        .insert_bootstrap_key("boot", Role::Admin, "bootstrap-secret")
+        .expect("bootstrap");
+    let _blocker = block_saves(&path);
+    assert!(store.revoke(&principal.id).expect("memory only"));
+    assert!(!store.revoke(&principal.id).expect("already gone"));
+}
+
 #[cfg(unix)]
 #[test]
 fn persisted_file_has_owner_only_permissions() {
