@@ -13,7 +13,9 @@
 
 use std::collections::HashMap;
 
-use super::canonical::{EntityKind, VersionHashInput, chain_step, tx_digest, version_leaf};
+use super::canonical::{
+    EntityKind, VersionHashInput, chain_step, leaf_matches, tx_digest, version_leaf,
+};
 use super::record::{ChainHead, ChainTxRecord};
 
 /// Reconstructs the authoritative, hashable form of a specific version.
@@ -210,10 +212,14 @@ fn verify_full_inner(
     for rec in &ordered {
         // Recompute each leaf from the authoritative source.
         let mut recomputed_leaves = Vec::with_capacity(rec.entity_refs.len());
-        for (kind, id, vid) in &rec.entity_refs {
+        for (at, (kind, id, vid)) in rec.entity_refs.iter().enumerate() {
             match src.fetch(*kind, *id, *vid) {
                 Some(input) => {
-                    recomputed_leaves.push(version_leaf(genesis.hash_algorithm(), &input))
+                    let hash = genesis.hash_algorithm();
+                    recomputed_leaves.push(match rec.leaves.get(at) {
+                        Some(sealed) if leaf_matches(hash, &input, sealed) => *sealed,
+                        _ => version_leaf(hash, &input),
+                    });
                 }
                 None => {
                     return ChainVerification::broken(
@@ -501,8 +507,7 @@ fn verify_entity_inner(
                 );
             }
         };
-        let recomputed_leaf = version_leaf(genesis.hash_algorithm(), &input);
-        if recomputed_leaf != rec.leaves[occ.leaf_pos] {
+        if !leaf_matches(genesis.hash_algorithm(), &input, &rec.leaves[occ.leaf_pos]) {
             return ChainVerification::broken(
                 rec.seq.saturating_sub(1),
                 String::new(),
