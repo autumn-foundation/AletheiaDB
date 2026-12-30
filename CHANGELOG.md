@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other across an edge type, and lists the nodes that were linked at the time,
   still are, and did not follow: the people whose office is still in Munich after
   their company moved to Berlin. Read-only.
+- Half-life reads in a namespace scope (experimental, `semantic-temporal`):
+  `HalfLifeOptions::with_scope(NamespaceScope)` keeps `knowledge_half_life`,
+  `fact_freshness`, `staleness_inventory`, `recheck_schedule`, `nowcast`,
+  `volatility_shift`, `loose_ends` and `knock_ons` to the namespaces an agent may
+  see. Records out of scope are not listed, teach nothing, and do not use up the
+  entity cap. The default is still every namespace. In code: a struct literal of
+  `HalfLifeOptions` needs the new `scope` field, and `with_options` on the query
+  types is no longer a `const fn`.
 
 ### Changed
 

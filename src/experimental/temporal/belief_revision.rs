@@ -109,9 +109,13 @@ use crate::core::history::{EntityHistory, VersionDiff, VersionInfo};
 use crate::core::id::{EntityId, VersionId};
 use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::lineage::LineageRef;
+use crate::core::namespace::ResolvedScope;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{BiTemporalInterval, Timestamp, time};
+use crate::storage::historical::HistoricalStorage;
+
+use super::hidden_premises::entity_namespace_id;
 
 pub mod track_record;
 
@@ -1071,8 +1075,11 @@ impl AletheiaDB {
     /// - A storage error if a version's properties cannot be rebuilt.
     pub fn source_track_record(&self, query: &TrackRecordQuery) -> Result<TrackRecordReport> {
         query.validate()?;
-        let [(nodes, more_nodes), (edges, more_edges)] =
-            self.labelled_entities(query.label.as_deref(), query.max_entities);
+        let [(nodes, more_nodes), (edges, more_edges)] = self.labelled_entities(
+            query.label.as_deref(),
+            &ResolvedScope::All,
+            query.max_entities,
+        );
         let mut recorder = track_record::TrackRecorder::new(query);
         recorder.report.sampled = more_nodes || more_edges;
         for entity in nodes.into_iter().chain(edges) {
@@ -1088,14 +1095,41 @@ impl AletheiaDB {
         Ok(recorder.finish())
     }
 
-    /// The nodes, then the edges, whose label is `label` (every one if `None`),
-    /// each with whether the cap left any out.
+    /// Whether `entity` belongs to a namespace in `scope`, also if it is deleted.
+    /// If its namespace cannot be derived, it does not.
+    pub(super) fn entity_in_scope(
+        &self,
+        historical: &HistoricalStorage,
+        entity: EntityId,
+        scope: &ResolvedScope,
+    ) -> bool {
+        if scope.is_all() {
+            return true;
+        }
+        // An index answers for live entities. A deleted one is only in history.
+        let live = match entity {
+            EntityId::Node(id) => self.current.contains_node(id.as_u64()),
+            EntityId::Edge(id) => self.current.get_edge_label(id).is_ok(),
+        };
+        if live {
+            return scope.contains_by(|namespace| match entity {
+                EntityId::Node(id) => self.current.node_in_namespace_id(id, namespace),
+                EntityId::Edge(id) => self.current.edge_in_namespace_id(id, namespace),
+            });
+        }
+        let own = entity_namespace_id(historical, entity);
+        scope.contains_by(|namespace| namespace == own)
+    }
+
+    /// The nodes, then the edges, in `scope` whose label is `label` (every one if
+    /// `None`), each with whether the cap left any out.
     pub(super) fn labelled_entities(
         &self,
         label: Option<&str>,
+        scope: &ResolvedScope,
         max_entities: usize,
     ) -> [(Vec<EntityId>, bool); 2] {
-        let in_scope = |found: Option<InternedString>| {
+        let has_label = |found: Option<InternedString>| {
             label.is_none_or(|wanted| {
                 found
                     .is_some_and(|l| GLOBAL_INTERNER.resolve_with(l, |s| s == wanted) == Some(true))
@@ -1107,18 +1141,22 @@ impl AletheiaDB {
         if label.is_some() {
             nodes.retain(|&id| {
                 let head = historical.get_current_node_version(id);
-                in_scope(
+                has_label(
                     head.and_then(|v| historical.get_node_version(v))
                         .map(|v| v.label),
                 )
             });
             edges.retain(|&id| {
                 let head = historical.get_current_edge_version(id);
-                in_scope(
+                has_label(
                     head.and_then(|v| historical.get_edge_version(v))
                         .map(|v| v.label),
                 )
             });
+        }
+        if !scope.is_all() {
+            nodes.retain(|&id| self.entity_in_scope(&historical, id.into(), scope));
+            edges.retain(|&id| self.entity_in_scope(&historical, id.into(), scope));
         }
         // As in the half-life scan, a configured cap of 0 is ignored.
         let cap = match historical.max_schema_as_of_entities() {

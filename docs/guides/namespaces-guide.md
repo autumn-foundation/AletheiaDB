@@ -275,6 +275,14 @@ let report = db.hidden_premises(&HiddenPremiseQuery::new(scope))?;
 The report names out-of-scope entities, so it is an operator's audit. See
 [derivation-lineage.md](derivation-lineage.md#finding-hidden-premises-experimental).
 
+### Half-life reads take a scope (and pool everything without one)
+
+The [half-life reads](knowledge-half-life.md#whose-history-counts-namespaces)
+(`semantic-temporal`) learn from history how long facts last and what changes
+together. By default they pool every namespace, unlike the scoped graph reads.
+Set `HalfLifeOptions::with_scope` to keep an agent to the records it can see, also
+for what is learned.
+
 ### Changefeed scoping
 
 The push changefeed ([reacting-to-change.md](reacting-to-change.md)) filters by

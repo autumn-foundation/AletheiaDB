@@ -1130,6 +1130,12 @@ which properties follow each other across an edge type, and lists the nodes that
 linked at the time, still are, and did not follow. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#knock-ons-which-linked-records-should-have-changed-too).
 
+**Half-life reads in a namespace scope (experimental, `semantic-temporal`):**
+`HalfLifeOptions::with_scope(scope)` keeps every half-life read above, and
+`knowledge_half_life`, `fact_freshness` and `staleness_inventory`, to the namespaces an
+agent may see. Records out of scope are neither listed nor learned from. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#whose-history-counts-namespaces).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`
