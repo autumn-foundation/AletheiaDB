@@ -1,17 +1,13 @@
 //! Write buffering for uncommitted transaction changes
 
 use crate::core::error::{Result, StorageError};
-use crate::core::hasher::IdentityHasher;
 use crate::core::id::{EdgeId, NodeId, VersionId};
 use crate::core::interning::InternedString;
 use crate::core::property::PropertyMap;
 use crate::core::provenance::Provenance;
 use crate::core::temporal::Timestamp;
-use std::collections::HashMap;
-use std::hash::BuildHasherDefault;
+use crate::core::version::FastHashMap;
 use std::sync::Arc;
-
-type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<IdentityHasher>>;
 
 /// Buffered write operation
 ///
@@ -237,14 +233,10 @@ pub struct WriteBuffer {
 
     /// Quick lookup: which nodes have been written to
     /// Maps NodeId → index in operations vector
-    ///
-    /// Using IdentityHasher avoids SipHash overhead since NodeId is already a high-quality unique u64 ID.
     modified_nodes: FastHashMap<NodeId, usize>,
 
     /// Quick lookup: which edges have been written to
     /// Maps EdgeId → index in operations vector
-    ///
-    /// Using IdentityHasher avoids SipHash overhead since EdgeId is already a high-quality unique u64 ID.
     modified_edges: FastHashMap<EdgeId, usize>,
 
     /// Maximum number of operations allowed (DoS protection)
@@ -297,14 +289,8 @@ impl WriteBuffer {
     pub fn with_capacity(capacity: usize) -> Self {
         WriteBuffer {
             operations: Vec::with_capacity(capacity),
-            modified_nodes: FastHashMap::with_capacity_and_hasher(
-                capacity / 2,
-                BuildHasherDefault::default(),
-            ),
-            modified_edges: FastHashMap::with_capacity_and_hasher(
-                capacity / 2,
-                BuildHasherDefault::default(),
-            ),
+            modified_nodes: FastHashMap::with_capacity_and_hasher(capacity / 2, Default::default()),
+            modified_edges: FastHashMap::with_capacity_and_hasher(capacity / 2, Default::default()),
             max_operations: capacity,
             has_vector_operations: false,
             has_edge_operations: false,
