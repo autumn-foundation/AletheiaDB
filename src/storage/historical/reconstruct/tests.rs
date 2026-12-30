@@ -444,6 +444,7 @@ fn cold_read_error_is_returned() {
     storage.__test_remove_node_version(vid(2));
     tiered
         .cold_storage()
+        .as_redb()
         .put_raw_node_value_for_test(vid(2).as_u64(), b"not a version");
 
     let err = storage.reconstruct_node_properties(vid(3)).unwrap_err();

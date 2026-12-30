@@ -5,7 +5,7 @@ This guide explains how to keep old history on disk and the current state in mem
 ## Overview
 
 With cold storage on, AletheiaDB keeps the current version of each node and edge
-in memory and moves old versions to a file on disk. Queries do not change: a read
+in memory and moves old versions to disk. Queries do not change: a read
 of the past finds a version in memory or on disk and gives the same answer.
 
 ```mermaid
@@ -16,7 +16,7 @@ flowchart LR
         Warm["Warm cache<br/>old versions read lately"]
     end
     subgraph Disk
-        Cold["Cold tier<br/>cold.redb"]
+        Cold["Cold tier<br/>cold.redb.sorted/"]
     end
     Hot -->|"flush: background or manual"| Cold
     Cold -->|"read of an old version"| Warm
@@ -28,7 +28,8 @@ flowchart LR
 | The adjacency indexes and the vector indexes | |
 | A small entry in the time indexes for each version | |
 
-The design is in [ADR-0089](../adr/0089-history-flush-to-cold-tier.md). The
+The design is in [ADR-0089](../adr/0089-history-flush-to-cold-tier.md) and
+[ADR-0094](../adr/0094-old-history-in-sorted-files.md). The
 snapshots of temporal vector indexes have their own tiers
 ([ADR-0072](../adr/0072-temporal-vector-snapshot-tiers.md)).
 
@@ -43,13 +44,28 @@ config.historical.enable_cold_storage_in("data"); // data/cold.redb
 let db = AletheiaDB::with_unified_config(config)?;
 ```
 
-That is all. A background flush now moves old versions to `data/cold.redb`.
+That is all. A background flush now moves old versions to disk.
 
 Use cold storage together with the WAL and index persistence, which
-`durable_config_for_data_dir` sets up. The file belongs to one database: do not
-delete it, and do not use it with another data directory.
+`durable_config_for_data_dir` sets up.
 
-> After the first flush, an older AletheiaDB can no longer read this file.
+### Files
+
+| Path | Content |
+|------|---------|
+| `data/cold.redb.sorted/` | The old versions, in sorted files |
+| `data/cold.redb` | A short text. It stops an older AletheiaDB, which would start an empty history here |
+
+Both belong to one database. Do not delete them, and do not use them with another
+data directory. To copy or move the cold tier, take both.
+
+### Upgrade from a Redb file
+
+Builds before ADR-0094 kept the versions in one Redb file, `cold.redb`. The first
+open with this version copies it to sorted files, one time. That open takes
+longer (11 s more for 1.6 million small versions in our test) and needs free disk space for the
+copy. If it stops, the next open starts the copy again, and the Redb file is not
+changed. After the copy, an older AletheiaDB cannot open the database.
 
 ## Automatic flush
 
@@ -65,10 +81,10 @@ The current version never moves.
 | Setting of `HistoricalConfig` | Default | Meaning |
 |-------------------------------|---------|---------|
 | `enable_cold_storage` | `false` | Turns the cold tier on |
-| `cold_storage_path` | none | The file. Required when the cold tier is on |
+| `cold_storage_path` | none | The path of the cold tier. Required when it is on. The files are in the directory with `.sorted` added to this name |
 | `auto_flush` | `true` | Turns the background flush on |
 | `flush_interval` | 60 s | Time between two flushes |
-| `flush_batch_size` | 1000 | Versions in one disk transaction |
+| `flush_batch_size` | 1000 | Versions in one disk commit |
 | `migration_age_threshold` | 1 hour | Age at which a version moves |
 | `max_hot_versions` | 1000 | Versions of one node or edge that stay in memory |
 | `max_hot_history_bytes` | none | Limit for the memory of all versions (an estimate) |
@@ -233,8 +249,7 @@ pub struct TieredStorageConfig {
 
 ### RedbConfig
 
-Compression, checksums, the cache of Redb and the batch size of a key rotation:
-see [CONFIGURATION.md](../CONFIGURATION.md#cold-storage-redb-configuration).
+Only for code that builds a `RedbColdStorage` itself: see [CONFIGURATION.md](../CONFIGURATION.md#cold-storage-redb-configuration).
 
 ### MigrationPolicy
 
@@ -295,6 +310,9 @@ println!("Compression ratio: {:.2}x",
 
 ## Compression
 
+A database compresses its sorted files with Zstd, many versions together. A
+`RedbColdStorage` compresses each version alone and has a choice:
+
 | Algorithm | Ratio | Speed | Use Case |
 |-----------|-------|-------|----------|
 | Zstd (level 3) | 3-5x | Medium | Default, best overall |
@@ -322,8 +340,9 @@ read. If your queries often go back one day, keep one day in memory with
 **"cannot flush history: cold storage is off".** Set `enable_cold_storage` and
 `cold_storage_path`, and open the database again.
 
-**"Failed to open Redb database".** Check that the directory exists and that the
-process can write to it.
+**The open fails and names the directory that ends in `.sorted`.** The text file
+is there, and the directory is not. Put the directory back from where it was moved
+to, or restore a backup. The database does not start with an empty history.
 
 ## See Also
 

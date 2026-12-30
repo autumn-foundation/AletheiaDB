@@ -250,7 +250,7 @@ impl ColdKeyring {
     /// per-version dispatch (leaving `match_any`). Idempotent for a version
     /// already present (its cipher is replaced). Used by the rotation driver to
     /// install the new cold DEK before the bulk re-encrypt pass.
-    pub(super) fn add_generation(&self, key_version: u32, cipher: Arc<dyn Cipher>) {
+    pub(crate) fn add_generation(&self, key_version: u32, cipher: Arc<dyn Cipher>) {
         let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         inner.match_any = false;
         inner.generations.retain(|g| g.key_version != key_version);

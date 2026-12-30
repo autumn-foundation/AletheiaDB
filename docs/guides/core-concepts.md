@@ -173,7 +173,7 @@ a full snapshot (anchor) plus incremental changes (deltas). This gives 5–6×
 storage savings while keeping time-travel queries fast.
 
 When you need to go further back in history than RAM holds, **Tiered Storage**
-extends this with warm (LRU cache) and cold (disk-backed Redb) layers. See
+extends this with warm (LRU cache) and cold (disk) layers. See
 [Tiered Storage Guide](tiered-storage-guide.md).
 
 ---

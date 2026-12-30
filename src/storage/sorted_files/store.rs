@@ -11,7 +11,7 @@ use parking_lot::{Mutex, RwLock};
 use super::disk::Disk;
 use super::file::{FileReader, FileWriter, file_name, file_number};
 use super::frame::{Place, Sealer, Section, unseal};
-use super::merge::{MergedScan, keeps, plan};
+use super::merge::{MergedScan, keeps, plan, plan_append_only};
 use super::record::{Batch, Key, Kind, Record};
 use crate::storage::index_persistence::common::IndexKeyring;
 use crate::storage::index_persistence::{IndexPersistenceError, Result};
@@ -57,6 +57,11 @@ impl View {
     }
 
     #[cfg(test)]
+    pub(crate) fn key_versions(&self) -> std::collections::BTreeSet<Option<u32>> {
+        self.files.iter().map(|file| file.key_version()).collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn file_count(&self) -> usize {
         self.files.len()
     }
@@ -99,11 +104,13 @@ fn merged(files: &[Arc<FileReader>], from: Key) -> MergedScan {
 
 /// Sorted files in one directory.
 ///
-/// Locks: `merging` before `committing` before `view`. A merge holds only
-/// `merging` while it copies records, so a save does not wait for it.
+/// Locks: `merging` before `committing` before `view` and `keyring`. A merge
+/// holds only `merging` while it copies records, so a save does not wait for it.
 pub(crate) struct SortedStore {
     disk: Box<dyn Disk>,
-    keyring: Option<IndexKeyring>,
+    /// The keys of new files. Each open file keeps the keys it was opened with,
+    /// so a change here does not stop its readers.
+    keyring: RwLock<Option<IndexKeyring>>,
     view: RwLock<View>,
     next_number: AtomicU64,
     merging: Mutex<()>,
@@ -148,7 +155,7 @@ impl SortedStore {
         let next = on_disk.iter().max().map_or(1, |last| last + 1);
         Ok(Self {
             disk,
-            keyring,
+            keyring: RwLock::new(keyring),
             view: RwLock::new(View {
                 files: files.into(),
                 lsn: manifest.lsn,
@@ -164,9 +171,15 @@ impl SortedStore {
         self.view.read().clone()
     }
 
-    /// Commit the changes up to the log position `lsn`. On an error nothing
-    /// changed, and the caller still has to save these changes.
-    pub(crate) fn save(&self, batch: Batch, lsn: u64) -> Result<()> {
+    /// The keys of new files.
+    pub(crate) fn keyring(&self) -> Option<IndexKeyring> {
+        self.keyring.read().clone()
+    }
+
+    /// Commit the changes up to the log position `lsn`. Returns the size of the
+    /// new file. On an error nothing changed, and the caller still has to save
+    /// these changes.
+    pub(crate) fn save(&self, batch: Batch, lsn: u64) -> Result<u64> {
         let _committing = self.committing.lock();
         let old = self.view();
         if old.closed {
@@ -181,18 +194,19 @@ impl SortedStore {
             )));
         }
         if batch.is_empty() {
-            return if lsn == old.lsn {
-                Ok(())
-            } else {
-                self.commit(old.files, lsn, None)
-            };
+            if lsn != old.lsn {
+                self.commit(old.files, lsn, None, self.keyring().as_ref())?;
+            }
+            return Ok(0);
         }
         let records = batch.into_sorted().into_iter().map(Ok);
-        let Some(file) = self.write_file(records, &|| true)? else {
-            return Ok(());
+        let keyring = self.keyring();
+        let Some(file) = self.write_file(records, &|| true, keyring.as_ref())? else {
+            return Ok(0);
         };
         let files = old.files.iter().cloned().chain([Arc::clone(&file)]);
-        self.commit(files.collect(), lsn, Some(&file))
+        self.commit(files.collect(), lsn, Some(&file), keyring.as_ref())?;
+        Ok(file.size())
     }
 
     /// Merge once if the files need it. Returns whether it did.
@@ -201,6 +215,11 @@ impl SortedStore {
     /// when it says no.
     pub(crate) fn merge(&self, go_on: &dyn Fn() -> bool) -> Result<bool> {
         self.merge_files(plan, go_on)
+    }
+
+    /// [`merge`](Self::merge), for a store whose keys are written one time.
+    pub(crate) fn merge_append_only(&self, go_on: &dyn Fn() -> bool) -> Result<bool> {
+        self.merge_files(plan_append_only, go_on)
     }
 
     /// Refuse every later save and merge. Waits for those that run.
@@ -212,6 +231,44 @@ impl SortedStore {
             lsn: 0,
             closed: true,
         };
+    }
+
+    /// Write everything again under the keys of `keyring`, or as plaintext, and
+    /// use them for each new file. One commit changes all files and the manifest,
+    /// so a crash leaves all of the old state or all of the new one.
+    ///
+    /// Files that already have the current key of `keyring` stay as they are.
+    /// Saves wait until it is done. On an error the old keys stay in use.
+    pub(crate) fn change_keys(&self, keyring: Option<IndexKeyring>) -> Result<()> {
+        let _merging = self.merging.lock();
+        let _committing = self.committing.lock();
+        let old = self.view();
+        let wanted = keyring.as_ref().map(IndexKeyring::current_version);
+        let done = old.files.iter().all(|file| file.key_version() == wanted);
+        let file = if done {
+            None
+        } else {
+            let first = Key::current(Kind::Node, 0);
+            let records = merged(&old.files, first).filter(|next| {
+                next.as_ref()
+                    .map_or(true, |record| keeps(record.value.is_some(), true))
+            });
+            self.write_file(records, &|| true, keyring.as_ref())?
+        };
+        let files = if done {
+            Arc::clone(&old.files)
+        } else {
+            file.iter().cloned().collect()
+        };
+        self.commit(files, old.lsn, file.as_ref(), keyring.as_ref())?;
+        *self.keyring.write() = keyring;
+        if !done {
+            for file in old.files.iter() {
+                // The next open deletes a file that stays behind.
+                let _ = self.disk.remove(&file_name(file.number()));
+            }
+        }
+        Ok(())
     }
 
     /// Merge all files into one.
@@ -240,11 +297,14 @@ impl SortedStore {
                 .map_or(true, |record| keeps(record.value.is_some(), oldest))
         });
         let stopped = std::cell::Cell::new(false);
-        let output = self.write_file(records, &|| {
+        // A key change needs `merging`, so these stay the keys until the commit.
+        let keyring = self.keyring();
+        let go = || {
             let go = go_on();
             stopped.set(!go);
             go
-        })?;
+        };
+        let output = self.write_file(records, &go, keyring.as_ref())?;
         if stopped.get() {
             return Ok(false);
         }
@@ -258,7 +318,7 @@ impl SortedStore {
             .cloned()
             .chain(output.clone())
             .chain(now.files[range.end..].iter().cloned());
-        self.commit(after.collect(), now.lsn, output.as_ref())?;
+        self.commit(after.collect(), now.lsn, output.as_ref(), keyring.as_ref())?;
         drop(committing);
         for file in inputs {
             // The next open deletes a file that stays behind.
@@ -273,10 +333,11 @@ impl SortedStore {
         &self,
         records: impl Iterator<Item = Result<Record>>,
         go_on: &dyn Fn() -> bool,
+        keyring: Option<&IndexKeyring>,
     ) -> Result<Option<Arc<FileReader>>> {
         let number = self.next_number.fetch_add(1, Ordering::Relaxed);
         let written = (|| {
-            let mut writer = FileWriter::create(&*self.disk, number, self.keyring.as_ref())?;
+            let mut writer = FileWriter::create(&*self.disk, number, keyring)?;
             for record in records {
                 if !go_on() {
                     return Ok(None);
@@ -287,7 +348,7 @@ impl SortedStore {
             if count == 0 {
                 return Ok(None);
             }
-            FileReader::open(&*self.disk, number, self.keyring.clone()).map(Some)
+            FileReader::open(&*self.disk, number, keyring.cloned()).map(Some)
         })();
         if !matches!(written, Ok(Some(_))) {
             let _ = self.disk.remove(&file_name(number));
@@ -302,12 +363,13 @@ impl SortedStore {
         files: Arc<[Arc<FileReader>]>,
         lsn: u64,
         new: Option<&Arc<FileReader>>,
+        keyring: Option<&IndexKeyring>,
     ) -> Result<()> {
         let manifest = Manifest {
             lsn,
             files: files.iter().map(|file| file.number()).collect(),
         };
-        if let Err(error) = stage_manifest(&*self.disk, self.keyring.as_ref(), &manifest) {
+        if let Err(error) = stage_manifest(&*self.disk, keyring, &manifest) {
             if let Some(file) = new {
                 let _ = self.disk.remove(&file_name(file.number()));
             }

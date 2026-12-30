@@ -15,7 +15,7 @@ AletheiaDB encrypts data across all persistence layers:
   plus its `current.usearch.mappings` sidecar** (Issue #481). Each file is
   encrypted **whole-file** (the entire serialized/compressed buffer) behind a
   small plaintext detection header.
-- **Cold storage (Redb)** -- Compressed historical versions
+- **Cold storage** -- Compressed historical versions
 - **Checkpoint files** -- Database state snapshots (the [`CheckpointManager`]
   threads the same index cipher into its `IndexPersistenceManager`, so
   checkpoints write and restore their graph/temporal/interner/manifest files
@@ -372,7 +372,7 @@ Master Encryption Key (MEK) -- 256-bit, from provider
 |-------|-----------|-----------------|-------|
 | WAL | Payload bytes (offset 25+) | 24-byte header + 1-byte op type | Header is authenticated via AAD |
 | Index files | Full serialized/compressed buffer (incl. CRC) | 10-byte header (`AEIX`, format, algorithm id, key version) | Whole-file AEAD; header is authenticated via AAD. Includes the native `current.usearch` HNSW file + `.usearch.mappings` sidecar (decrypt-to-temp shuffle around the native loader; Issue #481). Encrypted files can't be mmapped, so `use_mmap` graph reads and the native HNSW load fall back to buffered decrypt. |
-| Cold storage | Historical version data | -- | Encrypted before Redb insertion |
+| Cold storage | Historical version data | -- | Each block of a sorted file is encrypted. A key change rewrites the files |
 | Checkpoints | Full snapshot data | -- | Encrypted before writing to disk |
 | Backups (`.albk`) | zstd-compressed payload | 6-byte `ALBK` header, KDF byte, 10-byte `AEIX` header | Sealed with the index DEK (header as AAD); a restore needs the same MEK. See [backup-restore.md](guides/backup-restore.md#encrypted-backups). |
 
@@ -698,7 +698,7 @@ resume path.
 
 > **Important — `--cancel` covers the index/checkpoint layer only (Issue #3783).**
 > The reverse (rollback) pass drives exactly one engine, the index/checkpoint
-> re-encryption. A full-MEK rotation also re-keys the **WAL**, the **cold (redb)
+> re-encryption. A full-MEK rotation also re-keys the **WAL**, the **cold
 > tier**, and the **crypto-shred subject keyring**, and there is no reverse pass
 > for any of them. So when the pending rotation ledger records `layer.wal`,
 > `layer.cold`, or `layer.subject_keyring` as anything other than `skipped`,

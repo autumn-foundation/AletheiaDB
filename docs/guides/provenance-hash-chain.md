@@ -446,7 +446,7 @@ exported before the edit shows it.
   update in a transaction of more than about 1024 operations, and then reports a
   mismatch on data that nobody changed. Start a new chain as above.
 - Cold tier: verification reads versions through the tiered (hot **and** cold)
-  path, so it does not false-fail after a sealed version migrates to the Redb
+  path, so it does not false-fail after a sealed version migrates to the
   cold tier. The startup **tail rebuild** scans hot history only; a version
   migrated to cold before its transaction was ever sealed would be omitted from a
   from-scratch rebuild (migration normally happens well after sealing, so this is

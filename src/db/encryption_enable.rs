@@ -57,20 +57,19 @@
 //!
 //! * **In-place overwrite does not shred freed plaintext blocks.** The index wrap
 //!   writes ciphertext to a temp file and `rename`s it over the plaintext file, and
-//!   the cold wrap `insert`s over the bare redb value; in both cases the OLD
-//!   plaintext data blocks are merely *freed*, not zeroed (redb is copy-on-write and
-//!   is not compacted here). Enable protects against the "logical FS read / stolen
+//!   the cold tier writes new files and deletes the plaintext ones; in both cases
+//!   the OLD plaintext data blocks are merely *freed*, not zeroed. Enable protects against the "logical FS read / stolen
 //!   disk image" threat model, but it is NOT a plaintext-shredding operation:
 //!   forensic recovery of freed blocks can still resurrect pre-enable plaintext. A
 //!   compaction/vacuum step is a follow-up for callers that require shredding.
 //! * **Coarse AEAD associated-data binding (inherited formats).** The `AEIX` format
 //!   binds only its 10-byte header as AAD; the `ACV1` cold wrapper uses empty AAD
 //!   (the `key_version` in the wrapper is not authenticated). Neither binds the
-//!   ciphertext to its file identity / redb key / entity id, so wrapped blobs are
+//!   ciphertext to its file identity or entity id, so wrapped blobs are
 //!   *relocatable* by an attacker with write access (confidentiality and per-blob
 //!   integrity still hold; only cross-entity placement is unauthenticated). This is
 //!   a property of the reused #481/#3617 formats, not introduced here; binding file
-//!   id / redb key (and the `key_version`) into the AAD is a defense-in-depth
+//!   id (and the `key_version`) into the AAD is a defense-in-depth
 //!   follow-up.
 //!
 //! # Crash resume
@@ -103,7 +102,6 @@ use crate::encryption::config::KeyProviderConfig;
 use crate::encryption::factory::Algorithm;
 use crate::storage::index_persistence::common::IndexKeyring;
 use crate::storage::index_persistence::worker::spawn_background_persistence_thread;
-use crate::storage::redb_cold_storage::ColdKeyring;
 
 /// Outcome of a completed plaintext → encrypted enable migration.
 ///
@@ -174,21 +172,6 @@ fn map_index_install_err(e: Error) -> Error {
     }
 }
 
-/// Cold-tier mirror of [`map_wal_install_err`] (Issue #3708 live driver): map the
-/// cold seam's **double-install** rejection to a `FailedPrecondition`. Only the
-/// distinguishable [`StorageError::ColdKeyringAlreadyInstalled`] variant is
-/// reclassified; a genuine fault is passed through UNCHANGED.
-fn map_cold_install_err(e: Error) -> Error {
-    match &e {
-        Error::Storage(StorageError::ColdKeyringAlreadyInstalled { reason }) => {
-            Error::FailedPrecondition(format!(
-                "cannot enable encryption: a cold keyring is already installed ({reason})"
-            ))
-        }
-        _ => e,
-    }
-}
-
 /// Install the live index keyring, treating a **double-install** as an idempotent
 /// continue (Issue #3708). The seam's presence cell is process-local: an in-process
 /// retry (or any re-entrant reach) that already flipped this tier `None → Some`
@@ -223,39 +206,6 @@ fn install_enable_index_keyring(
             }
         }
         Err(e) => Err(map_index_install_err(e)),
-    }
-}
-
-/// Install the live cold keyring, treating a **double-install** as an idempotent
-/// continue (Issue #3708) — the cold-tier mirror of
-/// [`install_enable_index_keyring`]. A genuine fault is surfaced UNCHANGED via
-/// [`map_cold_install_err`].
-fn install_enable_cold_keyring(
-    cold: &crate::storage::redb_cold_storage::RedbColdStorage,
-    cipher: std::sync::Arc<dyn crate::encryption::cipher::Cipher>,
-) -> Result<()> {
-    match cold.install_cold_keyring(ColdKeyring::single(cipher)) {
-        Ok(()) => Ok(()),
-        Err(Error::Storage(StorageError::ColdKeyringAlreadyInstalled { .. })) => {
-            // Issue #3708 (LOW): mirror of `install_enable_index_keyring` — confirm
-            // the already-installed cold keyring is at the enable key version before
-            // swallowing the double-install. Same seam limitation: the cold store
-            // exposes `current_cold_key_version` but not raw key bytes, so a
-            // same-version-different-key install is indistinguishable here (a
-            // documented seam-capability follow-up; not reachable on the forward
-            // enable flow, which the step-0 precondition gates).
-            match cold.current_cold_key_version() {
-                Some(v) if v == crate::db::rotation::ENABLE_KEY_VERSION => Ok(()),
-                other => Err(Error::Storage(StorageError::InconsistentState {
-                    reason: format!(
-                        "cold keyring already installed at key version {other:?}, but enable \
-                         targets version {}; refusing to continue over a mismatched keyring",
-                        crate::db::rotation::ENABLE_KEY_VERSION
-                    ),
-                })),
-            }
-        }
-        Err(e) => Err(map_cold_install_err(e)),
     }
 }
 
@@ -304,9 +254,7 @@ impl AletheiaDB {
     ///   [`persist_indexes`](AletheiaDB::persist_indexes) and the restarted worker
     ///   write `AEIX`, never plaintext over the encrypted snapshot.
     /// * **Cold** (when a cold tier is present) — after the bare → `ACV1` wrap
-    ///   pass, the live cold keyring is installed via the #3733
-    ///   [`install_cold_keyring`](crate::storage::redb_cold_storage::RedbColdStorage::install_cold_keyring)
-    ///   seam, so post-enable cold writes wrap under the same DEK.
+    ///   pass, the store keeps the key, so post-enable cold writes wrap under the same DEK.
     /// * **Background worker** — respawned in-process (Step 5) once every tier is
     ///   installed, completing the transition with no reopen.
     ///
@@ -554,8 +502,7 @@ impl AletheiaDB {
             let _paused = self.pause_history_flush();
             tiered
                 .cold_storage()
-                .wrap_plaintext_cold_values(&cold_cipher, ENABLE_KEY_VERSION)?;
-            install_enable_cold_keyring(tiered.cold_storage(), cold_cipher)?;
+                .encrypt(cold_cipher, ENABLE_KEY_VERSION)?;
             mark_cold_complete(manager)?;
         }
 
@@ -764,9 +711,9 @@ impl AletheiaDB {
     /// The cold store is built under the enable cold DEK on this startup (see
     /// [`enable_resume_ciphers`](crate::db::rotation::enable_resume_ciphers)), so
     /// the wrap-only pass rewrites each bare value to `ACV1` and the resumed
-    /// session reads its own wrapped values. Idempotent / resumable: a value
-    /// already wrapped at the enable version is skipped, and the pass advances a
-    /// durable redb cursor so a crash mid-pass resumes with no double-encrypt.
+    /// session reads its own wrapped values. Idempotent / resumable: what is
+    /// already encrypted with the enable key is skipped, so a crash in the pass
+    /// leads to no double-encrypt.
     ///
     /// **Guarded no-op:** returns `Ok(())` when no pending-enable ledger exists or
     /// its cold layer is not `Pending`.
@@ -810,7 +757,7 @@ impl AletheiaDB {
             build_enable_cold_cipher(&view.new_source, algorithm, self.key_derivation)?;
         tiered
             .cold_storage()
-            .wrap_plaintext_cold_values(&cold_cipher, ENABLE_KEY_VERSION)?;
+            .encrypt(cold_cipher, ENABLE_KEY_VERSION)?;
         mark_cold_complete(manager)?;
 
         // Every layer is now settled: binding order — flip the authority BEFORE
