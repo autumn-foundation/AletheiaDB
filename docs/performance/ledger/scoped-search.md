@@ -75,8 +75,9 @@ than the scope allows.
 
 `tests/integration/scoped_similarity.rs` is a proptest: a search in a scope (six
 unions of three namespaces, with and without a label, from a vector and from a
-node, three metrics, one quantized index) gives the best hits of the full
-ranking that are in the scope. It passes on the baseline.
+node, three metrics, one quantized index) gives nodes of the scope with their own
+scores, and hits at least as good as those of the full ranking. It passes on the
+baseline.
 
 ## Change
 
@@ -167,7 +168,10 @@ Scores are exact, so the hits change only where the HNSW missed one:
 No row of the table that `recall` prints went down at any size. The scores differ
 from the harness's own by at most 7.2e-7 (1.8e-7 to 2.4e-7 before).
 
-- The proptest `scoped_similarity` passes unchanged.
+- The proptest `scoped_similarity` passes before and after, with 1,500 cases. Its
+  first version took the full HNSW ranking as the truth. CI found a store where
+  that ranking has lost a node after updates and deletes: the old search gives 4
+  hits, and the scores give all 5. The test now computes the scores itself.
 - Unit tests in `src/index/vector/hnsw/members/tests.rs` and
   `src/storage/current/scoped_search/tests.rs`: the switch point, the change in
   the middle of a search, removed nodes, nodes without a vector, equal scores,
