@@ -427,16 +427,8 @@ impl AletheiaDB {
         scope: &NamespaceScope,
     ) -> Result<Vec<(NodeId, f32)>> {
         self.validate_scope(scope)?;
-        // The predicate probes each candidate the index returns (O(1) per
-        // candidate) rather than collecting every member of the scope first,
-        // which made each query O(members): a 10K-node default namespace put
-        // MCP `find_similar` at 2.6x its committed p50 baseline. `All` matches
-        // every candidate.
-        let resolved = scope.resolve();
         self.current
-            .find_similar_by_node_with_predicate(query_node_id, k, |id| {
-                self.scope_contains_current_node(*id, &resolved)
-            })
+            .find_similar_by_node_in_scope(None, query_node_id, k, scope)
     }
 
     /// [`find_similar_scoped`](Self::find_similar_scoped) on the vector index
@@ -456,11 +448,8 @@ impl AletheiaDB {
         scope: &NamespaceScope,
     ) -> Result<Vec<(NodeId, f32)>> {
         self.validate_scope(scope)?;
-        let resolved = scope.resolve();
         self.current
-            .find_similar_by_node_in_with_predicate(property_name, query_node_id, k, |id| {
-                self.scope_contains_current_node(*id, &resolved)
-            })
+            .find_similar_by_node_in_scope(Some(property_name), query_node_id, k, scope)
     }
 
     /// Filter-complete k-NN from a raw embedding, restricted to `scope`
@@ -481,12 +470,8 @@ impl AletheiaDB {
         scope: &NamespaceScope,
     ) -> Result<Vec<(NodeId, f32)>> {
         self.validate_scope(scope)?;
-        // Per-candidate O(1) membership probe; see `find_similar_scoped`.
-        let resolved = scope.resolve();
         self.current
-            .find_similar_by_embedding_with_predicate(embedding, k, |id| {
-                self.scope_contains_current_node(*id, &resolved)
-            })
+            .find_similar_by_embedding_in_scope(None, embedding, k, scope, None)
     }
 
     /// [`find_similar_by_embedding_scoped`](Self::find_similar_by_embedding_scoped)
@@ -507,11 +492,13 @@ impl AletheiaDB {
         scope: &NamespaceScope,
     ) -> Result<Vec<(NodeId, f32)>> {
         self.validate_scope(scope)?;
-        let resolved = scope.resolve();
-        self.current
-            .find_similar_with_predicate(property_name, embedding, k, |id| {
-                self.scope_contains_current_node(*id, &resolved)
-            })
+        self.current.find_similar_by_embedding_in_scope(
+            Some(property_name),
+            embedding,
+            k,
+            scope,
+            None,
+        )
     }
 
     /// Filter-complete k-NN on the index of `property`, restricted to `scope`
@@ -533,6 +520,8 @@ impl AletheiaDB {
         label: Option<&str>,
         scope: &NamespaceScope,
     ) -> Result<Vec<(NodeId, f32)>> {
+        use crate::core::error::ResultExt;
+
         self.validate_scope(scope)?;
         let label = match label {
             Some(label) => match crate::core::interning::GLOBAL_INTERNER.get_id(label) {
@@ -542,11 +531,13 @@ impl AletheiaDB {
             },
             None => None,
         };
-        let resolved = scope.resolve();
-        self.find_similar_with_predicate(property, embedding, k, |id| {
-            self.scope_contains_current_node(*id, &resolved)
-                && label.is_none_or(|label| self.current.node_has_label_ungated(*id, label))
-        })
+        #[cfg(feature = "observability")]
+        let _span =
+            crate::observability::vector_search_span("find_similar_in_labeled_scoped", property)
+                .entered();
+        self.current
+            .find_similar_by_embedding_in_scope(Some(property), embedding, k, scope, label)
+            .record_error_metric()
     }
 
     /// Get a node reconstructed at a bi-temporal point, visible only in `scope`
