@@ -179,13 +179,49 @@ pub fn archive_plan(target: &str, name: &str) -> (String, Vec<String>) {
     }
 }
 
+/// The newest glibc `(major, minor)` that the Linux archive may need. It is the
+/// one of the runner that builds it, Ubuntu 24.04. A binary does not start on a
+/// system with an older glibc than it needs.
+pub const MAX_GLIBC: (u32, u32) = (2, 39);
+
+/// Check that a binary needs no newer glibc than [`MAX_GLIBC`]. `symbols` is the
+/// output of `objdump -T`.
+///
+/// # Errors
+///
+/// Returns an error when the output names no glibc version, or a newer one.
+pub fn check_glibc(symbols: &str) -> Result<()> {
+    let needed = symbols
+        .split("GLIBC_")
+        .skip(1)
+        .filter_map(|rest| {
+            let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.');
+            let mut parts = rest[..end.unwrap_or(rest.len())].split('.');
+            Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+        })
+        .max()
+        .context("objdump shows no glibc version for the binary")?;
+    let (major, minor): (u32, u32) = needed;
+    if needed > MAX_GLIBC {
+        bail!(
+            "the binary needs glibc {major}.{minor}, and {}.{} is the newest allowed: build it on \
+             an older system",
+            MAX_GLIBC.0,
+            MAX_GLIBC.1
+        );
+    }
+    println!("the binary needs glibc {major}.{minor}");
+    Ok(())
+}
+
 /// Build [`RELEASE_BIN`] for `target` and archive it as
 /// `name`. Sets the `archive` step output to the archive's file name.
 ///
 /// # Errors
 ///
 /// Returns an error when the pair is not in [`RELEASE_TARGETS`], or the
-/// build or the archiver fails.
+/// build or the archiver fails, or a Linux binary needs a newer glibc than
+/// [`MAX_GLIBC`].
 pub fn build_asset(root: &Path, target: &str, name: &str) -> Result<()> {
     check_release_target(target, name)?;
     sh::cargo()
@@ -200,6 +236,14 @@ pub fn build_asset(root: &Path, target: &str, name: &str) -> Result<()> {
         .dir(root)
         .echo()
         .run()?;
+    if target.ends_with("linux-gnu") {
+        let binary = format!("target/{target}/release/{RELEASE_BIN}");
+        let symbols = sh::cmd("objdump")
+            .args(["-T", &binary])
+            .dir(root)
+            .output()?;
+        check_glibc(&symbols)?;
+    }
     let (archive, cmd) = archive_plan(target, name);
     sh::cmd(&cmd[0]).args(&cmd[1..]).dir(root).echo().run()?;
     gha::set_output("archive", &archive)
