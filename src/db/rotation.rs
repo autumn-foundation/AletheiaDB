@@ -452,14 +452,19 @@ fn derive_subject_wrap_dek(
         .map_err(|e| RotationError::KeyProvider(e.to_string()))
 }
 
-/// Test-only fault-injection seam (Slice 5): when set, the next
-/// [`AletheiaDB::rotate_subject_keyring_layer`] returns an error BEFORE the
-/// re-wrap pass, simulating a crash after the ledger recorded
-/// `layer.subject_keyring=pending` but before the keyring was re-wrapped. The
-/// flag is cleared on read so a subsequent resume completes normally.
 #[cfg(all(test, feature = "audit-export"))]
-pub(crate) static FAIL_BEFORE_SUBJECT_KEYRING_REWRAP: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// Test-only fault-injection seam (Slice 5): when set, the next
+    /// [`AletheiaDB::rotate_subject_keyring_layer`] returns an error BEFORE the
+    /// re-wrap pass, simulating a crash after the ledger recorded
+    /// `layer.subject_keyring=pending` but before the keyring was re-wrapped. The
+    /// flag is cleared on read so a subsequent resume completes normally.
+    ///
+    /// The flag is per thread, because a rotation runs on its caller's thread. A
+    /// process-wide flag let a rotation of a parallel test take the fault.
+    pub(crate) static FAIL_BEFORE_SUBJECT_KEYRING_REWRAP: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 /// Force-roll the WAL under the new DEK and retire the old-generation segments
 /// (Issue #3617). Shared by the forward driver and crash-resume.
@@ -1458,7 +1463,7 @@ impl AletheiaDB {
         new_version: u32,
     ) -> Result<()> {
         #[cfg(test)]
-        if FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.replace(false) {
             return Err(StorageError::InconsistentState {
                 reason: "injected fault before subject-keyring re-wrap (test)".to_string(),
             }
