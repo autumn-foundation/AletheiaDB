@@ -1,0 +1,79 @@
+# Ledger: a search in a small namespace reads the whole vector index
+
+Harness: `examples/ledger_scoped_search_workload.rs`. Fixture: `LEDGER_NODES`
+nodes in `default` (60% `Message`, 25% `Fact`, 10% `Person`, 4% `Project`, 1%
+`Policy`) and 20 agents with a private namespace each. The first agent has
+`LEDGER_NODES / 10` memories, then the sizes fall to 3. The embeddings have 128
+dimensions around 12 topic centers, and every 9th node has none. After the load
+come skewed updates (`n * u^3`): new embeddings, embeddings set to `null`, late
+first embeddings, deleted and retracted nodes. All embeddings are in one cosine
+index with the default HNSW config (`ef_search` 64).
+
+One session belongs to one agent, top 10 each:
+
+| # | Question |
+|---|---|
+| q0 | MCP `find_similar` in the namespace of the agent |
+| q1 | `find_similar_in_scoped` (Rust API) from a memory of the agent |
+| q2 | MCP `find_similar` in the agent's namespace and `default` |
+| q3 | MCP `find_similar` without a namespace (`default`) |
+| q4 | MCP `hybrid_query` with `filter_label: "Policy"` (rare) |
+| q5 | MCP `hybrid_query` with `filter_label: "Message"` (common) |
+
+20 sessions, one for each agent. These calls have no query plan, so there is no
+`explain()`. The plan is the choice between a wider index search and a score for
+each node of the scope.
+
+## Baseline (trunk `6190d91`)
+
+### Instructions (callgrind, `--toggle-collect='*run_queries*'`, one core)
+
+| Nodes | vectors | sessions | index searches for 120 questions |
+|---:|---:|---:|---:|
+| 2,000 | 2,172 | 558,927,180 | 632 |
+| 5,000 | 5,437 | 1,148,183,733 | 662 |
+| 20,000 | 21,660 | 2,371,511,580 | 674 |
+
+### Profile, by question
+
+| | 2,000 | 5,000 | 20,000 |
+|---|---:|---:|---:|
+| q0 one agent | 33.6% | 34.5% | 42.8% |
+| q1 one agent, from a memory | 31.0% | 42.1% | 41.0% |
+| q4 rare label | 28.2% | 18.1% | 11.9% |
+| q2, q3, q5 (large scopes) | 7.2% | 5.2% | 4.2% |
+| usearch search, of the total | 80.2% | 84.3% | 90.2% |
+
+At 5,000 nodes a question in the namespace of one agent costs 20 to 24 million
+instructions. The same question in `default` costs 0.9 million.
+
+### Mechanism
+
+`HnswIndex::search_with_filter` asks the index for the `k` nearest nodes, drops
+the ones outside the scope, and starts again with twice as many until `k` are
+left. In a scope of 40 nodes among 5,437, the 10th hit is on average the 1,400th
+node of the full ranking, so the search asks for 10, 20, 40, ... 2,560 nodes. An
+agent with fewer than `k` memories never has enough: each of its questions reads
+the whole index. The provenance filter asks for 1,001 hits, so with it every
+namespace under 1,001 nodes does the same.
+
+The cost grows with the store, and not with the namespace.
+
+### Quality reference
+
+`LEDGER_MODE=recall` compares 1,162 searches or more (each agent, two unions,
+`default`, each label, `k` of 1, 10 and 50, and searches from a memory) with a
+scan of the harness's own copy of the vectors. "Wrong" is a hit outside the
+scope or with the score of another vector. "Short" is an answer with fewer hits
+than the scope allows.
+
+| Nodes | agents | from a memory | `Policy` | short | wrong |
+|---:|---:|---:|---:|---:|---:|
+| 2,000 | 0.9998 | 0.9980 | 1.0000 | 0 | 0 |
+| 5,000 | 0.9990 | 1.0000 | 1.0000 | 0 | 0 |
+| 20,000 | 0.9975 | 0.9980 | 0.9986 | 0 | 0 |
+
+`tests/integration/scoped_similarity.rs` is a proptest: a search in a scope (six
+unions of three namespaces, with and without a label, from a vector and from a
+node, three metrics, one quantized index) gives the best hits of the full
+ranking that are in the scope. It passes on the baseline.
