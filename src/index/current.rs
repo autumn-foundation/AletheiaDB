@@ -1831,7 +1831,7 @@ impl CurrentIndexes {
     /// delta buffer into a frozen CSR in between.
     ///
     /// Locks are taken outgoing-then-incoming, matching the adjacency lock
-    /// order in CLAUDE.md.
+    /// order in AGENTS.md.
     pub fn export_csr_pair(&self) -> ExportedCsrPair {
         let _outgoing = self.outgoing.lock_compaction();
         let _incoming = self.incoming.lock_compaction();

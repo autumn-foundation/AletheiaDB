@@ -1,7 +1,7 @@
 //! Deterministic workload quantifying the MCP per-query resource-limits
 //! dispatch wrapper's overhead on a cheap read (Issue #3368 residue).
 //!
-//! `CLAUDE.md` documents that `dispatch_read_tool_limited` — the wrapper the
+//! `AGENTS.md` documents that `dispatch_read_tool_limited` — the wrapper the
 //! 13 tools in `RESOURCE_LIMITED_READ_TOOLS` (`traverse`, `hybrid_query`,
 //! `find_similar`, `get_node_at_time`, `get_edge_at_time`,
 //! `find_nodes_at_time`, plus the six #2907 semantic-search analysis tools)

@@ -488,7 +488,7 @@ just ci
 
 ## Coverage Goals by Component
 
-Based on CLAUDE.md targets:
+Based on AGENTS.md targets:
 
 | Component | Target Coverage | Rationale |
 |-----------|----------------|-----------|

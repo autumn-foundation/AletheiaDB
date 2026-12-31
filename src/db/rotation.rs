@@ -1398,7 +1398,7 @@ impl AletheiaDB {
     /// Sequence:
     /// 1. **Reach the cold store** through `historical.tiered_storage_arc()`, then
     ///    DROP the `historical` guard — the store serializes its own writes, so no
-    ///    AletheiaDB primitive is held across the (potentially long) pass, honoring the CLAUDE.md lock order (cold sits under `historical`).
+    ///    AletheiaDB primitive is held across the (potentially long) pass, honoring the AGENTS.md lock order (cold sits under `historical`).
     /// 2. **Change the key** with [`ColdStore::change_key`]. Reads work during the
     ///    change, and a crash leaves a store that the next open can read with both
     ///    keys. The old key is not used after it.

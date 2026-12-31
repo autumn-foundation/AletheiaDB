@@ -552,7 +552,7 @@ tx.commit()?;  // Single commit for all operations
 - Review [Performance Tuning Guide](vector-search-performance.md) for optimization
 - See [Troubleshooting Guide](vector-search-troubleshooting.md) for common issues
 - Read [VECTOR_SEARCH_DESIGN.md](../VECTOR_SEARCH_DESIGN.md) for architecture details
-- Check [CLAUDE.md](../../CLAUDE.md) for development guidelines
+- Check [AGENTS.md](../../AGENTS.md) for development guidelines
 
 ## API Reference
 
