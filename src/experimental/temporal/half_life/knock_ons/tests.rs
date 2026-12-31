@@ -897,14 +897,16 @@ proptest! {
                                 r.0 += 1;
                                 r.1 += right as f64 / took.len() as f64;
                             };
-                            if !took.is_empty() {
+                            // A backfill can leave a gap: a value removed, not replaced.
+                            // Nothing to copy, and nobody is right about it.
+                            if !took.is_empty() && city.is_some() {
                                 score(0, took.iter().filter(|&&v| v == city).count());
                             }
                             if took.len() > 1 {
                                 let right = (0..took.len()).filter(|&i| {
                                     let mut others = took.clone();
                                     let own = others.remove(i);
-                                    most(&others) == own
+                                    own.is_some() && most(&others) == own
                                 });
                                 score(1, right.count());
                             }
@@ -935,10 +937,10 @@ proptest! {
             let mut open = Vec::new();
             for b in 2..5 {
                 for f in 0..3 {
-                    // The day of the latest change with the largest share.
-                    let mut best: Option<(f64, i64, Option<i64>)> = None;
-                    for (&(l, _), &(_, share, _)) in want.iter().filter(|(p, _)| p.1 == f) {
-                        for a in 0..2 {
+                    // The latest change with the largest share, by node if equal.
+                    let mut best: Option<(f64, i64, usize, Option<i64>)> = None;
+                    for a in 0..2 {
+                        for (&(l, _), &(_, share, _)) in want.iter().filter(|(p, _)| p.1 == f) {
                             let Some(&t) = changes[a][l].last() else { continue };
                             let stated = models[b].timeline[f].range(..=today).next_back();
                             let left = models[a].value(l, t).is_some()
@@ -946,7 +948,7 @@ proptest! {
                                 && models[b].value(f, t - 1).is_some()
                                 && changes[b][f].iter().all(|&c| c < t - window)
                                 && stated.is_some_and(|(_, v)| v.2 <= models[a].timeline[l][&t].1);
-                            let stronger = best.is_none_or(|(s, at, _)| {
+                            let stronger = best.is_none_or(|(s, at, ..)| {
                                 share > s + 1e-9 || (close(share, s) && t > at)
                             });
                             if left && stronger {
@@ -960,12 +962,12 @@ proptest! {
                                     (Some(c), Some(p)) => Some(if p.0 > c.0 + 1e-9 { p } else { c }),
                                     (c, p) => c.or(p),
                                 };
-                                best = Some((share, t, suggested.map(|s| s.1)));
+                                best = Some((share, t, a, suggested.map(|s| s.1)));
                             }
                         }
                     }
-                    if let Some((_, t, suggested)) = best {
-                        open.push((models[b].id, KEYS[f], day(t), suggested));
+                    if let Some((_, t, a, suggested)) = best {
+                        open.push((models[b].id, KEYS[f], day(t), models[a].id, suggested));
                     }
                 }
             }
@@ -977,7 +979,7 @@ proptest! {
                         PropertyValue::Int(v) => v,
                         _ => i64::MIN,
                     });
-                    (i.node, i.property.as_str(), i.changed_at, value)
+                    (i.node, i.property.as_str(), i.changed_at, i.cause, value)
                 })
                 .collect();
             got.sort_unstable();
