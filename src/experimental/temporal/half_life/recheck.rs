@@ -124,8 +124,7 @@ pub struct RecheckSchedule {
     /// [`knowledge_half_life`](super::AletheiaDB::knowledge_half_life), a
     /// backdated correction does not end a lifespan here.
     pub stats: VolatilityStats,
-    /// Entities left out because their first versions are no longer in the hot
-    /// tier.
+    /// Entities left out because their first versions cannot be read.
     pub entities_skipped: usize,
     /// Property values, or for a property cohort entities, left out because a
     /// crypto-shred erasure means they cannot be compared.
@@ -150,6 +149,8 @@ pub(super) struct Lifespan {
     pub(super) recorded: Timestamp,
     /// How long it lasted, or has lasted so far.
     pub(super) observed: Observation,
+    /// Index of the version that last stated it.
+    pub(super) stated_by: usize,
 }
 
 /// What one entity's history says about a cohort.
@@ -240,6 +241,7 @@ fn lifespans(
         since: run.since,
         recorded,
         observed,
+        stated_by: run.confirmed_by,
     };
     for (&from, &(first, index)) in &timeline {
         if from.wallclock() > now || from.wallclock() >= until {

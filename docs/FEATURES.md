@@ -1127,7 +1127,8 @@ and lists those left behind when their companion moved. See
 `knock_ons(&KnockOnQuery)` answers "this node changed, so which linked ones should have
 changed too?": the company moved, and these people still have the old office. It learns
 which properties follow each other across an edge type, and lists the nodes that were
-linked at the time, still are, and did not follow. See
+linked at the time, still are, and did not follow. Each comes with a suggested new value
+if past changes show where it comes from. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#knock-ons-which-linked-records-should-have-changed-too).
 
 **Half-life reads in a namespace scope (experimental, `semantic-temporal`):**

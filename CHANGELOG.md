@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Knock-ons suggest the new value (experimental, `semantic-temporal`). `KnockOn` has a
+  `suggestion`: the new value of the node that changed, or the value that most of the
+  other linked nodes took. Each rule is tested on the past changes first, and
+  `KnockOnPair` reports how often it was right (`copied`, `agreed`).
+
+### Fixed
+
+- `knock_ons`, `loose_ends`, `nowcast` and `volatility_shift` report that they read
+  history on disk (`coverage.cold_migrated_included`). They do so since 0.7.0, and still
+  said that they did not.
+
 ## [0.7.0] - 2026-12-30
 
 This release fixes a loss of committed data that every earlier version has, makes
