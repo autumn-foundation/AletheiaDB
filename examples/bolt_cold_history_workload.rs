@@ -49,15 +49,19 @@
 //! sorted files (ADR-0094). The digest is the same, and `b0972a0bef0e9d95` with
 //! `BOLT_SYMBOLS=6000`.
 //!
-//! | Phase | Counter | `6190d91` |
-//! |-------|---------|----------:|
-//! | flush | callgrind `Ir` | 523,767,883 |
-//! | read | callgrind `Ir` | 750,801,027 |
-//! | read | DHAT bytes | 69,357,790 |
-//! | reopen | callgrind `Ir` | 942,500,124 |
-//! | reopen | DHAT bytes | 103,537,760 |
-//! | read, 6,000 symbols | callgrind `Ir` | 15,339,788,377 |
-//! | reopen, 6,000 symbols | callgrind `Ir` | 9,226,677,525 |
+//! "After" keeps the blocks that reads opened last
+//! (`src/storage/sorted_files/cache.rs`).
+//!
+//! | Phase | Counter | Before | After |
+//! |-------|---------|-------:|------:|
+//! | flush | callgrind `Ir` | 523,506,905 | 509,165,391 |
+//! | read | callgrind `Ir` | 749,408,192 | 191,169,683 |
+//! | read | DHAT bytes | 69,779,919 | 20,535,666 |
+//! | reopen | callgrind `Ir` | 944,403,101 | 481,070,276 |
+//! | reopen | DHAT bytes | 103,558,167 | 63,203,770 |
+//! | read, 6,000 symbols | callgrind `Ir` | 15,339,788,377 | 4,290,445,345 |
+//! | the same, `BOLT_SCATTER=1` | callgrind `Ir` | 15,254,783,081 | 12,704,088,720 |
+//! | reopen, 6,000 symbols | callgrind `Ir` | 9,226,677,525 | 4,773,559,512 |
 
 use aletheiadb::config::durable_config_for_data_dir;
 use aletheiadb::core::graph::{Edge, Node};
