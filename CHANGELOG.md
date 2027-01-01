@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `suggestion`: the new value of the node that changed, or the value that most of the
   other linked nodes took. Each rule is tested on the past changes first, and
   `KnockOnPair` reports how often it was right (`copied`, `agreed`).
+- Surprising changes (experimental, `semantic-temporal`):
+  `AletheiaDB::surprising_changes(&SurpriseQuery)` answers "what changed while I
+  was away that I should not just believe?". It lists the values that were replaced
+  much sooner than earlier values of the same property, with the chance of that and
+  the two writes to look at. See the
+  [guide](docs/guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
 
 ### Fixed
 

@@ -94,6 +94,44 @@ fn correction_does_not_count_as_end_of_life() {
     );
 }
 
+// ---- Surprising changes read history that moved to disk ----------------------
+
+#[test]
+fn surprising_changes_are_the_same_once_history_is_on_disk() {
+    use aletheiadb::experimental::temporal::half_life::{CoverageScope, SurpriseQuery};
+
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let dir = tempfile::tempdir().expect("dir");
+    let mut config = aletheiadb::config::durable_config_for_data_dir(dir.path());
+    config.historical.enable_cold_storage_in(dir.path());
+    config.historical.auto_flush = false;
+    let db = AletheiaDB::with_unified_config(config).expect("db");
+    let people: Vec<_> = (0..20).map(|_| make_person(&db, "Rome", T0)).collect();
+    clock.jump_to(T0 + 30 * DAY_US);
+    for &id in &people {
+        set_city(&db, id, "Milan", T0 + 30 * DAY_US);
+    }
+    clock.jump_to(T0 + 31 * DAY_US);
+    let since = time::now();
+    clock.jump_to(T0 + 32 * DAY_US);
+    set_city(&db, people[7], "Turin", T0 + 32 * DAY_US);
+    clock.jump_to(T0 + 33 * DAY_US);
+
+    let query = SurpriseQuery::new(Cohort::NodeLabel("Person".into()), since);
+    let before = db.surprising_changes(&query).expect("surprises");
+    assert_eq!((before.surprising, before.changes), (1, 1));
+    let item = &before.items[0];
+    assert_eq!(item.changed_by.entity, EntityId::Node(people[7]));
+    assert_eq!(item.lasted, Duration::from_hours(48));
+    assert!((item.chance - 1.0 / 21.0).abs() < 1e-9, "{item:?}");
+    assert_eq!(before.coverage, CoverageScope::all_tiers());
+
+    let moved = db.flush_history().expect("flush");
+    assert!(moved.versions_in_memory < 41, "{moved:?}");
+    assert_eq!(db.surprising_changes(&query).expect("surprises"), before);
+}
+
 // ---- Test 5: retraction (#3230) is an end-of-life event ----------------------
 
 #[test]

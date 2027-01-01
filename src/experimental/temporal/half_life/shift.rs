@@ -160,21 +160,21 @@ pub struct VolatilityShift {
 
 /// The stretches of fact lifetimes that fall in one period, as ages.
 #[derive(Debug, Default)]
-struct Side {
+pub(super) struct Side {
     /// Age at which each fact came under watch.
-    entries: Vec<i64>,
+    pub(super) entries: Vec<i64>,
     /// Age at which each stopped being watched, whether or not it changed.
-    exits: Vec<i64>,
+    pub(super) exits: Vec<i64>,
     /// The exits that were changes.
-    changes: Vec<i64>,
+    pub(super) changes: Vec<i64>,
     /// Valid time of each change.
-    changed_at: Vec<i64>,
-    watched: Duration,
+    pub(super) changed_at: Vec<i64>,
+    pub(super) watched: Duration,
 }
 
 impl Side {
     /// Add the part of a lifespan that falls in the period `(from, to]`.
-    fn add(&mut self, lifespan: &Lifespan, from: i64, to: i64) {
+    pub(super) fn add(&mut self, lifespan: &Lifespan, from: i64, to: i64) {
         let since = lifespan.since.wallclock();
         let end = since.saturating_add(lifespan.observed.duration_micros);
         // What nobody had recorded yet could not be seen to change: the value
@@ -195,7 +195,7 @@ impl Side {
         }
     }
 
-    fn sort(&mut self) {
+    pub(super) fn sort(&mut self) {
         self.entries.sort_unstable();
         self.exits.sort_unstable();
         self.changes.sort_unstable();
@@ -203,12 +203,12 @@ impl Side {
     }
 
     /// Facts under watch just before `age`.
-    fn at_risk(&self, age: i64) -> usize {
+    pub(super) fn at_risk(&self, age: i64) -> usize {
         // An exit is later than its entry, so this takes away only facts counted.
         self.entries.partition_point(|&e| e < age) - self.exits.partition_point(|&e| e < age)
     }
 
-    fn changes_at(&self, age: i64) -> usize {
+    pub(super) fn changes_at(&self, age: i64) -> usize {
         self.changes.partition_point(|&c| c <= age) - self.changes.partition_point(|&c| c < age)
     }
 

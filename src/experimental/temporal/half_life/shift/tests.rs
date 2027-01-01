@@ -156,6 +156,7 @@ fn simulate(rng: &mut SmallRng, factor: f64) -> (Side, Side) {
                         Observation::censored(lasted)
                     },
                     stated_by: 0,
+                    changed_by: None,
                 };
                 before.add(&lifespan, i64::MIN, day(200).wallclock());
                 after.add(&lifespan, day(200).wallclock(), day(400).wallclock());
