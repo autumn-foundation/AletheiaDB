@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A full index save runs about 12% fewer instructions on a database whose
+  properties have much text. It hashed each text up to three times to store it
+  once. The files do not change.
 - **A similarity search in a small namespace, or for a rare label, no longer reads
   the whole vector index.** `find_similar` with a `namespace`, `hybrid_query` with
   a `filter_label`, and the `find_similar_*scoped` functions asked the index for

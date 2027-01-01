@@ -49,6 +49,45 @@ fn a_table_from_a_file_keeps_its_ids_and_can_grow() {
 }
 
 #[test]
+fn texts_with_one_hash_keep_their_own_ids() {
+    let mut table = TextTable::default();
+    // The second text goes past the last hash, to 0. The fourth text has the
+    // hash where the second one is.
+    let asked = [(u64::MAX, "a"), (u64::MAX, "b"), (u64::MAX, "c"), (0, "d")];
+    for _ in 0..2 {
+        for (position, (hash, asked)) in asked.iter().enumerate() {
+            let id = table.id_with_hash(*hash, &text(asked)).unwrap();
+            assert_eq!(text_position(id), Some(position), "{asked}");
+        }
+    }
+    assert_eq!(table.into_file(), asked.map(|(_, asked)| text(asked)));
+}
+
+proptest::proptest! {
+    /// A table gives each text the position of its first occurrence, as a search
+    /// of the whole list does.
+    #[test]
+    fn a_table_agrees_with_a_search_of_the_list(
+        file in proptest::collection::vec("[ab]{0,4}", 0..40),
+        asked in proptest::collection::vec("[abc]{0,4}", 0..200),
+    ) {
+        let mut expected: Vec<Arc<str>> = file.iter().map(|s| text(s)).collect();
+        let mut table = TextTable::from_file(expected.clone());
+        for asked in asked {
+            let asked = text(&asked);
+            let position = expected.iter().position(|known| *known == asked);
+            let position = position.unwrap_or_else(|| {
+                expected.push(Arc::clone(&asked));
+                expected.len() - 1
+            });
+            proptest::prop_assert_eq!(table.id_of(&asked).unwrap(), text_id(position).unwrap());
+            proptest::prop_assert_eq!(table.len(), expected.len());
+        }
+        proptest::prop_assert_eq!(table.into_file(), expected);
+    }
+}
+
+#[test]
 fn a_table_has_no_place_for_the_id_that_means_no_string() {
     assert_eq!(text_id(TEXT_BIT as usize - 2).unwrap(), u32::MAX - 1);
     assert!(text_id(TEXT_BIT as usize - 1).is_err());
