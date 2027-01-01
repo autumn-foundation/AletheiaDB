@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A similarity search in a small namespace, or for a rare label, no longer reads
+  the whole vector index.** `find_similar` with a `namespace`, `hybrid_query` with
+  a `filter_label`, and the `find_similar_*scoped` functions asked the index for
+  more and more nodes until enough of them were in the scope. When the scope is
+  small they now score its nodes one by one. The cost follows the size of the
+  namespace, not of the store, and the hits are exact. Scores can differ in the
+  last digits (under 1e-6). Quantized indexes, and metrics other than cosine,
+  Euclidean and dot product, work as before.
 - **Reads of old history from disk do less work.** The cold tier and the
   incremental index files keep the 4 KB blocks that reads opened last, up to 1 MiB
   for each store. A read of a version near the last one does not check, decrypt

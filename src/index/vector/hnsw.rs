@@ -36,6 +36,8 @@ use usearch::{Index, IndexOptions, MetricKind, ScalarKind, ffi::Matches};
 
 /// HNSW configuration and builder.
 pub mod config;
+/// Search among a known set of nodes.
+pub(crate) mod members;
 /// Persistence logic for HNSW index.
 /// The real (usearch-backed) HNSW index is native-only, so its persistence is too.
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +49,7 @@ pub mod stats;
 mod tests;
 
 pub use config::{HnswConfig, HnswIndexBuilder};
+pub(crate) use members::Members;
 #[cfg(not(target_arch = "wasm32"))]
 use persistence::{load_mappings_with_integrity, verify_index_header, write_mappings_to_writer};
 #[cfg(not(target_arch = "wasm32"))]
@@ -859,6 +862,93 @@ impl HnswIndex {
         Ok(())
     }
 
+    /// [`search_with_filter`](VectorIndex::search_with_filter) for a caller that
+    /// can also list the nodes the predicate accepts.
+    ///
+    /// A widening search for the nodes of a small set reads most of the index.
+    /// So before each search this function compares its cost with the cost of a
+    /// score for each of `members`, and takes the cheaper way.
+    pub(crate) fn search_among<F>(
+        &self,
+        query: &[f32],
+        k: usize,
+        predicate: F,
+        members: Option<Members<'_>>,
+    ) -> Result<Vec<(NodeId, f32)>>
+    where
+        F: Fn(&NodeId) -> bool + Send + Sync,
+    {
+        if IN_FILTER_CALLBACK.with(|flag| flag.get()) {
+            return Err(Error::Vector(VectorError::IndexError(
+                "Cannot perform search_with_filter from within a search_with_filter callback. \
+                 This prevents deadlocks when concurrent writers are pending."
+                    .to_string(),
+            )));
+        }
+
+        validate_vector(query)?;
+
+        if query.len() != self.config.dimensions {
+            return Err(Error::Vector(VectorError::DimensionMismatch {
+                expected: self.config.dimensions,
+                actual: query.len(),
+            }));
+        }
+
+        let k_capped = k.min(self.max_k);
+        if k_capped == 0 {
+            return Ok(Vec::new());
+        }
+
+        let max_candidates = self.len().min(self.max_k);
+        if max_candidates == 0 {
+            return Ok(Vec::new());
+        }
+
+        self.maybe_block_in_place(|| {
+            let mut candidate_k = k_capped.min(max_candidates);
+            loop {
+                if let Some(members) = &members
+                    && self.scoring_is_cheaper(members.count, candidate_k, max_candidates)
+                {
+                    self.stats
+                        .searches_performed
+                        .fetch_add(1, Ordering::Relaxed);
+                    return self.score_members(query, k_capped, &(members.ids)(), &predicate);
+                }
+                let filtered = {
+                    let matches = self.retry_usearch(
+                        || {
+                            let index = self.inner.read();
+                            index.search(query, candidate_k)
+                        },
+                        "Filtered search failed",
+                    )?;
+                    self.convert_matches_internal(matches, k_capped, |id| {
+                        let _guard = FilterCallbackGuard::new();
+                        predicate(&id)
+                    })
+                };
+
+                if filtered.len() >= k_capped || candidate_k == max_candidates {
+                    self.stats
+                        .searches_performed
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(filtered);
+                }
+
+                let next_candidate_k = (candidate_k.saturating_mul(2)).min(max_candidates);
+                if next_candidate_k == candidate_k {
+                    self.stats
+                        .searches_performed
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(filtered);
+                }
+                candidate_k = next_candidate_k;
+            }
+        })
+    }
+
     pub(crate) fn save_internal(&self, path: &Path) -> Result<()> {
         let _save_guard = self.save_lock.write();
         let index = self.inner.read();
@@ -1251,7 +1341,8 @@ impl VectorIndex for HnswIndex {
     /// 4. Repeats until `k` results are found or the index is exhausted.
     ///
     /// This ensures high recall even with restrictive filters, though performance
-    /// degrades if the filter selectivity is very low (e.g., < 1%).
+    /// degrades if the filter selectivity is very low (e.g., < 1%). A caller that
+    /// can list the nodes it accepts uses `search_among`, which does not degrade.
     ///
     /// # Deadlock Prevention
     ///
@@ -1267,67 +1358,7 @@ impl VectorIndex for HnswIndex {
     where
         F: Fn(&NodeId) -> bool + Send + Sync,
     {
-        if IN_FILTER_CALLBACK.with(|flag| flag.get()) {
-            return Err(Error::Vector(VectorError::IndexError(
-                "Cannot perform search_with_filter from within a search_with_filter callback. \
-                 This prevents deadlocks when concurrent writers are pending."
-                    .to_string(),
-            )));
-        }
-
-        validate_vector(query)?;
-
-        if query.len() != self.config.dimensions {
-            return Err(Error::Vector(VectorError::DimensionMismatch {
-                expected: self.config.dimensions,
-                actual: query.len(),
-            }));
-        }
-
-        let k_capped = k.min(self.max_k);
-        if k_capped == 0 {
-            return Ok(Vec::new());
-        }
-
-        let max_candidates = self.len().min(self.max_k);
-        if max_candidates == 0 {
-            return Ok(Vec::new());
-        }
-
-        self.maybe_block_in_place(|| {
-            let mut candidate_k = k_capped.min(max_candidates);
-            loop {
-                let filtered = {
-                    let matches = self.retry_usearch(
-                        || {
-                            let index = self.inner.read();
-                            index.search(query, candidate_k)
-                        },
-                        "Filtered search failed",
-                    )?;
-                    self.convert_matches_internal(matches, k_capped, |id| {
-                        let _guard = FilterCallbackGuard::new();
-                        predicate(&id)
-                    })
-                };
-
-                if filtered.len() >= k_capped || candidate_k == max_candidates {
-                    self.stats
-                        .searches_performed
-                        .fetch_add(1, Ordering::Relaxed);
-                    return Ok(filtered);
-                }
-
-                let next_candidate_k = (candidate_k.saturating_mul(2)).min(max_candidates);
-                if next_candidate_k == candidate_k {
-                    self.stats
-                        .searches_performed
-                        .fetch_add(1, Ordering::Relaxed);
-                    return Ok(filtered);
-                }
-                candidate_k = next_candidate_k;
-            }
-        })
+        self.search_among(query, k, predicate, None)
     }
 
     fn len(&self) -> usize {
@@ -1459,6 +1490,20 @@ impl HnswIndex {
     /// Return the configuration used to create this index.
     pub fn config(&self) -> HnswConfig {
         self.config.clone()
+    }
+
+    /// Stub mirror of the native search among known nodes.
+    pub(crate) fn search_among<F>(
+        &self,
+        _query: &[f32],
+        _k: usize,
+        _predicate: F,
+        _members: Option<Members<'_>>,
+    ) -> Result<Vec<(NodeId, f32)>>
+    where
+        F: Fn(&NodeId) -> bool + Send + Sync,
+    {
+        Err(vector_search_unavailable())
     }
 }
 

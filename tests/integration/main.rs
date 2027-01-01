@@ -40,6 +40,7 @@ mod release_compat;
 mod replica_changefeed;
 mod replica_restart_constraints;
 mod scoped_label_listing;
+mod scoped_similarity;
 mod scoped_traverse_deleted_edge;
 mod single_writer_lock;
 mod sql_edges_time_travel;
