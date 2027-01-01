@@ -176,7 +176,7 @@ These tests contribute to the overall project coverage requirements:
 - **Function Coverage:** ≥88%
 - **Region Coverage:** ≥88%
 
-See [CLAUDE.md](../../CLAUDE.md#coverage-requirements) for the current numbers.
+See [AGENTS.md](../../AGENTS.md#coverage-requirements) for the current numbers.
 
 ## Key Concepts
 

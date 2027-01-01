@@ -169,6 +169,16 @@ fn explain_tree_details_temporal_and_property_scans() {
             ),
         ),
         (
+            PhysicalOp::TemporalEdgeScan {
+                edge_type: Some("KNOWS".to_string()),
+                read_time: ReadTime::At {
+                    valid_time: ts(5),
+                    transaction_time: ts(6),
+                },
+            },
+            format!("TemporalEdgeScan (vt={}, tt={}) [type=KNOWS]", ts(5), ts(6)),
+        ),
+        (
             PhysicalOp::SimilarToNode {
                 source_node: NodeId::new(4).unwrap(),
                 property_key: "embedding".to_string(),
@@ -234,6 +244,28 @@ fn explain_tree_shows_traversal_label_and_annotations_in_preorder() {
         )),
         "{out}"
     );
+}
+
+#[test]
+fn op_explain_renders_a_temporal_edge_scan() {
+    let scan = PhysicalOp::TemporalEdgeScan {
+        edge_type: None,
+        read_time: ReadTime::During {
+            valid_range: TimeRange::new(ts(1), ts(9)).unwrap(),
+            transaction_time: ts(6),
+        },
+    };
+    assert_eq!(
+        scan.explain(),
+        format!(
+            "TemporalEdgeScan (edge_type: None, valid=[{}, {}), tt={})",
+            ts(1),
+            ts(9),
+            ts(6)
+        )
+    );
+    assert!(scan.is_leaf());
+    assert_eq!(scan.depth(), 1);
 }
 
 #[test]

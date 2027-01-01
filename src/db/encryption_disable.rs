@@ -190,7 +190,7 @@ impl AletheiaDB {
 
         // The current key source + version protect the on-disk ciphertext; record
         // them so a resumed disable can rebuild the decrypt ciphers.
-        let enc_cfg = self.encryption_config.clone().ok_or_else(|| {
+        let enc_cfg = self.encryption_settings().ok_or_else(|| {
             Error::FailedPrecondition(
                 "database reports encrypted but has no retained encryption config to source the \
                  current key from; cannot disable"
@@ -227,6 +227,7 @@ impl AletheiaDB {
         // Issue #3799: refuse before the worker stops. A fenced database
         // cannot persist, so the worker would never start again.
         self.in_flight.check_not_diverged("disable encryption")?;
+        self.leave_incremental_saves()?;
         if let Some(tracker) = self.persistence_tracker.as_ref() {
             tracker.signal_shutdown();
         }
@@ -287,8 +288,7 @@ impl AletheiaDB {
                 )
             })?;
             let _paused = self.pause_history_flush();
-            tiered.cold_storage().unwrap_encrypted_cold_values()?;
-            tiered.cold_storage().uninstall_cold_keyring();
+            tiered.cold_storage().decrypt()?;
             mark_cold_complete(&manager)?;
         }
 
@@ -450,8 +450,7 @@ impl AletheiaDB {
                     .to_string(),
             )
         })?;
-        tiered.cold_storage().unwrap_encrypted_cold_values()?;
-        tiered.cold_storage().uninstall_cold_keyring();
+        tiered.cold_storage().decrypt()?;
         mark_cold_complete(manager)?;
 
         // Every layer is now settled: binding order — flip the authority BEFORE

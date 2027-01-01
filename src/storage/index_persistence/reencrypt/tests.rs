@@ -765,3 +765,64 @@ fn unwrap_mixed_only_touches_encrypted() {
         assert_eq!(&after, original, "byte-identical: {p:?}");
     }
 }
+
+/// Two sorted files, the manifest and one data file, under one key.
+fn seed_sorted_files(indexes: &Path, cipher: &Arc<dyn Cipher>, key_version: u32) {
+    use crate::storage::sorted_files::disk::RealDisk;
+    use crate::storage::sorted_files::record::{Batch, Kind};
+    use crate::storage::sorted_files::store::SortedStore;
+
+    let disk = RealDisk::new(indexes.join("sorted")).unwrap();
+    let ring = IndexKeyring::single_versioned(cipher.clone(), key_version);
+    let store = SortedStore::open(Box::new(disk), Some(ring)).unwrap();
+    let mut batch = Batch::default();
+    batch.put_current(Kind::Node, 1, b"a record".to_vec());
+    store.save(batch, 1).unwrap();
+}
+
+#[test]
+fn sorted_files_count_in_the_status_and_stop_the_end_of_a_rotation() {
+    let (old, new) = (cipher_from_seed(0x11), cipher_from_seed(0x22));
+    let status = |key_version| {
+        let dir = tempfile::tempdir().unwrap();
+        seed_sorted_files(dir.path(), &old, key_version);
+        let engine = engine(dir.path(), &old, &new);
+        (engine.status().unwrap(), engine.verify_complete())
+    };
+
+    let (at_old, complete) = status(OLD_V);
+    assert_eq!(
+        (at_old.at_old, at_old.at_current, at_old.unknown),
+        (2, 0, 0)
+    );
+    assert!(matches!(
+        complete,
+        Err(RotationError::OldKeyFilesRemain { remaining: 2 })
+    ));
+    let (at_new, complete) = status(NEW_V);
+    assert_eq!(
+        (at_new.at_old, at_new.at_current, at_new.unknown),
+        (0, 2, 0)
+    );
+    complete.unwrap();
+    let (other, complete) = status(9);
+    assert_eq!((other.at_old, other.at_current, other.unknown), (0, 0, 2));
+    assert!(complete.is_err());
+}
+
+#[test]
+fn the_decrypt_probe_reads_one_sorted_file_of_each_key() {
+    let (good, wrong) = (cipher_from_seed(0x11), cipher_from_seed(0x33));
+    let dir = tempfile::tempdir().unwrap();
+    seed_sorted_files(dir.path(), &good, OLD_V);
+    let probe = |cipher: &Arc<dyn Cipher>| {
+        engine(dir.path(), cipher, cipher)
+            .verify_decryptable()
+            .unwrap()
+    };
+    let right = probe(&good);
+    assert_eq!((right.probed, right.decrypted_ok), (1, 1));
+    assert!(right.all_decrypted());
+    let report = probe(&wrong);
+    assert_eq!((report.probed, report.decrypt_failed.len()), (1, 1));
+}

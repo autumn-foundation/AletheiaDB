@@ -20,47 +20,85 @@
 //!
 //! # Usage
 //!
-//! 1. **Main Thread**: Calls `record_*_mutation()` when modifying data.
-//! 2. **Worker Thread**: Calls `get_*_mutations()` and `seconds_since_*_persist()` to check policies.
-//! 3. **Worker Thread**: Calls `reset_*_mutations()` after successful persistence.
+//! 1. **Main Thread**: Calls `record_mutation()` when modifying data.
+//! 2. **Worker Thread**: Calls `unsaved_mutations()` and `seconds_since_save()` to check
+//!    policies, and `is_saved()` to skip a save that has nothing new to write.
+//! 3. **Any save**: Calls `start_save()` before it reads the state and `finish_save()` after
+//!    the file is on disk.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+/// One of the parts that a save writes. Each part has its own save policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexPart {
+    /// The vector indexes, all properties together.
+    Vector,
+    /// The current nodes and edges.
+    Graph,
+    /// The version history.
+    Temporal,
+    /// The string table.
+    Strings,
+}
+
+impl IndexPart {
+    /// Every part.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const ALL: [Self; 4] = [Self::Vector, Self::Graph, Self::Temporal, Self::Strings];
+}
+
+/// The changes that a save of one part covers. Take it before the save reads
+/// the part.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+#[must_use = "pass it to finish_save"]
+pub(crate) struct SaveMark {
+    part: IndexPart,
+    changes: u64,
+}
+
+/// The save state of one part.
+#[derive(Debug, Default)]
+struct PartState {
+    /// Changes since the open. Only goes up.
+    changes: AtomicU64,
+    /// How many of `changes` a finished save covers. Only goes up, so a change
+    /// that is counted during a save stays unsaved.
+    saved_changes: AtomicU64,
+    /// When the last save finished, or found nothing to do (unix seconds).
+    #[cfg(not(target_arch = "wasm32"))]
+    checked_at: AtomicU64,
+    /// The LSN that the last save recorded.
+    lsn: AtomicU64,
+    /// The local WAL position that the file on disk covers. 0 is unknown.
+    #[cfg(not(target_arch = "wasm32"))]
+    saved_at: AtomicU64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 /// Tracks persistence state for automatic index persistence.
 ///
-/// This struct maintains mutation counters and last persist timestamps for each index type,
-/// enabling policy-based automatic persistence triggers.
-#[derive(Debug)]
+/// It counts changes and remembers the last save for each [`IndexPart`], so
+/// that the policies can trigger a save, and so that a save with nothing new
+/// to write is skipped.
+#[derive(Debug, Default)]
 pub(crate) struct PersistenceTracker {
-    /// Vector index mutation counter (total across all vector properties)
-    vector_mutations: AtomicU64,
-    /// Graph index mutation counter
-    graph_mutations: AtomicU64,
-    /// Temporal index mutation counter (new versions)
-    temporal_mutations: AtomicU64,
-    /// String interner mutation counter (new strings)
-    string_mutations: AtomicU64,
-    /// Last persist timestamp for vector indexes (unix timestamp)
-    #[cfg(not(target_arch = "wasm32"))]
-    last_vector_persist: AtomicU64,
-    /// Last persist timestamp for graph index
-    #[cfg(not(target_arch = "wasm32"))]
-    last_graph_persist: AtomicU64,
-    /// Last persist timestamp for temporal index
-    #[cfg(not(target_arch = "wasm32"))]
-    last_temporal_persist: AtomicU64,
-    /// Last persist timestamp for string interner
-    #[cfg(not(target_arch = "wasm32"))]
-    last_string_persist: AtomicU64,
+    vector: PartState,
+    graph: PartState,
+    temporal: PartState,
+    strings: PartState,
 
-    /// Last persisted LSN for vector indexes
-    last_vector_lsn: AtomicU64,
-    /// Last persisted LSN for graph index
-    last_graph_lsn: AtomicU64,
-    /// Last persisted LSN for temporal index
-    last_temporal_lsn: AtomicU64,
-    /// Last persisted LSN for string interner
-    last_string_lsn: AtomicU64,
+    /// How many node versions the history file on disk has.
+    saved_node_versions: AtomicU64,
+    /// How many edge versions the history file on disk has.
+    saved_edge_versions: AtomicU64,
 
     /// Last persisted node count (from graph index)
     last_persisted_node_count: AtomicU64,
@@ -82,46 +120,37 @@ pub(crate) struct PersistenceTracker {
 impl PersistenceTracker {
     /// Create a new persistence tracker with all counters at zero.
     pub fn new() -> Self {
-        // Only the (native-only) `last_*_persist` timestamps below consume this.
+        let tracker = Self::default();
         #[cfg(not(target_arch = "wasm32"))]
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or(std::time::Duration::from_secs(0))
-            .as_secs();
+        for part in IndexPart::ALL {
+            tracker.touch(part);
+        }
+        tracker
+    }
 
-        Self {
-            vector_mutations: AtomicU64::new(0),
-            graph_mutations: AtomicU64::new(0),
-            temporal_mutations: AtomicU64::new(0),
-            string_mutations: AtomicU64::new(0),
-            #[cfg(not(target_arch = "wasm32"))]
-            last_vector_persist: AtomicU64::new(now),
-            #[cfg(not(target_arch = "wasm32"))]
-            last_graph_persist: AtomicU64::new(now),
-            #[cfg(not(target_arch = "wasm32"))]
-            last_temporal_persist: AtomicU64::new(now),
-            #[cfg(not(target_arch = "wasm32"))]
-            last_string_persist: AtomicU64::new(now),
-            last_vector_lsn: AtomicU64::new(0),
-            last_graph_lsn: AtomicU64::new(0),
-            last_temporal_lsn: AtomicU64::new(0),
-            last_string_lsn: AtomicU64::new(0),
-            last_persisted_node_count: AtomicU64::new(0),
-            last_persisted_edge_count: AtomicU64::new(0),
-            last_persisted_string_count: AtomicU64::new(0),
-            shutdown: AtomicBool::new(false),
-            skip_final_persist: AtomicBool::new(false),
-            #[cfg(not(target_arch = "wasm32"))]
-            follows_primary: AtomicBool::new(false),
+    fn part(&self, part: IndexPart) -> &PartState {
+        match part {
+            IndexPart::Vector => &self.vector,
+            IndexPart::Graph => &self.graph,
+            IndexPart::Temporal => &self.temporal,
+            IndexPart::Strings => &self.strings,
         }
     }
 
     /// Set the starting LSN for all components (used during initialization/recovery).
     pub fn set_start_lsn(&self, lsn: u64) {
-        self.last_vector_lsn.store(lsn, Ordering::Relaxed);
-        self.last_graph_lsn.store(lsn, Ordering::Relaxed);
-        self.last_temporal_lsn.store(lsn, Ordering::Relaxed);
-        self.last_string_lsn.store(lsn, Ordering::Relaxed);
+        for part in [&self.vector, &self.graph, &self.temporal, &self.strings] {
+            part.lsn.store(lsn, Ordering::Relaxed);
+        }
+    }
+
+    /// Record that the files on disk hold the state in memory at `lsn`: the
+    /// open loaded every file in full.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn loaded_all_at(&self, lsn: u64) {
+        for part in IndexPart::ALL {
+            self.part(part).saved_at.store(lsn, Ordering::Release);
+        }
     }
 
     /// Count persisted LSNs in a primary's history, from `resume_lsn` on
@@ -134,6 +163,8 @@ impl PersistenceTracker {
     pub(crate) fn follow_primary(&self, resume_lsn: u64) {
         self.follows_primary.store(true, Ordering::SeqCst);
         self.set_start_lsn(resume_lsn);
+        // The applier changes the state with no local WAL record.
+        self.loaded_all_at(0);
     }
 
     /// Count persisted LSNs in the local WAL again. Promotion calls this.
@@ -156,30 +187,6 @@ impl PersistenceTracker {
         } else {
             local_lsn
         }
-    }
-
-    /// Update the last persisted LSN for vector indexes.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn update_vector_lsn(&self, lsn: u64) {
-        self.last_vector_lsn.fetch_max(lsn, Ordering::Release);
-    }
-
-    /// Update the last persisted LSN for graph index.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn update_graph_lsn(&self, lsn: u64) {
-        self.last_graph_lsn.fetch_max(lsn, Ordering::Release);
-    }
-
-    /// Update the last persisted LSN for temporal index.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn update_temporal_lsn(&self, lsn: u64) {
-        self.last_temporal_lsn.fetch_max(lsn, Ordering::Release);
-    }
-
-    /// Update the last persisted LSN for string interner.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn update_string_lsn(&self, lsn: u64) {
-        self.last_string_lsn.fetch_max(lsn, Ordering::Release);
     }
 
     /// Update the last persisted node and edge counts.
@@ -214,6 +221,25 @@ impl PersistenceTracker {
         self.last_persisted_string_count.load(Ordering::Acquire)
     }
 
+    /// Record how many versions the history file has.
+    ///
+    /// Moving history to the cold tier writes no WAL record, but the file is
+    /// then out of date. The counts show it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_saved_versions(&self, nodes: usize, edges: usize) {
+        self.saved_node_versions
+            .store(nodes as u64, Ordering::Release);
+        self.saved_edge_versions
+            .store(edges as u64, Ordering::Release);
+    }
+
+    /// Whether the history file has this many versions.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn saved_versions_are(&self, nodes: usize, edges: usize) -> bool {
+        self.saved_node_versions.load(Ordering::Acquire) == nodes as u64
+            && self.saved_edge_versions.load(Ordering::Acquire) == edges as u64
+    }
+
     /// Get the safe manifest LSN (minimum of all component LSNs).
     ///
     /// This LSN represents the point in time up to which ALL persisted components are consistent.
@@ -221,157 +247,76 @@ impl PersistenceTracker {
     /// that might be lagging behind.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn get_safe_manifest_lsn(&self) -> u64 {
-        let vector = self.last_vector_lsn.load(Ordering::Acquire);
-        let graph = self.last_graph_lsn.load(Ordering::Acquire);
-        let temporal = self.last_temporal_lsn.load(Ordering::Acquire);
-        let string = self.last_string_lsn.load(Ordering::Acquire);
-
-        // Calculate minimum of all components
-        vector.min(graph).min(temporal).min(string)
+        IndexPart::ALL
+            .into_iter()
+            .map(|part| self.part(part).lsn.load(Ordering::Acquire))
+            .fold(u64::MAX, u64::min)
     }
 
-    /// Increment vector mutation counter.
-    pub fn record_vector_mutation(&self) {
-        self.vector_mutations.fetch_add(1, Ordering::Relaxed);
+    /// Count one change of `part`.
+    pub fn record_mutation(&self, part: IndexPart) {
+        self.part(part).changes.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Increment graph mutation counter.
-    pub fn record_graph_mutation(&self) {
-        self.graph_mutations.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Increment temporal mutation counter.
-    pub fn record_temporal_mutation(&self) {
-        self.temporal_mutations.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Increment string mutation counter.
-    pub fn record_string_mutation(&self) {
-        self.string_mutations.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Get and reset vector mutation counter, updating last persist time.
+    /// How many changes of `part` no save covers yet.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn reset_vector_mutations(&self) -> u64 {
-        let count = self.vector_mutations.swap(0, Ordering::Relaxed);
-        self.last_vector_persist.store(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or(std::time::Duration::from_secs(0))
-                .as_secs(),
-            Ordering::Relaxed,
-        );
-        count
+    pub fn unsaved_mutations(&self, part: IndexPart) -> u64 {
+        let state = self.part(part);
+        let saved = state.saved_changes.load(Ordering::Acquire);
+        state.changes.load(Ordering::Acquire).saturating_sub(saved)
     }
 
-    /// Get and reset graph mutation counter, updating last persist time.
+    /// Start a save of `part`. Call it before the save reads the part.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn reset_graph_mutations(&self) -> u64 {
-        let count = self.graph_mutations.swap(0, Ordering::Relaxed);
-        self.last_graph_persist.store(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or(std::time::Duration::from_secs(0))
-                .as_secs(),
-            Ordering::Relaxed,
-        );
-        count
+    pub fn start_save(&self, part: IndexPart) -> SaveMark {
+        SaveMark {
+            part,
+            changes: self.part(part).changes.load(Ordering::Acquire),
+        }
     }
 
-    /// Get and reset temporal mutation counter, updating last persist time.
+    /// Record a finished save that covers `mark` and the WAL below `lsn`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn reset_temporal_mutations(&self) -> u64 {
-        let count = self.temporal_mutations.swap(0, Ordering::Relaxed);
-        self.last_temporal_persist.store(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or(std::time::Duration::from_secs(0))
-                .as_secs(),
-            Ordering::Relaxed,
-        );
-        count
+    pub fn finish_save(&self, mark: SaveMark, lsn: u64) {
+        let state = self.part(mark.part);
+        state
+            .saved_changes
+            .fetch_max(mark.changes, Ordering::AcqRel);
+        state.lsn.fetch_max(lsn, Ordering::Release);
+        let local = !self.follows_primary.load(Ordering::SeqCst);
+        state
+            .saved_at
+            .store(if local { lsn } else { 0 }, Ordering::Release);
+        self.touch(mark.part);
     }
 
-    /// Get and reset string mutation counter, updating last persist time.
+    /// Whether a save of `part` at the local WAL position `watermark` has
+    /// nothing new to write.
+    ///
+    /// The position covers each commit. The count covers a change that has no
+    /// WAL record, such as a new vector index. On a replica the answer is
+    /// always `false`: the replicated history is not in the local WAL.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn reset_string_mutations(&self) -> u64 {
-        let count = self.string_mutations.swap(0, Ordering::Relaxed);
-        self.last_string_persist.store(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or(std::time::Duration::from_secs(0))
-                .as_secs(),
-            Ordering::Relaxed,
-        );
-        count
+    pub fn is_saved(&self, part: IndexPart, watermark: u64) -> bool {
+        watermark != 0
+            && !self.follows_primary.load(Ordering::SeqCst)
+            && self.part(part).saved_at.load(Ordering::Acquire) == watermark
+            && self.unsaved_mutations(part) == 0
     }
 
-    /// Get current vector mutation count without resetting.
+    /// Start the time interval of `part` again.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn get_vector_mutations(&self) -> u64 {
-        self.vector_mutations.load(Ordering::Relaxed)
+    pub fn touch(&self, part: IndexPart) {
+        self.part(part)
+            .checked_at
+            .store(unix_now(), Ordering::Relaxed);
     }
 
-    /// Get current graph mutation count without resetting.
+    /// Seconds since the last save of `part`, or since a check found nothing
+    /// to save.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn get_graph_mutations(&self) -> u64 {
-        self.graph_mutations.load(Ordering::Relaxed)
-    }
-
-    /// Get current temporal mutation count without resetting.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn get_temporal_mutations(&self) -> u64 {
-        self.temporal_mutations.load(Ordering::Relaxed)
-    }
-
-    /// Get current string mutation count without resetting.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn get_string_mutations(&self) -> u64 {
-        self.string_mutations.load(Ordering::Relaxed)
-    }
-
-    /// Get seconds since last vector persist.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn seconds_since_vector_persist(&self) -> u64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or(std::time::Duration::from_secs(0))
-            .as_secs();
-        let last = self.last_vector_persist.load(Ordering::Relaxed);
-        now.saturating_sub(last)
-    }
-
-    /// Get seconds since last graph persist.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn seconds_since_graph_persist(&self) -> u64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or(std::time::Duration::from_secs(0))
-            .as_secs();
-        let last = self.last_graph_persist.load(Ordering::Relaxed);
-        now.saturating_sub(last)
-    }
-
-    /// Get seconds since last temporal persist.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn seconds_since_temporal_persist(&self) -> u64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or(std::time::Duration::from_secs(0))
-            .as_secs();
-        let last = self.last_temporal_persist.load(Ordering::Relaxed);
-        now.saturating_sub(last)
-    }
-
-    /// Get seconds since last string persist.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn seconds_since_string_persist(&self) -> u64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or(std::time::Duration::from_secs(0))
-            .as_secs();
-        let last = self.last_string_persist.load(Ordering::Relaxed);
-        now.saturating_sub(last)
+    pub fn seconds_since_save(&self, part: IndexPart) -> u64 {
+        unix_now().saturating_sub(self.part(part).checked_at.load(Ordering::Relaxed))
     }
 
     /// Signal shutdown to background thread.

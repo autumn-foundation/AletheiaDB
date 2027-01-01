@@ -103,3 +103,43 @@ fn test_telepathy_decay_chain() {
     assert!((results_map[&b] - 0.5).abs() < 0.01, "B should be 0.5");
     assert!((results_map[&c] - 0.25).abs() < 0.01, "C should be 0.25");
 }
+
+/// `start` leads to `end` through `gone`, which is deleted, and `around`.
+fn diamond_with_a_deleted_node(db: &AletheiaDB) -> [NodeId; 3] {
+    use crate::api::transaction::WriteOps;
+    let node = |x: f32| {
+        let props = PropertyMapBuilder::new()
+            .insert_vector("vec", &[x, 1.0 - x])
+            .build();
+        db.create_node("N", props).unwrap()
+    };
+    let (start, gone, around, end) = (node(1.0), node(1.0), node(0.5), node(1.0));
+    for (source, target) in [(start, gone), (gone, end), (start, around), (around, end)] {
+        db.create_edge(source, target, "K", PropertyMapBuilder::new().build())
+            .unwrap();
+    }
+    db.write(|tx| tx.delete_node(gone)).unwrap();
+    [start, around, end]
+}
+
+/// Issue #4263: a plain delete keeps the edges of the node.
+#[test]
+fn activation_skips_a_deleted_node() {
+    let db = AletheiaDB::new().unwrap();
+    let [start, around, end] = diamond_with_a_deleted_node(&db);
+    let engine = TelepathyEngine::new(&db).with_config(TelepathyConfig {
+        vector_property: "vec".to_string(),
+        decay: 1.0,
+        threshold: 0.0,
+        max_steps: 2,
+        missing_vector_weight: 1.0,
+    });
+    let mut reached: Vec<NodeId> = engine
+        .propagate(&HashMap::from([(start, 1.0)]))
+        .unwrap()
+        .into_iter()
+        .map(|(node, _)| node)
+        .collect();
+    reached.sort_unstable();
+    assert_eq!(reached, vec![start, around, end]);
+}

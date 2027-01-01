@@ -9,11 +9,11 @@ AletheiaDB uses a **Concurrent WAL with Striped Lock-Free Ring Buffers** archite
 | Mode | Write Latency | Throughput | Data at Risk | ACID |
 |------|---------------|------------|--------------|------|
 | **Synchronous** | ~1.5ms | ~600/sec | None | ✅ Full |
-| **GroupCommit** | ~10-50ms* | ~100K+/sec | None | ✅ Full |
+| **GroupCommit** | ~1ms + fsync* | up to ~40K/sec | None | ✅ Full |
 | **Async** | <100ns | ~500K+/sec | ~flush_interval | ❌ Eventual |
 | **AsyncBatched** | <100ns | ~500K+/sec | ~flush_interval | ❌ Eventual |
 
-*GroupCommit latency = max_delay_ms (default 10ms) + thread scheduling. Provides full ACID by waiting for epoch flush.
+*GroupCommit latency = up to max_delay_ms (default 1ms) + fsync + thread scheduling. Provides full ACID by waiting for epoch flush.
 
 ## Concurrent WAL Architecture
 
@@ -64,7 +64,7 @@ The concurrent WAL eliminates the previous mutex bottleneck by using striped loc
 | Metric | Old (Mutex) | New (Striped) | Improvement |
 |--------|-------------|---------------|-------------|
 | Append latency (async) | ~1-2µs | <100ns | 10-20x |
-| Throughput (GroupCommit) | ~15K/sec | 100K+/sec | 6-7x |
+| Throughput (GroupCommit) | ~15K/sec | up to ~40K/sec | ~2.7x |
 | Throughput (Async) | ~100K/sec | 500K+/sec | 5x |
 | Concurrent writers | 1 effective | 64 | 64x |
 
@@ -226,10 +226,10 @@ pub enum DurabilityMode {
     Synchronous,
 
     /// Multiple commits wait for shared fsync (epoch-based)
-    /// Latency: ~10-50ms | Throughput: ~100K+/sec | ACID: ✅
+    /// Latency: up to max_delay_ms + fsync | Throughput: up to ~40K/sec | ACID: ✅
     /// CRITICAL: Transactions BLOCK until their epoch is flushed
     GroupCommit {
-        max_delay_ms: u64,      // default: 10ms
+        max_delay_ms: u64,      // default: 1ms
         max_batch_size: usize,  // default: 200
     },
 
@@ -523,13 +523,13 @@ flowchart TD
 graph LR
     subgraph "Latency"
         SYNC_L[Sync: ~1.5ms]
-        GC_L[GroupCommit: ~10-50ms]
+        GC_L[GroupCommit: ~1ms + fsync]
         ASYNC_L[Async: <100ns]
     end
 
     subgraph "Throughput"
         SYNC_T[~600/sec]
-        GC_T[~100K+/sec]
+        GC_T[up to ~40K/sec]
         ASYNC_T[~500K+/sec]
     end
 
@@ -556,7 +556,7 @@ graph LR
 ```mermaid
 flowchart TD
     A[Choose Durability Mode] --> B{Need ACID guarantees?}
-    B -->|Yes| C{Can tolerate 10-50ms latency?}
+    B -->|Yes| C{More than one concurrent writer?}
 
     C -->|No| SYNC[Use Synchronous]
     C -->|Yes| GC[Use GroupCommit]
@@ -566,7 +566,7 @@ flowchart TD
     D -->|No| GC2[Use GroupCommit\nBest default]
 
     SYNC --> SYNC_DESC[Individual fsync per txn<br/>~1.5ms latency<br/>~600 writes/sec<br/>✅ ACID]
-    GC --> GC_DESC[Shared fsync across batch<br/>~10-50ms latency<br/>~15K writes/sec<br/>✅ ACID]
+    GC --> GC_DESC[Shared fsync across batch<br/>~1ms + fsync latency<br/>up to ~40K writes/sec<br/>✅ ACID]
     GC2 --> GC_DESC
     ASYNC --> ASYNC_DESC[Background fsync<br/>~6µs latency<br/>~100K+ writes/sec<br/>❌ Eventual consistency]
 ```

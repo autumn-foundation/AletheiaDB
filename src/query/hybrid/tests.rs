@@ -123,6 +123,19 @@ fn test_traverse_and_rank_respects_k_limit() {
 }
 
 #[test]
+fn test_traverse_and_rank_accepts_max_k() {
+    let db = create_test_db();
+    let (alice, bob, _carol, _dave) = create_social_graph(&db);
+    let target = [1.0f32, 0.0, 0.0, 0.0];
+
+    let all = traverse_and_rank(&db, alice, "KNOWS", &target, 100).unwrap();
+    let max = traverse_and_rank(&db, alice, "KNOWS", &target, usize::MAX).unwrap();
+
+    assert_eq!(max, all);
+    assert_eq!(max[0].0, bob);
+}
+
+#[test]
 fn test_traverse_and_rank_no_neighbors() {
     let db = create_test_db();
 

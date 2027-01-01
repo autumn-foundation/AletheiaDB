@@ -8,7 +8,7 @@ mod tests {
     use super::super::worker::update_manifest;
     use crate::storage::historical::HistoricalStorage;
     use crate::storage::index_persistence::IndexPersistenceManager;
-    use crate::storage::index_persistence::tracker::PersistenceTracker;
+    use crate::storage::index_persistence::tracker::{IndexPart, PersistenceTracker};
     use parking_lot::RwLock;
     use std::sync::Arc;
     use tempfile::tempdir;
@@ -29,9 +29,9 @@ mod tests {
         // - Graph index is updated to LSN 200
         // - String interner is updated to LSN 200
         // - BUT Temporal index is lagging at LSN 100 (didn't persist yet)
-        tracker.update_vector_lsn(200);
-        tracker.update_graph_lsn(200);
-        tracker.update_string_lsn(200);
+        for part in [IndexPart::Vector, IndexPart::Graph, IndexPart::Strings] {
+            tracker.finish_save(tracker.start_save(part), 200);
+        }
         // Temporal LSN remains at 100
 
         // Call update_manifest
@@ -54,7 +54,7 @@ mod tests {
         );
 
         // Now update temporal to 200
-        tracker.update_temporal_lsn(200);
+        tracker.finish_save(tracker.start_save(IndexPart::Temporal), 200);
 
         // Call update_manifest again
         update_manifest(&manager, &historical, &tracker, 10, 10, 50);

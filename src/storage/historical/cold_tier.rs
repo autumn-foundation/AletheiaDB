@@ -232,13 +232,6 @@ fn recall<K: Copy + Eq + Hash, V: EntityVersion>(
     } += 1;
 }
 
-/// Give memory back after many versions left `map`.
-fn shrink<K: Eq + Hash, V>(map: &mut FastHashMap<K, V>) {
-    if map.capacity() / 4 > map.len() {
-        map.shrink_to_fit();
-    }
-}
-
 /// One hot version in the planning pass.
 struct Planned {
     recorded: Timestamp,
@@ -291,12 +284,12 @@ impl HistoricalStorage {
                 (f.borrow_mut())(entity, id, temporal.transaction_time().start());
             }
         };
-        tiered.cold_storage().for_each_link(
-            |v| {
+        tiered.cold_storage().visit_links(
+            &mut |v| {
                 let hot = self.node_versions.contains_key(&v.id);
                 visit(hot, v.node_id.into(), v.id, &v.temporal);
             },
-            |v| {
+            &mut |v| {
                 let hot = self.edge_versions.contains_key(&v.id);
                 visit(hot, v.edge_id.into(), v.id, &v.temporal);
             },
@@ -387,7 +380,7 @@ impl HistoricalStorage {
         let measure = rules.max_bytes.is_some();
         let mut hot_bytes = 0usize;
         let mut movable: Vec<Planned> = Vec::with_capacity(self.movable_version_count());
-        for (id, v) in &self.node_versions {
+        for (id, v) in self.node_versions.iter() {
             let bytes = if measure { v.estimated_size() } else { 0 };
             hot_bytes = hot_bytes.saturating_add(bytes);
             if self.node_version_heads.get(&v.node_id) != Some(id) {
@@ -402,7 +395,7 @@ impl HistoricalStorage {
                 });
             }
         }
-        for (id, v) in &self.edge_versions {
+        for (id, v) in self.edge_versions.iter() {
             let bytes = if measure { v.estimated_size() } else { 0 };
             hot_bytes = hot_bytes.saturating_add(bytes);
             if self.edge_version_heads.get(&v.edge_id) != Some(id) {
@@ -555,8 +548,8 @@ impl HistoricalStorage {
 
     /// Give the memory of removed versions back, at the end of a flush.
     pub(crate) fn shrink_hot_tier(&mut self) {
-        shrink(&mut self.node_versions);
-        shrink(&mut self.edge_versions);
+        self.node_versions.shrink();
+        self.edge_versions.shrink();
     }
 
     // --- Moving back -------------------------------------------------------
@@ -619,15 +612,15 @@ impl HistoricalStorage {
         let mut nodes: FastHashMap<VersionId, ColdLink<NodeId, ()>> = FastHashMap::default();
         let mut edges: FastHashMap<VersionId, ColdLink<EdgeId, (NodeId, NodeId)>> =
             FastHashMap::default();
-        tiered.cold_storage().for_each_link(
-            |v| {
+        tiered.cold_storage().visit_links(
+            &mut |v| {
                 if !self.node_versions.contains_key(&v.id)
                     && self.node_version_heads.contains_key(&v.node_id)
                 {
                     nodes.insert(v.id, (&v).into());
                 }
             },
-            |v| {
+            &mut |v| {
                 if !self.edge_versions.contains_key(&v.id)
                     && self.edge_version_heads.contains_key(&v.edge_id)
                 {

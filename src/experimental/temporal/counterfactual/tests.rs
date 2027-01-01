@@ -151,7 +151,6 @@ fn writes_in_cold_storage_are_replayed() {
     // The cap counts the versions on disk too.
     let config = CounterfactualConfig {
         max_replay_versions: db.historical.read().hot_version_count(),
-        ..CounterfactualConfig::default()
     };
     let refused = db.counterfactual_replay("cap", ExclusionPredicate::source("nobody"), config);
     assert!(matches!(

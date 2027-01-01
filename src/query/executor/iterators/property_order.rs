@@ -1,4 +1,4 @@
-//! Scans that read an ordered property index.
+//! Scans that read a property index.
 
 use super::ResultIterator;
 use crate::core::error::Result;
@@ -28,17 +28,25 @@ fn node_with_label(current: &CurrentStorage, id: NodeId, label: InternedString) 
     current.get_node(id).ok().filter(|node| node.label == label)
 }
 
-/// The nodes of a label with a property value in a range, by ascending id.
-pub(crate) struct PropertyRangeScanIterator {
+/// Which of its nodes an [`IndexedNodesIterator`] returns.
+#[derive(Clone, Copy)]
+enum LabelCheck {
+    Any,
+    Only(InternedString),
+    /// No node ever had the label.
+    Never,
+}
+
+/// The nodes that an index led to, by ascending id.
+pub(crate) struct IndexedNodesIterator {
     current: Arc<CurrentStorage>,
-    /// `None` if no node ever had the label.
-    label: Option<InternedString>,
+    label: LabelCheck,
     ids: std::vec::IntoIter<NodeId>,
 }
 
-impl PropertyRangeScanIterator {
-    /// `None` if the index was dropped after the query was planned.
-    pub(crate) fn new(
+impl IndexedNodesIterator {
+    /// The nodes with a value in `range`. `None` if the index was dropped after the query was planned.
+    pub(crate) fn in_range(
         label: &str,
         key: &str,
         range: &ValueRange,
@@ -48,28 +56,53 @@ impl PropertyRangeScanIterator {
         Some(Self::over_ids(label, ids, current))
     }
 
-    /// A scan of some of the nodes: one chunk of a parallel scan.
+    /// The nodes that hold one of `values`. `None` if the index cannot answer
+    /// now (see [`CurrentStorage::find_nodes_by_query_in`]).
+    pub(crate) fn with_values(
+        label: &str,
+        key: &str,
+        values: &[PropertyValue],
+        current: &Arc<CurrentStorage>,
+    ) -> Option<Self> {
+        let ids = current.find_nodes_by_query_in(label, key, values)?;
+        Some(Self::over_ids(label, ids, current))
+    }
+
+    /// The nodes of `ids` that have `label`.
     pub(crate) fn over_ids(label: &str, ids: Vec<NodeId>, current: &Arc<CurrentStorage>) -> Self {
         Self {
             current: Arc::clone(current),
-            label: GLOBAL_INTERNER.get_id(label),
+            label: GLOBAL_INTERNER
+                .get_id(label)
+                .map_or(LabelCheck::Never, LabelCheck::Only),
+            ids: ids.into_iter(),
+        }
+    }
+
+    /// The nodes of `ids`, whatever their label.
+    pub(crate) fn over_any_label(ids: Vec<NodeId>, current: &Arc<CurrentStorage>) -> Self {
+        Self {
+            current: Arc::clone(current),
+            label: LabelCheck::Any,
             ids: ids.into_iter(),
         }
     }
 
     /// The nodes that the scan reads, in order.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn into_ids(self) -> Vec<NodeId> {
         self.ids.collect()
     }
 }
 
-impl ResultIterator for PropertyRangeScanIterator {
+impl ResultIterator for IndexedNodesIterator {
     fn next(&mut self) -> Option<Result<QueryRow>> {
-        let label = self.label?;
-        self.ids
-            .find_map(|id| node_with_label(&self.current, id, label))
-            .map(|node| Ok(QueryRow::from_entity(EntityResult::Node(node))))
+        let current = &self.current;
+        let node = match self.label {
+            LabelCheck::Never => None,
+            LabelCheck::Any => self.ids.find_map(|id| current.get_node(id).ok()),
+            LabelCheck::Only(label) => self.ids.find_map(|id| node_with_label(current, id, label)),
+        };
+        node.map(|node| Ok(QueryRow::from_entity(EntityResult::Node(node))))
     }
 }
 

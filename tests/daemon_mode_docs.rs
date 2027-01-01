@@ -168,16 +168,16 @@ fn daemon_guide_documents_the_embedded_fallback() {
     );
 }
 
-/// CLAUDE.md points at the guide, so the architecture summary stays in sync.
+/// AGENTS.md points at the guide, so the architecture summary stays in sync.
 #[test]
-fn claude_md_links_the_daemon_guide() {
-    let content = fs::read_to_string("CLAUDE.md").expect("read CLAUDE.md");
+fn agents_md_links_the_daemon_guide() {
+    let content = fs::read_to_string("AGENTS.md").expect("read AGENTS.md");
     assert!(
         content.contains("docs/guides/daemon-mode.md"),
-        "CLAUDE.md links the daemon-mode guide"
+        "AGENTS.md links the daemon-mode guide"
     );
     assert!(
         content.contains("ALETHEIADB_DAEMON_URL"),
-        "CLAUDE.md mentions the daemon-client env var"
+        "AGENTS.md mentions the daemon-client env var"
     );
 }

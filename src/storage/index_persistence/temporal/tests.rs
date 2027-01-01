@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::id::{NodeId, VersionId};
-use crate::core::property::PropertyMapBuilder;
+use crate::core::property::{PropertyMapBuilder, PropertyValue};
 use crate::core::temporal::{BiTemporalInterval, TimeRange};
 use crate::core::version::{NodeVersion, VersionData};
 use crate::storage::index_persistence::formats::*;
@@ -1507,4 +1507,105 @@ fn test_materialization_helpers_anchor_and_full_arms() {
         err.to_string().contains("base property not found"),
         "unexpected error: {err}"
     );
+}
+
+/// What the conversion of a delta must write: the map that the delta builds, with
+/// a vector change in place of a plain change of the same key.
+fn delta_as_a_map(delta: &PropertyDelta) -> PropertyMap {
+    let changed = delta.changed.iter().map(|(key, v)| (*key, v.clone()));
+    let vectors = delta.vector_deltas.iter().map(|(key, v)| match v {
+        crate::core::version::VectorDelta::Full(v) => (*key, PropertyValue::Vector(v.clone())),
+        crate::core::version::VectorDelta::Sparse { .. } => unreachable!("the test makes none"),
+    });
+    changed
+        .chain(vectors)
+        .fold(PropertyMapBuilder::new(), |map, (key, value)| {
+            map.insert_by_key(key, value)
+        })
+        .build()
+}
+
+proptest::proptest! {
+    /// A delta converts to the same entries, texts and ids as the map it builds.
+    #[test]
+    fn a_delta_converts_like_the_map_it_builds(
+        changed in proptest::collection::vec((0u8..90, 0u8..6, 0i64..5), 0..90),
+        vectors in proptest::collection::vec((0u8..90, 0u8..4), 0..6),
+        removed in proptest::collection::btree_set(90u8..95, 0..4),
+    ) {
+        use crate::core::GLOBAL_INTERNER;
+        use crate::core::id::EdgeId;
+
+        let key = |k: u8| GLOBAL_INTERNER.intern(format!("delta_key_{k}")).unwrap();
+        let mut delta = PropertyDelta::new();
+        for (k, kind, n) in changed {
+            let value = match kind {
+                0 => PropertyValue::Null,
+                1 => PropertyValue::Bool(n % 2 == 0),
+                2 => PropertyValue::Float(n as f64 / 4.0),
+                3 => PropertyValue::Bytes(Arc::from([n as u8, k].as_slice())),
+                4 => PropertyValue::Int(n),
+                _ => PropertyValue::from(format!("text {n}")),
+            };
+            delta.changed.insert(key(k), value);
+        }
+        for (k, n) in vectors {
+            let vector = crate::core::version::VectorDelta::Full(Arc::from([f32::from(n); 3]));
+            delta.vector_deltas.insert(key(k), vector);
+        }
+        delta.removed.extend(removed.into_iter().map(key));
+
+        let label = GLOBAL_INTERNER.intern("DeltaConversion").unwrap();
+        let temporal = BiTemporalInterval::current(1000.into());
+        let data = VersionData::Delta { delta: delta.clone() };
+        let ends = [1, 2].map(|id| NodeId::new(id).unwrap());
+        let version = |id| VersionId::new(id).unwrap();
+        let mut node =
+            NodeVersion::new_anchor(version(1), ends[0], temporal, label, PropertyMap::new());
+        node.data = data.clone();
+        let mut edge = EdgeVersion::new_anchor(
+            version(2), EdgeId::new(1).unwrap(), temporal, label, ends[0], ends[1], PropertyMap::new(),
+        );
+        edge.data = data;
+
+        let mut expected_texts = TextTable::default();
+        let expected = persist_property_map_in(&delta_as_a_map(&delta), &mut expected_texts).unwrap();
+        let expected_texts = expected_texts.into_file();
+        // A larger map is a hash table, and gives its entries in no order.
+        let ordered = expected.entries.len() <= 64;
+        let by_text = |map: &PersistedPropertyMap, texts: &[Arc<str>]| {
+            let mut entries: Vec<_> = map.entries.iter().map(|(key, value)| {
+                let text = match value {
+                    PersistedPropertyValue::String(id) => {
+                        Some(super::super::texts::text_of(texts, *id).unwrap().clone())
+                    }
+                    _ => None,
+                };
+                let value = if text.is_some() { PersistedPropertyValue::Null } else { value.clone() };
+                (*key, text, value)
+            }).collect();
+            entries.sort_by_key(|(key, ..)| *key);
+            entries
+        };
+        let removed: std::collections::BTreeSet<u32> = delta.removed.iter().map(|k| k.as_u32()).collect();
+
+        let mut node_texts = TextTable::default();
+        let node = convert_node_version_in(&node, &mut node_texts).unwrap();
+        let mut edge_texts = TextTable::default();
+        let edge = convert_edge_version_in(&edge, &mut edge_texts).unwrap();
+        for (version_type, properties, texts) in [
+            (node.version_type, node.properties, node_texts.into_file()),
+            (edge.version_type, edge.properties, edge_texts.into_file()),
+        ] {
+            if ordered {
+                proptest::prop_assert_eq!(&properties, &expected);
+                proptest::prop_assert_eq!(&texts, &expected_texts);
+            }
+            proptest::prop_assert_eq!(by_text(&properties, &texts), by_text(&expected, &expected_texts));
+            let PersistedVersionType::Delta { removed_keys, .. } = version_type else {
+                panic!("a delta converts to a delta");
+            };
+            proptest::prop_assert_eq!(removed_keys.into_iter().collect::<std::collections::BTreeSet<_>>(), removed.clone());
+        }
+    }
 }

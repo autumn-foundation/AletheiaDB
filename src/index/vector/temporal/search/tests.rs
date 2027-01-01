@@ -91,6 +91,21 @@ fn anchor_and_changes_give_the_new_state() {
 }
 
 #[test]
+fn anchor_search_accepts_max_k() {
+    let config = HnswConfig::new(3, DistanceMetric::Cosine);
+    let searcher = Searcher::Hnsw {
+        anchor: Arc::new(build_hnsw(&config, &sample()).unwrap()),
+        added: None,
+        shadowed: Arc::new([id(2)].into_iter().collect()),
+    };
+    let hits = searcher
+        .search(&config, &[1.0, 0.0, 0.0], usize::MAX)
+        .unwrap();
+    let ids: Vec<u64> = hits.iter().map(|(n, _)| n.as_u64()).collect();
+    assert_eq!(ids, vec![1, 5, 3, 4]);
+}
+
+#[test]
 fn cache_is_lru_and_bounded() {
     let mut cache = SearchCache::new(2);
     let value = || CacheValue::Searcher(Arc::new(Searcher::Exact(Arc::new(VectorMap::default()))));

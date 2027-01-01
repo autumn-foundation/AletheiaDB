@@ -119,11 +119,11 @@ fn insert_opt(args: &mut Map<String, Value>, key: &str, val: Option<Value>) {
     mcp
 )]
 pub async fn enable_vector_index(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<EnableVectorIndexRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.enable_vector_index(req))
 }
 
@@ -142,11 +142,11 @@ pub async fn enable_vector_index(
     mcp
 )]
 pub async fn enable_property_index(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<EnablePropertyIndexRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.enable_property_index(req))
 }
 
@@ -159,11 +159,11 @@ pub async fn enable_property_index(
     mcp
 )]
 pub async fn drop_property_index(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<DropPropertyIndexRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.drop_property_index(req))
 }
 
@@ -199,11 +199,11 @@ pub async fn list_property_indexes(
     mcp
 )]
 pub async fn enable_unique_constraint(
-    _auth: Authorized<WriteClass>,
+    auth: Authorized<WriteClass>,
     state: ServerState,
     Json(req): Json<EnableUniqueConstraintRequest>,
 ) -> Json<Value> {
-    let server = state.mcp_server();
+    let server = state.mcp_server_for(&auth);
     tool_json(server.enable_unique_constraint(req))
 }
 

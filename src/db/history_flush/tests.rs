@@ -342,3 +342,56 @@ fn a_backup_has_the_whole_vector_of_each_version() {
         assert_eq!(history(&copy), history(&db));
     }
 }
+
+#[test]
+fn history_in_a_redb_file_moves_to_sorted_files_at_the_open() {
+    use crate::storage::cold_store::open::sorted_dir;
+    use crate::storage::redb_cold_storage::RedbColdStorage;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (node, before) = {
+        let db = database(&dir);
+        let node = node_with_versions(&db, 40);
+        db.flush_history().unwrap();
+        db.persist_indexes().unwrap();
+        (node, db.get_node_history(node).unwrap())
+    };
+
+    // Put the history back into a redb file, as a build before ADR-0094 has it.
+    let path = durable_config_with_cold_path(&dir);
+    {
+        let sorted = crate::storage::cold_store::open::open_cold_store(&path, None, false).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let redb = RedbColdStorage::with_default_config(&path).unwrap();
+        let copy = sorted.visit_node_versions(&mut |version| redb.store_node_version(&version));
+        copy.unwrap();
+        assert_eq!(redb.stats().node_versions_stored, 39);
+    }
+    std::fs::remove_dir_all(sorted_dir(&path)).unwrap();
+
+    for _ in 0..2 {
+        let db = database(&dir);
+        assert!(sorted_dir(&path).is_dir());
+        assert_eq!(versions_in_memory(&db), 1);
+        let after = db.get_node_history(node).unwrap();
+        assert_eq!(format!("{after:?}"), format!("{before:?}"));
+    }
+}
+
+fn durable_config_with_cold_path(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let mut config = durable_config_for_data_dir(dir.path());
+    config.historical.enable_cold_storage_in(dir.path());
+    config.historical.cold_storage_path.unwrap()
+}
+
+#[test]
+fn a_long_flush_leaves_few_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = database(&dir);
+    node_with_versions(&db, 400);
+    // 40 batches, and each one is a file.
+    db.flush_history().unwrap();
+    let sorted = crate::storage::cold_store::open::sorted_dir(&durable_config_with_cold_path(&dir));
+    let files = std::fs::read_dir(sorted).unwrap().count();
+    assert!(files < 15, "{files} files");
+}

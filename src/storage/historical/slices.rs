@@ -264,7 +264,7 @@ impl HistoricalStorage {
     /// not its entity's head.
     pub(super) fn rebuild_open_slices(&mut self) {
         self.node_open_slices.clear();
-        for (vid, v) in &self.node_versions {
+        for (vid, v) in self.node_versions.iter() {
             if is_open_slice(&v.temporal) && self.node_version_heads.get(&v.node_id) != Some(vid) {
                 self.node_open_slices
                     .entry(v.node_id)
@@ -273,7 +273,7 @@ impl HistoricalStorage {
             }
         }
         self.edge_open_slices.clear();
-        for (vid, v) in &self.edge_versions {
+        for (vid, v) in self.edge_versions.iter() {
             if is_open_slice(&v.temporal) && self.edge_version_heads.get(&v.edge_id) != Some(vid) {
                 self.edge_open_slices
                     .entry(v.edge_id)

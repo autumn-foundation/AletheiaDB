@@ -20,8 +20,11 @@ use crate::db::AletheiaDB;
 use crate::encryption::EncryptionManager;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::config::EncryptionConfig;
+use crate::encryption::factory::Algorithm;
 use crate::index::temporal::{TemporalIndexConfig, TemporalIndexes};
 use crate::query::planner::Statistics;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::cold_store::open::{ColdKeys, open_cold_store};
 use crate::storage::current::CurrentStorage;
 use crate::storage::dir_lock::DirLock;
 use crate::storage::historical::HistoricalStorage;
@@ -29,8 +32,6 @@ use crate::storage::index_persistence::IndexPersistenceManager;
 use crate::storage::index_persistence::tracker::PersistenceTracker;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::index_persistence::worker::spawn_background_persistence_thread;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::tiered_storage::{TieredStorage, TieredStorageConfig};
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
@@ -163,6 +164,9 @@ pub(super) fn apply_encryption_authority(config: &mut AletheiaDBConfig) -> Resul
     if let Some(pinned) = authority.algorithm {
         config.encryption.algorithm = pinned;
     }
+    // Before the key version is read: a leftover ledger names an older one.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::db::rotation::remove_finished_ledger(&config.persistence.data_dir)?;
     Ok(())
 }
 
@@ -234,19 +238,57 @@ pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<Re
     }
 }
 
+/// Where the index files are, when index persistence is on.
+#[cfg(not(target_arch = "wasm32"))]
+fn indexes_dir(config: &AletheiaDBConfig) -> Option<PathBuf> {
+    config
+        .persistence
+        .enabled
+        .then(|| config.persistence.data_dir.join("indexes"))
+}
+
+/// The algorithm that the files of `config` were written with, when the
+/// configured one is `Auto` (Issue #4272).
+fn algorithm_for_files(
+    config: &AletheiaDBConfig,
+    wal_cipher: &dyn Fn(Algorithm) -> Arc<dyn Cipher>,
+) -> Algorithm {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::db::encryption_probe::choose_algorithm(
+        config.encryption.algorithm,
+        &config.wal.wal_dir,
+        indexes_dir(config).as_deref(),
+        wal_cipher,
+    );
+    // The ephemeral wasm profile has no files.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = wal_cipher;
+        config.encryption.algorithm
+    }
+}
+
 impl AtRestKeys {
     /// Builds the encryption manager and the at-rest key settings.
     ///
     /// The key version comes from durable state (index `AEIX` headers, WAL
     /// segment headers, a pending rotation ledger) before the WAL is built, so
     /// that all keyrings start at the same version (Issue #488).
-    pub(super) fn build(config: &AletheiaDBConfig) -> Result<Self> {
+    ///
+    /// This also puts a concrete algorithm in `config` in place of `Auto`, and
+    /// refuses a key that cannot read the files (Issue #4272).
+    pub(super) fn build(config: &mut AletheiaDBConfig) -> Result<Self> {
         let manager = if config.encryption.enabled {
-            let manager = EncryptionManager::from_config(&config.encryption).map_err(
-                |e| -> crate::core::error::Error {
-                    crate::core::error::StorageError::KeyProvider(e.to_string()).into()
-                },
-            )?;
+            let mut algorithm = config.encryption.algorithm;
+            let manager =
+                EncryptionManager::from_config_choosing(&config.encryption, |wal_cipher| {
+                    algorithm = algorithm_for_files(config, wal_cipher);
+                    algorithm
+                })
+                .map_err(|e| -> crate::core::error::Error {
+                    StorageError::KeyProvider(e.to_string()).into()
+                })?;
+            config.encryption.algorithm = algorithm;
             Some(Arc::new(manager))
         } else {
             None
@@ -255,15 +297,24 @@ impl AtRestKeys {
         let wal_cipher = manager.as_ref().map(|mgr| Arc::clone(mgr.wal_cipher()));
 
         #[cfg(not(target_arch = "wasm32"))]
-        let provisioned_key_version = if config.encryption.enabled && config.persistence.enabled {
-            Some(crate::db::rotation::resolve_provisioned_key_version(
-                &config.persistence.data_dir.join("indexes"),
-                &config.wal.wal_dir,
-                &config.persistence.data_dir,
-            )?)
-        } else {
-            None
-        };
+        let provisioned_key_version =
+            if let (Some(manager), Some(indexes_dir)) = (&manager, indexes_dir(config)) {
+                let key_version = crate::db::rotation::resolve_provisioned_key_version(
+                    &indexes_dir,
+                    &config.wal.wal_dir,
+                    &config.persistence.data_dir,
+                )?;
+                crate::db::encryption_probe::check_key(
+                    &config.wal.wal_dir,
+                    &indexes_dir,
+                    key_version,
+                    manager.wal_cipher(),
+                    manager.index_cipher(),
+                )?;
+                Some(key_version)
+            } else {
+                None
+            };
         // The ephemeral wasm profile has no durable key-version state.
         #[cfg(target_arch = "wasm32")]
         let provisioned_key_version: Option<u32> = None;
@@ -423,18 +474,22 @@ pub(super) fn open_wal(
     })?;
 
     // Issue #3420: seed the allocator past every durable LSN before any write.
-    // The read does not see encrypted segments, so with a cipher use the
-    // cipher-aware directory scan (#3430). Without one, use the max LSN of the
-    // read, which includes the entries that it released.
+    // The max LSN of the read includes the entries that it released. With a
+    // cipher, also scan the directory (#3430). The scan knows one key only, so
+    // during a key rotation it can miss the segments that the read decrypts.
     let max_lsn = if keys.wal_cipher.is_some() {
         crate::storage::wal::segment_reader::max_lsn_in_dir(
             wal.wal_dir(),
             keys.wal_cipher.as_ref(),
         )?
+        .max(max_read_lsn)
     } else {
         max_read_lsn
     };
     seed_lsn_allocator_from_max(&wal, max_lsn);
+    if let Some(manager) = &persistence.manager {
+        manager.shrink_after_saves(wal.flush_coordinator());
+    }
     Ok((
         wal,
         StartupEntries {
@@ -611,7 +666,7 @@ pub(super) fn assemble(
         persistence_thread_stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         persistence_thread_handle: None,
         encryption_manager: keys.manager.clone(),
-        encryption_config: keys.stored_config.clone(),
+        encryption_config: keys.stored_config.clone().map(RwLock::new),
         // Kept also when encryption is off, so `enable_encryption` pins the
         // configured algorithm (Issue #3616 PR3).
         configured_encryption_algorithm: config.encryption.algorithm,
@@ -705,12 +760,24 @@ impl AletheiaDB {
         if let Some(manager) = &persistence.manager
             && config.persistence.load_on_startup
         {
-            self.load_snapshot_and_replay_tail(manager, persistence.tracker.as_ref(), entries)
+            self.load_snapshot_and_replay_tail(
+                manager,
+                persistence.tracker.as_ref(),
+                entries,
+                config.persistence.incremental_saves,
+            )
         } else if persistence.manager.is_none() {
             // WAL only: replay from LSN 0. The replay loop also restores the
             // constraint declarations.
             self.replay_startup_entries(entries.entries)
         } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(manager) = &persistence.manager {
+                self.wal
+                    .flush_coordinator()
+                    .refuse_older_builds(!manager.has_index_files())?;
+                manager.skip_sorted_files();
+            }
             Ok(())
         }
     }
@@ -722,13 +789,18 @@ impl AletheiaDB {
         manager: &Arc<IndexPersistenceManager>,
         tracker: Option<&Arc<PersistenceTracker>>,
         entries: StartupEntries,
+        incremental_saves: bool,
     ) -> Result<()> {
         let StartupEntries {
             mut entries,
             complete_from,
         } = entries;
+        #[cfg(target_arch = "wasm32")]
+        let _ = incremental_saves;
         #[cfg(not(target_arch = "wasm32"))]
-        let loaded_lsn = crate::storage::index_persistence::operations::load_indexes_startup(
+        let fresh = !manager.has_index_files();
+        #[cfg(not(target_arch = "wasm32"))]
+        let loaded = crate::storage::index_persistence::operations::load_indexes_startup(
             manager,
             &self.current,
             &self.historical,
@@ -736,6 +808,8 @@ impl AletheiaDB {
             &self.edge_id_gen,
             &self.version_id_gen,
         )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let loaded_lsn = loaded.map(|snapshot| snapshot.lsn);
         // The ephemeral wasm profile has no persisted indexes.
         #[cfg(target_arch = "wasm32")]
         let loaded_lsn: Option<u64> = {
@@ -745,6 +819,32 @@ impl AletheiaDB {
 
         if let Some(lsn) = loaded_lsn {
             self.apply_manifest_lsn(lsn, tracker);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(snapshot), Some(tracker)) = (loaded, tracker)
+            && snapshot.complete
+        {
+            // With no write after this, a save has nothing to do.
+            let history = self.historical.read();
+            tracker.set_saved_versions(
+                history.get_node_versions().len(),
+                history.get_edge_versions().len(),
+            );
+            tracker.loaded_all_at(snapshot.lsn);
+        }
+        // Before the replay, so that a save finds what the replay changes.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !crate::db::rotation::rotation_state_present(manager)? {
+            // The log is readable, and no index file has changed yet.
+            self.wal.flush_coordinator().refuse_older_builds(fresh)?;
+            // A pending key rotation knows only the full files.
+            manager.settle_layout(
+                incremental_saves,
+                &self.current,
+                &self.historical,
+                loaded,
+                fresh,
+            )?;
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.historical
@@ -777,8 +877,8 @@ impl AletheiaDB {
         self.replay_with_constraints(entries, replicated.as_ref())
     }
 
-    /// Applies a loaded manifest LSN: the LSN floor, the replication resume
-    /// point, and the tracker start.
+    /// Applies a loaded manifest LSN: the LSN floor, the WAL segments that the
+    /// log can delete, the replication resume point, and the tracker start.
     fn apply_manifest_lsn(&self, lsn: u64, tracker: Option<&Arc<PersistenceTracker>>) {
         // Issue #3420: the manifest holds the next LSN to allocate. It is a
         // second floor, for a WAL truncated below the manifest LSN.
@@ -786,6 +886,10 @@ impl AletheiaDB {
         if manifest_floor > self.wal.current_lsn() {
             self.wal.set_next_lsn(manifest_floor);
         }
+        self.wal
+            .flush_coordinator()
+            .snapshot_lsn()
+            .set(manifest_floor);
         // Issue #3355 (Slice B): a replica resumes streaming from here.
         #[cfg(not(target_arch = "wasm32"))]
         self.startup_manifest_lsn
@@ -940,6 +1044,7 @@ impl AletheiaDB {
             config.persistence.policies.clone(),
             Arc::clone(&self.persistence_thread_stopped),
             Arc::clone(&self.in_flight),
+            Arc::clone(&self.current_timestamp),
         );
         self.persistence_thread_handle = Some(handle);
     }
@@ -971,16 +1076,16 @@ impl AletheiaDB {
             self.fail_if_pending_enable_cold_without_tier()?;
             return self.fail_if_pending_disable_cold_without_tier();
         };
-        let cold = build_cold_store(cold_path, keys, resume)?;
+        let mut cold_keys = cold_keys(keys, resume);
+        let mut key_change = resume.enable.is_some() || resume.disable.is_some();
         if let Some(manager) = manager
             && config.encryption.enabled
+            && let Some(cold_keys) = &mut cold_keys
         {
-            crate::db::rotation::install_pending_cold_generation(
-                manager,
-                &config.encryption,
-                &cold,
-            )?;
+            cold_keys.next = crate::db::rotation::pending_cold_key(manager, &config.encryption)?;
+            key_change |= cold_keys.next.is_some();
         }
+        let cold = open_cold_store(cold_path, cold_keys.as_ref(), key_change)?;
         // The cold tier can hold ids that the snapshot and the WAL do not: a
         // flush can be newer than the snapshot. A new version must not get one.
         if let Some(highest) = cold.highest_version_sequence()? {
@@ -988,7 +1093,7 @@ impl AletheiaDB {
         }
         self.historical
             .write()
-            .set_tiered_storage(Arc::new(TieredStorage::new(
+            .set_tiered_storage(Arc::new(TieredStorage::over(
                 TieredStorageConfig::default(),
                 cold,
             )));
@@ -1009,6 +1114,13 @@ impl AletheiaDB {
         manager: Option<&Arc<IndexPersistenceManager>>,
     ) -> Result<()> {
         let Some(tiered) = self.historical.read().tiered_storage_arc() else {
+            // This open has no cold tier to finish, but the cold layer of the
+            // rotation can be done already.
+            if let Some(manager) = manager
+                && config.encryption.enabled
+            {
+                crate::db::rotation::finish_rotation_if_settled(manager, &config.encryption)?;
+            }
             return Ok(());
         };
 
@@ -1196,41 +1308,30 @@ impl AletheiaDB {
     }
 }
 
-/// Page cache of the cold tier file. The default of redb is 1 GB, which would
-/// give back the memory that a flush saves. The warm cache holds the decoded
-/// versions, so the pages need little.
-#[cfg(not(target_arch = "wasm32"))]
-const COLD_PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-
-/// Builds the redb cold store under the right cipher.
+/// The keys to open the cold store with.
 ///
 /// - Encryption on: the manager's cold cipher, at the provisioned key version
 ///   (Issue #3617 PR3).
-/// - Enable pending: the enable cold DEK, so the resume wrap pass output reads
-///   back in this open (Issue #3616 PR3).
+/// - Enable pending: the enable cold DEK, so the resumed encrypt pass can read
+///   what the first one wrote (Issue #3616 PR3).
 /// - Disable pending: the decrypt cold DEK at the recorded version, so the
-///   resume unwrap pass can decrypt (Issue #3616 PR4).
-/// - Else: plaintext.
+///   resumed decrypt pass can read (Issue #3616 PR4).
+/// - Else: `None`, for plaintext.
 #[cfg(not(target_arch = "wasm32"))]
-fn build_cold_store(
-    path: &Path,
-    keys: &AtRestKeys,
-    resume: &ResumeCiphers,
-) -> Result<Arc<RedbColdStorage>> {
-    let config = RedbConfig::new().cache_size_bytes(COLD_PAGE_CACHE_BYTES);
-    let cold = RedbColdStorage::new(path, config)?;
-    let cold = if let Some(ref mgr) = keys.manager {
-        let cipher = Arc::clone(mgr.cold_cipher());
-        match keys.provisioned_key_version {
-            Some(v) => cold.with_cipher_versioned(cipher, v),
-            None => cold.with_cipher(cipher),
-        }
+fn cold_keys(keys: &AtRestKeys, resume: &ResumeCiphers) -> Option<ColdKeys> {
+    let current = if let Some(ref mgr) = keys.manager {
+        let version = keys
+            .provisioned_key_version
+            .unwrap_or(crate::db::rotation::ENABLE_KEY_VERSION);
+        (Arc::clone(mgr.cold_cipher()), version)
     } else if let Some(ref e) = resume.enable {
-        cold.with_cipher_versioned(Arc::clone(&e.cold), crate::db::rotation::ENABLE_KEY_VERSION)
-    } else if let Some(ref d) = resume.disable {
-        cold.with_cipher_versioned(Arc::clone(&d.cold), d.version)
+        (Arc::clone(&e.cold), crate::db::rotation::ENABLE_KEY_VERSION)
     } else {
-        cold
+        let d = resume.disable.as_ref()?;
+        (Arc::clone(&d.cold), d.version)
     };
-    Ok(Arc::new(cold))
+    Some(ColdKeys {
+        current,
+        next: None,
+    })
 }

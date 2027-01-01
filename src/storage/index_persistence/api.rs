@@ -55,6 +55,17 @@ pub struct PersistenceConfig {
     /// [`policies`](Self::policies) while the database is open, and
     /// [`persist_indexes`](crate::AletheiaDB::persist_indexes) still writes.
     pub persist_on_shutdown: bool,
+    /// Whether a save writes only what changed. Defaults to `false`.
+    ///
+    /// A full save rewrites the graph and history files, which takes seconds
+    /// for a million records. With this on, a save adds one small sorted file,
+    /// and the background worker merges the files.
+    ///
+    /// It is read at `open()`. The first open after a change, either way, writes
+    /// all records once in the other layout. Before you go back to a version
+    /// of AletheiaDB without this setting, turn it off and open once: such a
+    /// version warns, and opens with only what the log still has. Vector index files are still written in full.
+    pub incremental_saves: bool,
     /// Maximum number of unique strings the process-global interner may hold.
     ///
     /// There is no limit by default
@@ -114,6 +125,7 @@ impl Default for PersistenceConfig {
             load_on_startup: true,
             use_mmap: true,
             persist_on_shutdown: true,
+            incremental_saves: false,
             max_interned_strings: Self::DEFAULT_MAX_INTERNED_STRINGS,
         }
     }

@@ -396,6 +396,8 @@ impl CostModel {
             // evaluation on non-matching nodes at the storage level
             PhysicalOp::PropertyScan { estimated_rows, .. }
             | PhysicalOp::PropertyRangeScan { estimated_rows, .. }
+            | PhysicalOp::PropertyValuesScan { estimated_rows, .. }
+            | PhysicalOp::PatternEndScan { estimated_rows, .. }
             | PhysicalOp::PropertyOrderScan { estimated_rows, .. } => {
                 self.estimate_node_lookup(*estimated_rows)
             }
@@ -415,6 +417,10 @@ impl CostModel {
             // over the current node population.
             PhysicalOp::TemporalNodeScan { .. } | PhysicalOp::TemporalNodeRangeScan { .. } => {
                 self.estimate_temporal_lookup(stats.node_count().max(1), true, stats)
+            }
+
+            PhysicalOp::TemporalEdgeScan { .. } => {
+                self.estimate_temporal_lookup(stats.edge_count().max(1), false, stats)
             }
 
             PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
@@ -531,12 +537,15 @@ impl CostModel {
             PhysicalOp::EdgeScan { estimated_rows, .. } => *estimated_rows,
             PhysicalOp::PropertyScan { estimated_rows, .. }
             | PhysicalOp::PropertyRangeScan { estimated_rows, .. }
+            | PhysicalOp::PropertyValuesScan { estimated_rows, .. }
+            | PhysicalOp::PatternEndScan { estimated_rows, .. }
             | PhysicalOp::PropertyOrderScan { estimated_rows, .. } => *estimated_rows,
             PhysicalOp::HnswSearch { k, .. } => *k,
             PhysicalOp::TemporalNodeLookup { node_ids, .. } => node_ids.len(),
             // Temporal label scans reconstruct historical candidates; a range
             // scan can emit several rows per node, so nudge its estimate up.
             PhysicalOp::TemporalNodeScan { .. } => stats.node_count(),
+            PhysicalOp::TemporalEdgeScan { .. } => stats.edge_count(),
             PhysicalOp::TemporalNodeRangeScan { .. } => stats.node_count().saturating_mul(2),
             PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
                 node_ids.len().saturating_mul(2)

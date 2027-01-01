@@ -45,11 +45,18 @@
 //! (deregister); in the persistence path it is taken while `historical`/
 //! `snapshot_lock` are held. Because it is never held across another
 //! acquisition, it cannot participate in a deadlock cycle and needs no fixed
-//! position in the CLAUDE.md lock order beyond "leaf, acquired last".
+//! position in the AGENTS.md lock order beyond "leaf, acquired last".
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::commit_clock::CommitClock;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::error::{Result, StorageError};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 
 /// Tracks the base LSNs of commits that are durable but not yet applied.
 ///
@@ -60,7 +67,7 @@ pub(crate) struct InFlightLsns {
     /// (LSN allocation is monotonic and a commit registers exactly once), so a
     /// plain ordered set suffices and gives O(log n) min via `iter().next()`.
     ///
-    /// NOTE: raw `u64` rather than the `LSN` newtype (CLAUDE.md prefers the
+    /// NOTE: raw `u64` rather than the `LSN` newtype (AGENTS.md prefers the
     /// newtype) because every call site — the commit path and `persist_indexes`
     /// — works in raw `u64` LSN values; wrapping here would ripple `LSN`
     /// wrap/unwrap into several call sites for no safety gain in this leaf type.
@@ -107,6 +114,28 @@ impl InFlightLsns {
             .lock()
             .ok()
             .and_then(|set| set.iter().next().copied())
+    }
+
+    /// The LSN below which every write is in memory: the manifest LSN of a
+    /// snapshot that is taken after this call.
+    ///
+    /// The commit lock makes the WAL frontier and the in-flight set agree. A
+    /// commit gets its LSNs and registers them while it holds that lock.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the commit lock is poisoned.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn applied_watermark(
+        &self,
+        clock: &CommitClock,
+        wal: &ConcurrentWalSystem,
+    ) -> Result<u64> {
+        let _commits = clock.lock().map_err(|_| StorageError::InconsistentState {
+            reason: "current_timestamp lock poisoned while saving the indexes".to_string(),
+        })?;
+        let frontier = wal.current_lsn().0;
+        Ok(self.min().unwrap_or(frontier))
     }
 
     /// Set the divergence fence for the aborted frame at `begin_lsn`

@@ -65,8 +65,12 @@ fn node(version: u64, tx_start: i64, anchor: bool) -> NodeVersion {
     delta
 }
 
-fn versions(list: Vec<NodeVersion>) -> FastHashMap<VersionId, NodeVersion> {
-    list.into_iter().map(|v| (v.id, v)).collect()
+fn versions(list: Vec<NodeVersion>) -> VersionMap<NodeVersion> {
+    let mut map = VersionMap::default();
+    for version in list {
+        map.insert(version.version_id(), version);
+    }
+    map
 }
 
 #[test]
@@ -238,7 +242,7 @@ fn supersede_leaves_closed_prev_unchanged() {
 }
 
 struct Tables {
-    versions: FastHashMap<VersionId, NodeVersion>,
+    versions: VersionMap<NodeVersion>,
     heads: FastHashMap<NodeId, VersionId>,
     counts: FastHashMap<NodeId, usize>,
     structural: FastHashMap<NodeId, usize>,
@@ -251,7 +255,7 @@ struct Tables {
 impl Tables {
     fn new() -> Self {
         Self {
-            versions: FastHashMap::default(),
+            versions: VersionMap::default(),
             heads: FastHashMap::default(),
             counts: FastHashMap::default(),
             structural: FastHashMap::default(),
@@ -366,7 +370,7 @@ fn follow_next_stops_at_a_missing_link() {
 
 /// Versions 0, 1, 2 and 9 of one entity. 9, 1 and 2 are from one transaction,
 /// in that chain order, and 9 has the highest id.
-fn same_transaction_chain() -> FastHashMap<VersionId, NodeVersion> {
+fn same_transaction_chain() -> VersionMap<NodeVersion> {
     let mut list = vec![
         node(0, 10, true),
         node(9, 20, true),
@@ -380,7 +384,7 @@ fn same_transaction_chain() -> FastHashMap<VersionId, NodeVersion> {
     versions(list)
 }
 
-fn rebuilt_head(mut map: FastHashMap<VersionId, NodeVersion>) -> VersionId {
+fn rebuilt_head(mut map: VersionMap<NodeVersion>) -> VersionId {
     let (mut heads, mut since) = (FastHashMap::default(), FastHashMap::default());
     let ids = map.keys().copied().collect();
     rebuild_chain(&mut map, &mut heads, &mut since, 7u64, ids);

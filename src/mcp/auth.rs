@@ -255,6 +255,8 @@ pub(crate) enum SessionAuth {
         store: Arc<AuthStore>,
         credential: Option<SecretString>,
     },
+    /// The transport already verified the caller's key for this one request.
+    Verified(Principal),
 }
 
 impl From<McpAuthConfig> for SessionAuth {
@@ -299,6 +301,7 @@ impl SessionAuth {
     fn authenticate(&self) -> Result<Option<Principal>, McpError> {
         match self {
             SessionAuth::Anonymous => Ok(None),
+            SessionAuth::Verified(principal) => Ok(Some(principal.clone())),
             SessionAuth::Required { store, credential } => credential
                 .as_ref()
                 .and_then(|c| store.verify(c.expose()))

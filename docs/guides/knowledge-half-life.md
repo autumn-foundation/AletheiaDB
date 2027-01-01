@@ -1,7 +1,7 @@
 # Knowledge Half-Life Analytics
 
 > **Experimental feature.** Gated on the `semantic-temporal` cohort flag
-> (`aletheiadb = { version = "0.6", features = ["semantic-temporal"] }`).
+> (`aletheiadb = { version = "0.7", features = ["semantic-temporal"] }`).
 > APIs in this cohort are still evolving.
 
 ## What it is
@@ -33,9 +33,15 @@ These read-only products fall out of that one measurement:
 - **Volatility shifts** (`volatility_shift`) — whether facts change faster, or
   slower, since a date. See
   [below](#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
+- **Surprising changes** (`surprising_changes`) — which values changed since a
+  moment, and sooner than values of their kind do. See
+  [below](#surprising-changes-what-changed-that-i-should-not-just-believe).
 - **Loose ends** (`loose_ends`) — which facts stayed as they were when a fact that
   usually changes with them did. See
   [below](#loose-ends-which-facts-should-have-changed-with-this-one).
+- **Knock-ons** (`knock_ons`) — the same across an edge: which linked records stayed
+  as they were when a node changed. See
+  [below](#knock-ons-which-linked-records-should-have-changed-too).
 
 It is a **pure read** over already-stored history: no writes, no storage-format
 change. Its result is fully determined by `(cohort, options, as-of transaction
@@ -83,17 +89,17 @@ let options = HalfLifeOptions::new()
 
 // Cohort volatility: how long does a Person.email survive?
 let stats = db.knowledge_half_life(
-    Cohort::node_property("Person", "email"),
+    Cohort::NodeProperty { label: "Person".into(), key: "email".into() },
     &options,
 )?;
-println!("half-life = {:?}", stats.half_life());
+println!("half-life = {:?}", stats.half_life);
 
 // One fact's freshness relative to its cohort
 let freshness = db.fact_freshness(EntityId::Node(node_id), &options)?;
 
 // Operator worklist: facts older than 3 half-lives
 let page = db.staleness_inventory(
-    Cohort::node_property("Person", "email"),
+    Cohort::NodeProperty { label: "Person".into(), key: "email".into() },
     StalenessThreshold::HalfLives(3.0),
     /* offset */ 0,
     /* limit */ 50,
@@ -108,6 +114,37 @@ let page = db.staleness_inventory(
 
 Errors follow the structured code contract: `INVALID_ARGUMENT` for a `limit` of
 0 or a non-finite / negative `HalfLives` threshold.
+
+## Whose history counts: namespaces
+
+Several agents can share one database, each in its own [namespace](namespaces-guide.md).
+By default every read on this page pools all of them. Set a scope to keep an agent to
+what it may see:
+
+```rust
+use aletheiadb::core::namespace::{Namespace, NamespaceScope};
+use aletheiadb::experimental::temporal::half_life::HalfLifeOptions;
+
+let scope = NamespaceScope::list(vec![
+    Namespace::new("shared")?,
+    Namespace::new("agent:planner")?,
+])?;
+let options = HalfLifeOptions::new().with_scope(scope);
+```
+
+The options go into every query, so one line covers all nine reads. The answer is the
+one of a database that holds nothing else:
+
+- Records out of scope are not listed, and **nothing is learned from them**. If another
+  agent's `email` changes daily, that does not make yours look stale.
+- They do not use up `max_entities` either.
+- `fact_freshness` answers `NOT_FOUND` for a fact out of scope, as for one that does not
+  exist. `for_entity` and `for_changed` list nothing for one.
+- An edge is in scope by its own namespace. `knock_ons` also needs both of its ends in
+  scope.
+- A deleted record still counts in the namespace it had.
+
+Unlike the scoped graph reads, the default is every namespace, not `default`.
 
 ## Recheck schedule: which facts should I check again, and when?
 
@@ -149,7 +186,7 @@ that age to tell.
 - `schedule.stats` can differ from `knowledge_half_life` for the same cohort. See
   the [design plan](../plans/2026-12-25-recheck-schedule.md#differences-from-knowledge_half_life).
 
-It reads across namespaces and costs as much as a cold `knowledge_half_life`.
+It costs as much as a cold `knowledge_half_life`.
 
 ## Nowcast: how much of last week have I not heard about yet?
 
@@ -183,7 +220,7 @@ if let Some(e) = &week.estimate {
 - It assumes that facts keep arriving as late as they used to. The limits are in the
   [design plan](../plans/2026-12-26-nowcast.md#limits).
 
-It reads across namespaces and costs as much as a cold `knowledge_half_life`.
+It costs as much as a cold `knowledge_half_life`.
 
 ## Volatility shift: is this kind of fact changing faster than it used to?
 
@@ -221,8 +258,45 @@ if shift.verdict == ShiftVerdict::Faster {
 - A fact counts from when it was recorded, not from the `valid_from` it was given. A
   history loaded in one import says nothing about the time before the import.
 
-It reads across namespaces and costs as much as a cold `knowledge_half_life`. The
+It costs as much as a cold `knowledge_half_life`. The
 rules and limits are in the [design plan](../plans/2026-12-27-volatility-shift.md).
+
+## Surprising changes: what changed that I should not just believe?
+
+An agent comes back after a week and 300 facts are different. Most changes are what one
+would expect. But Ann's employer changed three days after the last time, and employers
+last for years. Either that is real news, or one of the two writes is wrong. Surprising
+changes finds those:
+
+```rust
+use aletheiadb::experimental::temporal::half_life::{Cohort, SurpriseQuery};
+
+let query = SurpriseQuery::new(Cohort::NodeLabel("Person".into()), last_session);
+let news = db.surprising_changes(&query)?;
+println!("{} of {} changes are surprising", news.surprising, news.changes);
+for s in &news.items {
+    // s.property: "employer"; s.lasted: 3 days; s.chance: 0.004
+    // s.stated_by, s.changed_by: the two writes to look at
+}
+```
+
+- Each property is judged by its own past. `chance` is how likely a value of that
+  property is to be replaced so soon, or sooner. A mood that changes daily is never
+  listed for changing today.
+- Only what was on record at `since` is used to judge, so a bulk edit that replaces
+  everything early cannot make itself look normal.
+- **Some ordinary changes are listed too**, about `max_chance` of them (5% by default).
+  If `surprising` is not clearly more than that share of `changes`, nothing unusual
+  happened.
+- `unjudged` counts the changes at an age that too few earlier values (`min_events`, 20 by
+  default) were watched to. In a young store that is most of them.
+- A correction is not a change, if it is written with the `valid_from` of the value it
+  corrects. Nor is a value that went because its node or edge was deleted.
+- It says which changes came early, not which are wrong. To see who made the two writes,
+  read their provenance.
+
+It reads each property on its own, like loose ends. The rules and limits are in the
+[design plan](../plans/2027-01-01-surprising-changes.md).
 
 ## Loose ends: which facts should have changed with this one?
 
@@ -257,14 +331,49 @@ for end in db.loose_ends(&query)?.items {
 - It learns from what was recorded. If nobody ever updates the email, there is no pair
   to find.
 
-It reads across namespaces. It rebuilds the history of the whole cohort, also for one
+It rebuilds the history of the whole cohort, also for one
 entity: 10,000 nodes with 20 properties and 5 updates each took 0.7 seconds, against 0.1
 for `knowledge_half_life`. The rules and limits are in the
 [design plan](../plans/2026-12-28-loose-ends.md).
 
+## Knock-ons: which linked records should have changed too?
+
+Acme moves to Berlin. The people who work there still have an office in Munich, and
+nothing on their own records changed. When other companies moved, the offices of their
+people moved with them. Knock-ons learns such pairs across an edge type and lists the
+records that were left behind:
+
+```rust
+use aletheiadb::experimental::temporal::half_life::KnockOnQuery;
+
+let query = KnockOnQuery::new("Company", "WORKS_AT", "Person").for_changed(acme);
+for left in db.knock_ons(&query)?.items {
+    // left.node: Ann; left.property: "office"
+    // left.cause: Acme; left.because: "city"; left.share: 0.9
+}
+```
+
+- Leave out `for_changed` to list what every company left behind, latest change first.
+- Only nodes that were linked before the change and still are count. So **end the edge
+  when the relation ends** (`retract_edge`), or people who left are listed too.
+- `pairs` holds what was learned. By default a pair needs 20 changes of the cause, 80% of
+  the linked records following within 30 days, and twice the share that any other moment
+  has (`background`). Each change counts once: a company of a thousand people that moved
+  once is one change.
+- If both ends have the same label (`Person` `REPORTS_TO` `Person`), set the direction.
+  It is seen from the node that changes: `Direction::Incoming` finds the reports of a
+  manager who moved.
+- **To settle one that is still right, write its value again in an update that changes
+  nothing else.**
+- It says which facts to check, not what they should be.
+
+It rebuilds the history of both labels and of the edges, also
+for one node. The rules, costs and limits are in the
+[design plan](../plans/2026-12-29-knock-ons.md).
+
 ## Semantics & caveats
 
-- Cohort statistics are computed once per `(cohort, as-of)` and served from a
+- Cohort statistics are computed once per `(cohort, as-of, options)` and served from a
   warm cache (`CohortStatsCache`), so `knowledge_half_life` and `fact_freshness`
   share one Kaplan–Meier pass.
 - `as_of_transaction_time` pins the analysis clock so ages and censored
@@ -278,7 +387,9 @@ for `knowledge_half_life`. The rules and limits are in the
   `src/experimental/temporal/half_life/recheck.rs`,
   `src/experimental/temporal/half_life/nowcast.rs`,
   `src/experimental/temporal/half_life/shift.rs`,
-  `src/experimental/temporal/half_life/loose_ends.rs`
+  `src/experimental/temporal/half_life/surprise.rs`,
+  `src/experimental/temporal/half_life/loose_ends.rs`,
+  `src/experimental/temporal/half_life/knock_ons.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)
 - [Belief-Revision Audit](belief-revision.md) — the shared event oracle
 - [Temporal Drift Alarms demo](drift-alarms-demo.md)

@@ -79,6 +79,14 @@
 //! Statistics reflect the history in both tiers. The response discloses the
 //! window it saw ([`CoverageScope`]).
 //!
+//! # Namespaces
+//!
+//! Every read here takes a [`HalfLifeOptions::scope`]. The answer is the one of a
+//! database that holds nothing else, so an agent neither lists nor learns from
+//! records it may not see. An entity or edge belongs to its own namespace,
+//! whatever its neighbours are in, and still does after it is deleted. If the
+//! namespace of a deleted one cannot be derived, only an `All` read counts it.
+//!
 //! # Performance & complexity (v1 caveats)
 //!
 //! A cohort's `(VolatilityStats, KmCurve)` is memoized in a gated, in-memory,
@@ -143,23 +151,29 @@ use std::time::Duration;
 
 use super::belief_revision::{RevisionClass, classify_writes};
 use crate::AletheiaDB;
-use crate::core::error::{Error, QueryError, Result};
+use crate::core::error::{Error, QueryError, Result, StorageError};
 use crate::core::history::{EntityHistory, VersionInfo};
-use crate::core::id::EntityId;
+use crate::core::id::{EdgeId, EntityId, NodeId};
 use crate::core::interning::GLOBAL_INTERNER;
-use crate::core::namespace::is_reserved_property_key;
+use crate::core::namespace::{
+    NamespaceId, NamespaceScope, ResolvedScope, is_reserved_property_key,
+};
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{Timestamp, time};
 
+pub mod knock_ons;
 pub mod loose_ends;
 pub mod nowcast;
 pub mod recheck;
 pub mod shift;
+pub mod surprise;
 
+pub use knock_ons::{KnockOn, KnockOnPair, KnockOnQuery, KnockOns};
 pub use loose_ends::{Companion, LooseEnd, LooseEnds, LooseEndsQuery};
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
 pub use shift::{ShiftPeriod, ShiftVerdict, VolatilityShift, VolatilityShiftQuery};
+pub use surprise::{Surprise, SurpriseQuery, Surprises};
 
 /// The minimum number of **observations** (events *plus* right-censored) a
 /// cohort must have before a half-life is estimated at all. Below this floor the
@@ -243,6 +257,13 @@ pub struct HalfLifeOptions {
     /// The candidate cap for the cohort scan (Issue #3377 AC7). Defaults to the
     /// effective `max_schema_as_of_entities` (see [`DEFAULT_MAX_ENTITIES`]).
     pub max_entities: usize,
+    /// Which namespaces the analysis reads. Records outside them are treated as
+    /// if they did not exist: they teach nothing, are never listed, and do not
+    /// use up `max_entities`. Defaults to [`NamespaceScope::All`].
+    ///
+    /// A read refuses a namespace that is not registered (`NOT_FOUND`) and an
+    /// empty list (`INVALID_ARGUMENT`).
+    pub scope: NamespaceScope,
 }
 
 impl Default for HalfLifeOptions {
@@ -251,6 +272,7 @@ impl Default for HalfLifeOptions {
             as_of_transaction_time: None,
             min_events: MIN_EVENTS_FOR_ESTIMATE,
             max_entities: DEFAULT_MAX_ENTITIES,
+            scope: NamespaceScope::All,
         }
     }
 }
@@ -280,6 +302,13 @@ impl HalfLifeOptions {
     #[must_use]
     pub fn with_max_entities(mut self, max_entities: usize) -> Self {
         self.max_entities = max_entities;
+        self
+    }
+
+    /// Set [`scope`](Self::scope).
+    #[must_use]
+    pub fn with_scope(mut self, scope: NamespaceScope) -> Self {
+        self.scope = scope;
         self
     }
 }
@@ -731,8 +760,8 @@ const MAX_CACHE_ENTRIES: usize = 256;
 ///   **immutable** and reused indefinitely regardless of later writes.
 ///
 /// The entry is keyed on the full result determinant
-/// `(cohort, as_of, min_events, max_entities)` so a differently-optioned call
-/// never reads a stale entry (e.g. two `knowledge_half_life` calls on one cohort
+/// `(cohort, as_of, min_events, max_entities, scope)` so a
+/// differently-optioned call never reads a stale entry (e.g. two `knowledge_half_life` calls on one cohort
 /// with different `max_entities` must report different `sampled` flags).
 #[derive(Debug, Default)]
 pub struct CohortStatsCache {
@@ -750,6 +779,25 @@ struct CohortStatsKey {
     as_of: Option<i64>,
     min_events: usize,
     max_entities: usize,
+    /// The namespaces read, ascending and distinct; `None` is all of them.
+    scope: Option<Vec<NamespaceId>>,
+}
+
+impl CohortStatsKey {
+    fn new(cohort: &Cohort, options: &HalfLifeOptions) -> Self {
+        let scope = options.scope.resolved_ids().map(|mut ids| {
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        });
+        Self {
+            cohort: cohort.clone(),
+            as_of: options.as_of_transaction_time.map(|t| t.wallclock()),
+            min_events: options.min_events,
+            max_entities: options.max_entities,
+            scope,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -784,6 +832,8 @@ impl CohortStatsCache {
     /// fallible (a scan can reject invalid options / miss a version); a warm hit
     /// is a hash lookup plus two clones, backing the sub-millisecond freshness
     /// path.
+    ///
+    /// The entry is the one for all namespaces.
     pub fn get_or_compute<F>(
         &self,
         cohort: &Cohort,
@@ -801,13 +851,24 @@ impl CohortStatsCache {
             as_of,
             min_events,
             max_entities,
+            scope: None,
         };
+        self.fetch(key, write_generation, compute)
+    }
+
+    /// [`get_or_compute`](Self::get_or_compute) for any key.
+    fn fetch(
+        &self,
+        key: CohortStatsKey,
+        write_generation: u64,
+        compute: impl FnOnce() -> Result<(VolatilityStats, KmCurve)>,
+    ) -> Result<(VolatilityStats, KmCurve)> {
         // Warm hit: an as_of-pinned entry (immutable past snapshot) is valid
         // regardless of generation; an as_of == None entry is valid only while
         // the write generation it was computed at is still current.
         if let Ok(inner) = self.inner.lock()
             && let Some(cached) = inner.entries.get(&key)
-            && (as_of.is_some() || cached.generation == write_generation)
+            && (key.as_of.is_some() || cached.generation == write_generation)
         {
             return Ok((cached.stats.clone(), cached.curve.clone()));
         }
@@ -899,19 +960,14 @@ impl AletheiaDB {
         cohort: &Cohort,
         options: &HalfLifeOptions,
     ) -> Result<(VolatilityStats, KmCurve)> {
-        let as_of = options.as_of_transaction_time.map(|t| t.wallclock());
+        // Before the cache: a namespace may have been deleted since.
+        self.validate_scope(&options.scope)?;
+        let key = CohortStatsKey::new(cohort, options);
         let generation = self.wal.total_appends();
-        self.half_life_cache.get_or_compute(
-            cohort,
-            as_of,
-            options.min_events,
-            options.max_entities,
-            generation,
-            || {
-                let scan = self.scan_cohort(cohort, options)?;
-                Ok(stats_and_curve_from_scan(cohort, &scan, options.min_events))
-            },
-        )
+        self.half_life_cache.fetch(key, generation, || {
+            let scan = self.scan_cohort(cohort, options)?;
+            Ok(stats_and_curve_from_scan(cohort, &scan, options.min_events))
+        })
     }
 
     /// Compute the freshness score of a single fact relative to its cohort's
@@ -929,8 +985,8 @@ impl AletheiaDB {
     ///
     /// # Errors
     ///
-    /// `NOT_FOUND` for an unknown entity; a structured error for an invalid
-    /// option.
+    /// `NOT_FOUND` for an unknown entity, or one outside
+    /// [`HalfLifeOptions::scope`]; a structured error for an invalid option.
     pub fn fact_freshness(
         &self,
         entity: EntityId,
@@ -940,6 +996,14 @@ impl AletheiaDB {
         // Pin the analysis clock to `as_of` when scoped to a past tx-time so the
         // age / censored durations are reproducible (AC6); else the live clock.
         let now_us = analysis_now_us(as_of);
+
+        let scope = self.resolved_scope(options)?;
+        if !self.entity_in_scope(&self.historical.read(), entity, &scope) {
+            return Err(match entity {
+                EntityId::Node(id) => StorageError::NodeNotFound(id).into(),
+                EntityId::Edge(id) => StorageError::EdgeNotFound(id).into(),
+            });
+        }
 
         // Fetch the entity's history (NOT_FOUND for an unknown entity).
         let history = match entity {
@@ -1035,22 +1099,15 @@ impl AletheiaDB {
         // (Fix-B M2 scan-sharing). Either way the pair is byte-identical to what
         // this scan produced.
         let scan = self.scan_cohort(&cohort, options)?;
-        let as_of = options.as_of_transaction_time.map(|t| t.wallclock());
+        let key = CohortStatsKey::new(&cohort, options);
         let generation = self.wal.total_appends();
-        let (stats, km_curve) = self.half_life_cache.get_or_compute(
-            &cohort,
-            as_of,
-            options.min_events,
-            options.max_entities,
-            generation,
-            || {
-                Ok(stats_and_curve_from_scan(
-                    &cohort,
-                    &scan,
-                    options.min_events,
-                ))
-            },
-        )?;
+        let (stats, km_curve) = self.half_life_cache.fetch(key, generation, || {
+            Ok(stats_and_curve_from_scan(
+                &cohort,
+                &scan,
+                options.min_events,
+            ))
+        })?;
 
         // A `HalfLives` threshold uses the cohort half-life (and curve for the
         // per-entry survival estimate); an `AbsoluteAge` threshold uses neither,
@@ -1118,8 +1175,8 @@ impl AletheiaDB {
     /// To confirm a fact, write its value again; its date moves. See
     /// [`recheck`] for the rules and their limits.
     ///
-    /// Reads across namespaces, and rebuilds the history of every entity in the
-    /// cohort, so it costs as much as a cold
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every entity in the cohort, so it costs as much as a cold
     /// [`knowledge_half_life`](Self::knowledge_half_life).
     ///
     /// # Errors
@@ -1148,8 +1205,8 @@ impl AletheiaDB {
     /// corrected for what is still on its way. See [`nowcast`](mod@nowcast) for
     /// the rules and their limits.
     ///
-    /// Reads across namespaces, and rebuilds the history of every entity in the
-    /// cohort, so it costs as much as a cold
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every entity in the cohort, so it costs as much as a cold
     /// [`knowledge_half_life`](Self::knowledge_half_life).
     ///
     /// # Errors
@@ -1178,8 +1235,8 @@ impl AletheiaDB {
     /// [`VolatilityShiftQuery::split`] and says whether the difference is larger
     /// than chance. See [`shift`] for the rules and their limits.
     ///
-    /// Reads across namespaces, and rebuilds the history of every entity in the
-    /// cohort, so it costs as much as a cold
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every entity in the cohort, so it costs as much as a cold
     /// [`knowledge_half_life`](Self::knowledge_half_life).
     ///
     /// # Errors
@@ -1199,6 +1256,37 @@ impl AletheiaDB {
         Ok(comparer.finish())
     }
 
+    /// List the values that changed sooner than values of their kind do, out of
+    /// the changes recorded after [`SurpriseQuery::since`].
+    ///
+    /// An employer that is replaced after three days may be news, and may be a
+    /// mistake in either write. How long a value of each property usually lasts is
+    /// learned from what was on record at `since`, so nothing that is judged helps
+    /// to judge itself. See [`surprise`](mod@surprise) for the rules and their
+    /// limits.
+    ///
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every entity in the cohort. For a label or edge type it reads
+    /// every property on its own, so it costs several times a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a `since` after the time of the analysis, a
+    ///   `max_chance` outside `(0, 1)`, a zero `limit`, `min_events` or
+    ///   `max_entities`, or an empty cohort name.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn surprising_changes(&self, query: &SurpriseQuery) -> Result<Surprises> {
+        validate_scan(&query.cohort, &query.options)?;
+        let mut judge = surprise::Judge::new(query, known_until(&query.options))?;
+        (judge.sampled, judge.entities_skipped) = self.each_history(
+            &query.cohort,
+            &query.options,
+            |entity, history, is_erased| judge.add(entity, history, is_erased),
+        )?;
+        Ok(judge.finish())
+    }
+
     /// List the properties that should have changed by now because another one
     /// did: the work email still on record after the employer changed.
     ///
@@ -1206,8 +1294,8 @@ impl AletheiaDB {
     /// cohort. To settle one that is still right, write its value again. See
     /// [`loose_ends`](mod@loose_ends) for the rules and their limits.
     ///
-    /// Reads across namespaces, and rebuilds the history of every entity in the
-    /// cohort, also with [`LooseEndsQuery::entity`] set. It reads every property
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every entity in the cohort, also with [`LooseEndsQuery::entity`] set. It reads every property
     /// on its own, so it costs several times a cold
     /// [`knowledge_half_life`](Self::knowledge_half_life).
     ///
@@ -1230,6 +1318,66 @@ impl AletheiaDB {
         finder.finish()
     }
 
+    /// List the facts that should have changed by now because a linked node did:
+    /// the office still on record for the people of a company that moved.
+    ///
+    /// Which properties follow each other across the edge is learned from the
+    /// history of both labels and of the edges. To settle a fact that is still
+    /// right, write its value again. See [`knock_ons`](mod@knock_ons) for the
+    /// rules and their limits.
+    ///
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every node with one of the two labels and of every edge of the type, also with
+    /// [`KnockOnQuery::changed`] set.
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for an empty label or edge type, a `window` that is
+    ///   shorter than a microsecond or reaches past the end of representable
+    ///   time, a `min_share` outside `(0, 1]`, a `min_lift` that is not a number
+    ///   of at least 1, or a zero `limit`, `min_events` or `max_entities`.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn knock_ons(&self, query: &KnockOnQuery) -> Result<KnockOns> {
+        let (cause, affected) = query.nodes();
+        let edges = query.edges();
+        for cohort in [Some(&cause), affected.as_ref(), Some(&edges)] {
+            cohort.map_or(Ok(()), |c| validate_scan(c, &query.options))?;
+        }
+        let mut finder = knock_ons::Finder::new(query, known_until(&query.options))?;
+        for (cohort, is_affected) in [(Some(cause), false), (affected, true)] {
+            let Some(cohort) = cohort else { continue };
+            let scan = self.each_history(&cohort, &query.options, |entity, history, erased| {
+                if let EntityId::Node(node) = entity {
+                    finder.add_node(node, history, is_affected, erased);
+                }
+            })?;
+            finder.scanned(scan);
+        }
+        let scan = self.each_history(&edges, &query.options, |entity, history, _| {
+            if let EntityId::Edge(edge) = entity
+                && let Some((source, target)) = self.recorded_endpoints(edge)
+            {
+                finder.add_edge(source, target, history);
+            }
+        })?;
+        finder.scanned(scan);
+        finder.finish()
+    }
+
+    /// The namespaces to read, or an error if one is not registered.
+    fn resolved_scope(&self, options: &HalfLifeOptions) -> Result<ResolvedScope> {
+        self.validate_scope(&options.scope)?;
+        Ok(options.scope.resolve())
+    }
+
+    /// The two ends of an edge, also of one that is gone.
+    fn recorded_endpoints(&self, edge: EdgeId) -> Option<(NodeId, NodeId)> {
+        let historical = self.historical.read();
+        let head = historical.get_current_edge_version(edge)?;
+        let version = historical.get_edge_version(head)?;
+        Some((version.source, version.target))
+    }
+
     /// Hand `visit` the complete history of each entity in the cohort, and a
     /// test for values that a crypto-shred erasure made impossible to compare.
     /// Returns whether the scan stopped at the entity cap, and how many entities
@@ -1245,8 +1393,9 @@ impl AletheiaDB {
         #[cfg(not(feature = "audit-export"))]
         let is_erased = |_: &PropertyValue| false;
 
+        let scope = self.resolved_scope(options)?;
         let [nodes, edges] =
-            self.labelled_entities(Some(cohort_label(cohort)), options.max_entities);
+            self.labelled_entities(Some(cohort_label(cohort)), &scope, options.max_entities);
         let (entities, sampled) = match cohort {
             Cohort::EdgeType(_) => edges,
             Cohort::NodeLabel(_) | Cohort::NodeProperty { .. } => nodes,
@@ -1293,6 +1442,7 @@ impl AletheiaDB {
     /// result.
     fn scan_cohort(&self, cohort: &Cohort, options: &HalfLifeOptions) -> Result<CohortScan> {
         validate_scan(cohort, options)?;
+        let scope = self.resolved_scope(options)?;
 
         let as_of = options.as_of_transaction_time;
         // Pin the analysis clock to `as_of` when scoped to a past tx-time so the
@@ -1326,12 +1476,14 @@ impl AletheiaDB {
             };
             if is_edge {
                 let mut ids = historical.versioned_edge_ids();
+                ids.retain(|&id| self.entity_in_scope(&historical, id.into(), &scope));
                 ids.sort_unstable();
                 let sampled = ids.len() > cap;
                 ids.truncate(cap);
                 (Vec::new(), ids, sampled)
             } else {
                 let mut ids = historical.versioned_node_ids();
+                ids.retain(|&id| self.entity_in_scope(&historical, id.into(), &scope));
                 ids.sort_unstable();
                 let sampled = ids.len() > cap;
                 ids.truncate(cap);
@@ -1643,3 +1795,6 @@ fn invalid_argument(parameter: &str, reason: impl Into<String>) -> Error {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scope_tests;

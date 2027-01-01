@@ -202,18 +202,69 @@ export interface CountResponse {
   label?: string;
 }
 
-/** A node/edge history response: every version oldest-first. */
-export interface NodeHistoryResponse extends Completeness {
-  node_id: number;
-  results?: NodeEntity[];
-  versions?: NodeEntity[];
+/**
+ * The time a point-in-time read answered for, as the server echoes it: epoch
+ * microseconds in a decimal string.
+ */
+export interface PointInTime {
+  /** Absent when the read took no valid time. */
+  valid_time?: string;
+  /** `"now"` when the request left it out. Absent when the read takes none. */
+  transaction_time?: string;
 }
 
-/** An edge history response: every version oldest-first. */
-export interface EdgeHistoryResponse extends Completeness {
+/** A node at a point in time. */
+export interface NodeAtTimeResponse extends PointInTime {
+  node: NodeEntity;
+}
+
+/** An edge at a point in time. */
+export interface EdgeAtTimeResponse extends PointInTime {
+  edge: EdgeEntity;
+}
+
+/**
+ * One version in a node or edge history.
+ *
+ * Unlike {@link TemporalBounds}, the times are epoch **microseconds** in a
+ * decimal string: `new Date(Number(v.valid_from) / 1000)`. To pass one to
+ * another read, convert it with `Number(v.valid_from)`.
+ */
+export interface EntityVersion {
+  /** Position in the history, from 1. */
+  version_number: number;
+  /** The id that `diff*Versions` and {@link LineageRef} take. */
+  version_id: number;
+  label: string;
+  properties: PropertyMap;
+  provenance?: Provenance;
+  valid_from: string;
+  /** `null` while the valid interval is open. */
+  valid_to: string | null;
+  transaction_from: string;
+  /** `null` while this is the recorded version. */
+  transaction_to: string | null;
+}
+
+/** The fields that node and edge histories share. */
+export interface HistoryResponse {
+  /** All versions, oldest first. A token budget can leave some out. */
+  versions: EntityVersion[];
+  /** The number of versions in the history, including any that a budget left out. */
+  version_count: number;
+  /** The namespace of the entity, when it is not the default one. */
+  namespace?: string;
+  budget?: BudgetInfo;
+}
+
+/** A node history response. */
+export interface NodeHistoryResponse extends HistoryResponse {
+  node_id: number;
+}
+
+/** An edge history response. */
+export interface EdgeHistoryResponse extends HistoryResponse {
   edge_id: number;
-  results?: EdgeEntity[];
-  versions?: EdgeEntity[];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -325,6 +376,8 @@ export interface RetractNodeRequest {
   nodeId: number;
   validTime?: TimeInput;
   detach?: boolean;
+  /** Who said that the fact ended. Also stored on each co-retracted edge. */
+  provenance?: Provenance;
 }
 
 /** Create an edge between two nodes. `validTime` accepts a {@link TimeInput}. */
@@ -357,6 +410,8 @@ export interface DeleteEdgeRequest {
 export interface RetractEdgeRequest {
   edgeId: number;
   validTime?: TimeInput;
+  /** Who said that the relationship ended. */
+  provenance?: Provenance;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -647,18 +702,27 @@ export interface HybridQueryRequest extends IncludeVectorsOption, BudgetOptions 
   limit?: number;
 }
 
-/** One hybrid-query result row. Carries a `similarity_score` when the vector stage ran. */
+/** One hybrid-query result row. */
 export interface HybridResult {
-  entity?: NodeEntity;
-  similarity_score?: number;
-  [key: string]: JsonValue | NodeEntity | undefined;
+  node: NodeEntity;
+  /** `null` when the query has no `queryEmbedding`. */
+  similarity_score: number | null;
+  /** Epoch microseconds in a decimal string. `null` for a current-state query. */
+  timestamp: string | null;
+  /** The ids along the traversal, when the server reports them. */
+  traversal_path: number[] | null;
 }
 
 /** `POST /hybrid_query` response. */
 export interface HybridQueryResponse extends Completeness {
   results: HybridResult[];
-  as_of_valid_time?: string;
-  as_of_transaction_time?: string;
+  /** The property that the query ranked by. Absent without a `queryEmbedding`. */
+  vector_property?: string;
+  /** The requested time. Absent for a current-state query. */
+  temporal_query?: {
+    valid_time: string | null;
+    transaction_time: string | null;
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -694,14 +758,27 @@ export interface QueryRequest extends BudgetOptions, CursorOptions, ParallelOpti
   limits?: QueryLimitsOverride;
 }
 
+/** One column of a {@link QueryResponse}. */
+export interface QueryColumn {
+  /** The key of this column in each row. */
+  name: string;
+  /** A description of the value's type, such as `"node|edge"` or `"value"`. */
+  type: string;
+  description: string;
+}
+
 /** `POST /query` response — structured rows plus column metadata. */
 export interface QueryResponse {
   language: string;
-  columns: string[];
+  columns: QueryColumn[];
   rows: JsonValue[];
   row_count: number;
   truncated?: boolean;
-  [key: string]: JsonValue | undefined;
+  /** Continuation token, when the request set `useCursor` and more rows remain. */
+  cursor?: string;
+  /** The cursors of a scan opened with `parallel`. Follow each one to its end. */
+  cursors?: string[];
+  [key: string]: JsonValue | QueryColumn[] | undefined;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -975,7 +1052,7 @@ export interface LineageEntry {
   id: number;
   version: number;
   depth: number;
-  /** Current-state status of the referenced fact (`Current`/`Superseded`/`Absent`). */
+  /** Current-state status of the referenced fact (`current`/`superseded`/`absent`). */
   status: string;
 }
 

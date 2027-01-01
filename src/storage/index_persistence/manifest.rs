@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::error::{IndexPersistenceError, Result};
 use super::formats::IndexManifest;
-use super::{MANIFEST_MAGIC, MANIFEST_VERSION};
+use super::{MANIFEST_MAGIC, MANIFEST_VERSION, MANIFEST_VERSION_SORTED};
 use crate::encryption::cipher::Cipher;
 
 impl IndexManifest {
@@ -203,10 +203,10 @@ fn decode_and_validate_manifest(data: Vec<u8>, path: &Path) -> Result<IndexManif
     }
 
     // Validate version
-    if manifest.version > MANIFEST_VERSION {
+    if manifest.version > MANIFEST_VERSION_SORTED {
         return Err(IndexPersistenceError::UnsupportedVersion {
             found: manifest.version,
-            supported: MANIFEST_VERSION,
+            supported: MANIFEST_VERSION_SORTED,
         });
     }
 

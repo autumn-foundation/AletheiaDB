@@ -1798,7 +1798,10 @@ fn cold_directory_seed_failure_degrades_to_scan() {
     let (_dir, tiered) = attach_cold_with_max(&db, &nodes, &edges, 1_000_000);
 
     // Force the streaming seed scan to fail over the populated store BEFORE any changefeed use.
-    tiered.cold_storage().set_fail_change_cursor_scan(true);
+    tiered
+        .cold_storage()
+        .as_redb()
+        .set_fail_change_cursor_scan(true);
 
     // First changefeed use attempts the seed, which fails -> directory latches Degraded.
     let (from, to) = all();

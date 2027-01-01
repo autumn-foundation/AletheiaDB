@@ -128,3 +128,19 @@ fn the_last_release_skips_the_edge_and_python_tags() {
         Some("v0.5.0")
     );
 }
+
+#[test]
+fn a_binary_may_not_need_a_newer_glibc() {
+    let symbols = |newest: &str| {
+        format!(
+            "0000 DF *UND* 0000 (GLIBC_2.2.5) read\n\
+             0000 DF *UND* 0000 (GLIBC_{newest}) asinf\n\
+             0000 DF *UND* 0000 (GLIBC_2.9) pipe2\n"
+        )
+    };
+    check_glibc(&symbols("2.39")).expect("the newest allowed");
+    check_glibc(&symbols("2.4")).expect("2.4 is older than 2.39");
+    let err = check_glibc(&symbols("2.43")).expect_err("too new");
+    assert!(err.to_string().contains("needs glibc 2.43"), "{err}");
+    assert!(check_glibc("not a dynamic object").is_err());
+}

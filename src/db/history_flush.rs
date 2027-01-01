@@ -250,6 +250,8 @@ impl HistoryFlusher {
                     break;
                 }
                 self.move_batch(&tiered, batch, &mut report)?;
+                // Between batches, so that a long flush leaves few files to read.
+                tiered.cold_storage().maintain(&|| !stop())?;
             }
         }
         let mut historical = self.historical.write();
@@ -437,7 +439,7 @@ impl AletheiaDB {
                     tracing::warn!(error = %_error, "automatic history flush failed; will retry");
                 }
             });
-            let service = MigrationService::new(tiered.cold_storage_arc(), policy).with_pass(pass);
+            let service = MigrationService::over(tiered.cold_storage_arc(), policy).with_pass(pass);
             service.start();
             service
         });

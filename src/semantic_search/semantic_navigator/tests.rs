@@ -173,3 +173,32 @@ fn bounded_budget_exhausted_reports_budget_outcome() {
         .unwrap();
     assert!(matches!(found, PathSearchOutcome::Found(_)));
 }
+
+/// `start` leads to `end` through `gone`, which is deleted, and `around`.
+fn diamond_with_a_deleted_node(db: &AletheiaDB) -> [NodeId; 3] {
+    use crate::api::transaction::WriteOps;
+    let node = |x: f32| {
+        let props = PropertyMapBuilder::new()
+            .insert_vector("vec", &[x, 1.0 - x])
+            .build();
+        db.create_node("N", props).unwrap()
+    };
+    let (start, gone, around, end) = (node(1.0), node(1.0), node(0.5), node(1.0));
+    for (source, target) in [(start, gone), (gone, end), (start, around), (around, end)] {
+        db.create_edge(source, target, "K", PropertyMapBuilder::new().build())
+            .unwrap();
+    }
+    db.write(|tx| tx.delete_node(gone)).unwrap();
+    [start, around, end]
+}
+
+/// Issue #4263: a plain delete keeps the edges of the node.
+#[test]
+fn path_goes_around_a_deleted_node() {
+    let (db, _dir) = create_test_db();
+    let [start, around, end] = diamond_with_a_deleted_node(&db);
+    let path = SemanticNavigator::new(&db)
+        .find_path(start, end, "vec")
+        .unwrap();
+    assert_eq!(path, vec![start, around, end]);
+}

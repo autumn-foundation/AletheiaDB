@@ -11,6 +11,7 @@ pub(crate) mod iterators;
 mod page;
 #[cfg(not(target_arch = "wasm32"))]
 mod parallel;
+mod pattern_end;
 mod profiling;
 mod results;
 
@@ -530,6 +531,47 @@ impl QueryExecutor {
             .map(|deadline| iterators::DeadlinePoll::new(deadline, self.config.counters.clone()))
     }
 
+    /// Build a scan that reads a property index. `None` if the index cannot
+    /// answer it now: an index can be dropped after the query was planned, and
+    /// writes can keep a values scan from a consistent read.
+    ///
+    /// The filter and the sort of the query are still above the scan, so a label
+    /// scan in its place gives the same rows.
+    fn index_scan(&self, op: &PhysicalOp) -> Option<Box<dyn ResultIterator>> {
+        Some(match op {
+            PhysicalOp::PropertyRangeScan {
+                label, key, range, ..
+            } => Box::new(iterators::IndexedNodesIterator::in_range(
+                label,
+                key,
+                range,
+                &self.current,
+            )?),
+            PhysicalOp::PropertyValuesScan {
+                label, key, values, ..
+            } => Box::new(iterators::IndexedNodesIterator::with_values(
+                label,
+                key,
+                values,
+                &self.current,
+            )?),
+            PhysicalOp::PropertyOrderScan {
+                label,
+                key,
+                descending,
+                range,
+                ..
+            } => Box::new(iterators::PropertyOrderScanIterator::new(
+                label,
+                key,
+                range.as_ref(),
+                *descending,
+                &self.current,
+            )?),
+            _ => return None,
+        })
+    }
+
     /// Build a source operator: an operator with no input.
     ///
     /// # Errors
@@ -550,10 +592,13 @@ impl QueryExecutor {
             )));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let (PhysicalOp::PropertyRangeScan { label, .. }, Some(parallel::StartIds::List(ids))) =
-            (op, &self.start_ids)
+        if let (
+            PhysicalOp::PropertyRangeScan { label, .. }
+            | PhysicalOp::PropertyValuesScan { label, .. },
+            Some(parallel::StartIds::List(ids)),
+        ) = (op, &self.start_ids)
         {
-            return Ok(Box::new(iterators::PropertyRangeScanIterator::over_ids(
+            return Ok(Box::new(iterators::IndexedNodesIterator::over_ids(
                 label,
                 ids.clone(),
                 &self.current,
@@ -580,33 +625,18 @@ impl QueryExecutor {
                 value,
                 Arc::clone(&self.current),
             )),
-            // An index can be dropped after the query was planned. The filter
-            // and the sort above are still there, so a label scan gives the
-            // same rows.
-            PhysicalOp::PropertyRangeScan {
-                label, key, range, ..
-            } => {
-                match iterators::PropertyRangeScanIterator::new(label, key, range, &self.current) {
-                    Some(scan) => Box::new(scan),
-                    None => Box::new(self.node_scan(Some(label.clone()))),
-                }
-            }
-            PhysicalOp::PropertyOrderScan {
+            PhysicalOp::PropertyRangeScan { label, .. }
+            | PhysicalOp::PropertyValuesScan { label, .. }
+            | PhysicalOp::PropertyOrderScan { label, .. } => self
+                .index_scan(op)
+                .unwrap_or_else(|| Box::new(self.node_scan(Some(label.clone())))),
+            PhysicalOp::PatternEndScan {
                 label,
-                key,
-                descending,
-                range,
+                hops,
+                end,
+                max_edges,
                 ..
-            } => match iterators::PropertyOrderScanIterator::new(
-                label,
-                key,
-                range.as_ref(),
-                *descending,
-                &self.current,
-            ) {
-                Some(scan) => Box::new(scan),
-                None => Box::new(self.node_scan(Some(label.clone()))),
-            },
+            } => self.pattern_end_scan(label.as_deref(), hops, end, *max_edges)?,
             PhysicalOp::HnswSearch {
                 embedding,
                 k,
@@ -632,6 +662,7 @@ impl QueryExecutor {
             PhysicalOp::TemporalNodeLookup { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalEdgeScan { .. }
             | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::TemporalVectorSearch { .. } => self.build_temporal_source(op)?,
             PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
@@ -778,6 +809,10 @@ impl QueryExecutor {
                 Arc::clone(&self.historical),
                 None,
             )),
+            PhysicalOp::TemporalEdgeScan {
+                edge_type,
+                read_time,
+            } => Box::new(self.temporal_edge_scan(edge_type.as_deref(), *read_time)),
             PhysicalOp::TemporalVectorSearch {
                 embedding,
                 k,
@@ -795,6 +830,16 @@ impl QueryExecutor {
             }
             _ => return Err(unsupported_op_error(op)),
         })
+    }
+
+    /// A scan of the edges at a past time (SQL `FROM edges` with a time clause,
+    /// Issue #4261).
+    fn temporal_edge_scan(
+        &self,
+        edge_type: Option<&str>,
+        read_time: ReadTime,
+    ) -> iterators::TemporalEdgeScanIterator {
+        iterators::TemporalEdgeScanIterator::new(edge_type, read_time, Arc::clone(&self.historical))
     }
 
     /// Build a single-input operator over its built input `input_iter`.
@@ -1261,17 +1306,18 @@ fn unsupported_op_error(op: &PhysicalOp) -> crate::core::error::Error {
 }
 
 /// Returns `true` when the row stream produced by `op` is composed of edge rows,
-/// i.e. the subtree is rooted at an [`PhysicalOp::EdgeScan`] reached through only
-/// row-preserving unary operators (Issue #3622).
+/// i.e. the subtree is rooted at an [`PhysicalOp::EdgeScan`] or a
+/// [`PhysicalOp::TemporalEdgeScan`] reached through only row-preserving unary
+/// operators (Issue #3622).
 ///
 /// Used to decide whether a `Filter`/`Sort` above the subtree should evaluate
-/// property predicates / sort keys against the edge's own properties. `EdgeScan`
-/// is emitted **only** by the SQL `FROM edges` lane (AQL/Cypher traverse edges
+/// property predicates / sort keys against the edge's own properties. Both scans
+/// are emitted **only** by the SQL `FROM edges` lane (AQL/Cypher traverse edges
 /// via `TraversalIterator`, which yields target *nodes*), so this is a
 /// zero-false-positive proxy for "pure edge stream where every bare property key
 /// unambiguously refers to the edge". The walked unary ops preserve edge rows
 /// unchanged (`ProjectIterator` rewrites only node rows). Any other operator --
-/// including binary set ops, aggregation, and node/temporal scans -- is treated
+/// including binary set ops, aggregation, and node scans -- is treated
 /// as not edge-typed, so the conservative default is the existing pass-through /
 /// node-only behavior.
 /// Whether `op` is a **source leaf** that produces entity rows directly from
@@ -1298,17 +1344,20 @@ fn is_scoped_source_leaf(op: &PhysicalOp) -> bool {
             | PhysicalOp::TemporalVectorSearch { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalEdgeScan { .. }
             | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::PropertyRangeScan { .. }
+            | PhysicalOp::PropertyValuesScan { .. }
+            | PhysicalOp::PatternEndScan { .. }
             | PhysicalOp::PropertyOrderScan { .. }
     )
 }
 
 fn subtree_yields_edges(op: &PhysicalOp) -> bool {
     match op {
-        PhysicalOp::EdgeScan { .. } => true,
+        PhysicalOp::EdgeScan { .. } | PhysicalOp::TemporalEdgeScan { .. } => true,
         PhysicalOp::Filter { input, .. }
         | PhysicalOp::Sort { input, .. }
         | PhysicalOp::Limit { input, .. }
@@ -1393,10 +1442,13 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalEdgeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyValuesScan { .. }
+        | PhysicalOp::PatternEndScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }
@@ -1438,10 +1490,13 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalEdgeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyValuesScan { .. }
+        | PhysicalOp::PatternEndScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => 0,
     }
 }
@@ -1516,10 +1571,13 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::TemporalVectorSearch { .. }
         | PhysicalOp::TemporalNodeScan { .. }
         | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::TemporalEdgeScan { .. }
         | PhysicalOp::TemporalNodeRangeLookup { .. }
         | PhysicalOp::SimilarToNode { .. }
         | PhysicalOp::PropertyScan { .. }
         | PhysicalOp::PropertyRangeScan { .. }
+        | PhysicalOp::PropertyValuesScan { .. }
+        | PhysicalOp::PatternEndScan { .. }
         | PhysicalOp::PropertyOrderScan { .. } => false,
     }
 }

@@ -138,7 +138,7 @@ use aletheiadb::AletheiaDB;
 
 fn bench_my_operation(c: &mut Criterion) {
     c.bench_function("my_operation", |b| {
-        let db = AletheiaDB::new();
+        let db = AletheiaDB::new().unwrap();
 
         b.iter(|| {
             // Operation to benchmark
@@ -288,4 +288,4 @@ No manual intervention required - just push to trunk!
 - [Criterion.rs Documentation](https://bheisler.github.io/criterion.rs/book/)
 - [Criterion.rs User Guide](https://bheisler.github.io/criterion.rs/book/user_guide/user_guide.html)
 - [Rust Performance Book](https://nnethercote.github.io/perf-book/)
-- [CLAUDE.md Performance Targets](../CLAUDE.md#mandatory-benchmarks)
+- [AGENTS.md Performance Targets](../AGENTS.md#mandatory-benchmarks)

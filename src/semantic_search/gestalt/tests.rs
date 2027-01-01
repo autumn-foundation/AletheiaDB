@@ -76,6 +76,10 @@ fn test_gestalt_simple_match() {
     // Expect 2 matches (A->B, C->D)
     assert_eq!(matches.len(), 2);
 
+    // A limit at the top of the range finds the same matches.
+    let unlimited = matcher.find_matches(&pattern, usize::MAX).unwrap();
+    assert_eq!(unlimited.len(), 2);
+
     // Verify content
     let found_pairs: Vec<(NodeId, NodeId)> =
         matches.iter().map(|m| (m.nodes[&0], m.nodes[&1])).collect();
@@ -83,4 +87,34 @@ fn test_gestalt_simple_match() {
     assert!(found_pairs.contains(&(a, b)));
     assert!(found_pairs.contains(&(c, d)));
     assert!(!found_pairs.contains(&(e, f)));
+}
+
+/// Issue #4263: a plain delete keeps the edges of the node.
+#[test]
+fn a_deleted_node_matches_no_pattern_node() {
+    use crate::api::transaction::WriteOps;
+    let db = AletheiaDB::new().unwrap();
+    db.enable_vector_index("vec", HnswConfig::new(2, DistanceMetric::Cosine))
+        .unwrap();
+    let props = PropertyMapBuilder::new()
+        .insert_vector("vec", &[1.0, 0.0])
+        .build();
+    let person = db.create_node("Person", props).unwrap();
+    let gone = db.create_node("Company", Default::default()).unwrap();
+    let live = db.create_node("Company", Default::default()).unwrap();
+    for company in [gone, live] {
+        db.create_edge(person, company, "WORKS_FOR", Default::default())
+            .unwrap();
+    }
+    db.write(|tx| tx.delete_node(gone)).unwrap();
+
+    for label in [Some("Company".to_string()), None] {
+        let mut pattern = Pattern::new();
+        let anchor = pattern.add_semantic_node(None, "vec".to_string(), vec![1.0, 0.0], 0.9);
+        let company = pattern.add_node(label);
+        pattern.add_edge(anchor, company, Some("WORKS_FOR".to_string()));
+        let matches = GestaltMatcher::new(&db).find_matches(&pattern, 10).unwrap();
+        let found: Vec<NodeId> = matches.iter().map(|m| m.nodes[&company]).collect();
+        assert_eq!(found, vec![live]);
+    }
 }

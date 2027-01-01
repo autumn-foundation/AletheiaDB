@@ -473,6 +473,11 @@ onramp-snippets work="":
 onramp-python work="":
     python3 scripts/onramp/clean_room_python.py {{ if work != "" { "--work " + work } else { "" } }}
 
+# Start the server as clients/typescript/README.md says, install the packed SDK
+# in an empty project, and run the README's blocks and the examples as written.
+onramp-typescript work="":
+    python3 scripts/onramp/clean_room_typescript.py {{ if work != "" { "--work " + work } else { "" } }}
+
 # Semaphore cache audit: for the last <runs> successful PR runs of a workflow,
 # show per job whether the `target` cache was restored, what the save did, its
 # size, the post-job save time and how many crates were compiled anyway.

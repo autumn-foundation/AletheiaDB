@@ -232,7 +232,7 @@ impl<'a> GestaltMatcher<'a> {
         // We search for nodes similar to the constraint vector.
         // We fetch more than `limit` to allow for pruning during expansion.
         // Let's fetch limit * 10 or a fixed pool.
-        let search_k = limit * 10;
+        let search_k = limit.saturating_mul(10);
         let candidates =
             self.db
                 .search_vectors_in(&constraint.property, &constraint.vector, search_k)?;
@@ -458,6 +458,11 @@ impl<'a> GestaltMatcher<'a> {
     }
 
     fn check_node_constraints(&self, node_id: NodeId, pattern_node: &PatternNode) -> Result<bool> {
+        // An orphaned edge leads to a deleted node.
+        if !self.db.current.contains_node(node_id.as_u64()) {
+            return Ok(false);
+        }
+
         // Label check
         if !self.check_node_label(node_id, &pattern_node.label)? {
             return Ok(false);

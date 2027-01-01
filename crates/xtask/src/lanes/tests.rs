@@ -76,7 +76,7 @@ fn clippy_denies_warnings_across_the_workspace() {
     assert_eq!(lane.steps[0].command_line(), "cargo fmt --all -- --check");
 }
 
-/// CLAUDE.md: each `semantic-*` feature compiles alone. A new one must be
+/// AGENTS.md: each `semantic-*` feature compiles alone. A new one must be
 /// added to the feature matrix.
 #[test]
 fn every_semantic_feature_is_in_the_feature_matrix() {

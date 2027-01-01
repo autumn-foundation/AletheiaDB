@@ -2,13 +2,13 @@
  * Example 1 — connect and probe.
  *
  * Construct a client and hit the health + stats surface. Run against a local
- * AletheiaDB HTTP server (see the server quickstart to start one).
+ * `aletheia-daemon` (the README's Quickstart shows how to start one).
  */
 import { AletheiaClient } from '../src/index.js';
 
 async function main(): Promise<void> {
   const db = new AletheiaClient({
-    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:8080',
+    baseUrl: process.env['ALETHEIA_URL'] ?? 'http://localhost:1963',
     apiKey: process.env['ALETHEIA_API_KEY'],
   });
 

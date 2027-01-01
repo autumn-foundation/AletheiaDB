@@ -103,7 +103,7 @@ impl IndexKeyring {
     /// Read (decrypt) cipher for a header `key_version`, or `None` if no
     /// generation matches. A `match_any` single keyring returns its only
     /// cipher for every version (back-compat).
-    fn cipher_for_version(&self, key_version: u32) -> Option<Arc<dyn Cipher>> {
+    pub(crate) fn cipher_for_version(&self, key_version: u32) -> Option<Arc<dyn Cipher>> {
         let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         if inner.match_any {
             return inner.generations.first().map(|g| g.cipher.clone());
@@ -188,6 +188,13 @@ pub(crate) fn index_file_key_version(bytes: &[u8]) -> Option<u32> {
         return None;
     }
     Some(u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]))
+}
+
+/// Read the header `algorithm_id` of an encrypted index buffer without
+/// decrypting. Returns `None` if `bytes` is not an encrypted index file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn index_file_algorithm_id(bytes: &[u8]) -> Option<u8> {
+    is_encrypted_index(bytes).then(|| bytes[5])
 }
 
 // ── Encrypted index file header (Issue #481) ─────────────────────────

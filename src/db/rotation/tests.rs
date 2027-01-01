@@ -10,6 +10,8 @@ use crate::storage::wal::concurrent_system::{ConcurrentWalSystem, ConcurrentWalS
 use std::path::Path;
 use tempfile::TempDir;
 
+mod key_record;
+
 /// Build an encrypted, persistent DB rooted at `root`, keyed by `key_file`.
 /// Encryption is uniform: WAL, index (and any cold/checkpoint) are all
 /// encrypted under the one MEK.
@@ -540,7 +542,7 @@ fn rotate_reencrypts_cold() {
             assert!(cold.is_encrypted(), "precondition: cold tier is encrypted");
             cold.store_node_version(&cold_node).unwrap();
             assert_eq!(
-                cold.current_cold_key_version(),
+                cold.key_version(),
                 Some(1),
                 "cold values start at generation 1"
             );
@@ -570,8 +572,8 @@ fn rotate_reencrypts_cold() {
             let tiered = db.historical.read().tiered_storage_arc().unwrap();
             let cold = tiered.cold_storage();
             assert_eq!(
-                cold.cold_value_format_version().unwrap(),
-                Some(2),
+                cold.stored_key_versions(),
+                [Some(2)].into(),
                 "cold values must be re-wrapped at the new generation"
             );
             // The value still decodes (now under the new cold DEK).
@@ -722,12 +724,13 @@ fn an_open_finishes_a_rotation_that_stopped_in_the_cold_tier() {
         let node = node_with_cold_history(&db);
         db.persist_indexes().unwrap();
         plant_pending_cold_rotation(&db, &new_key);
-        let enc_cfg = db.encryption_config.clone().unwrap();
+        let enc_cfg = db.encryption_settings().unwrap();
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         let cold = tiered.cold_storage();
         let manager = db.persistence_manager.as_ref().unwrap();
-        super::install_pending_cold_generation(manager, &enc_cfg, cold).unwrap();
-        cold.reencrypt_cold_values(2).unwrap();
+        let (cipher, version) = super::pending_cold_key(manager, &enc_cfg).unwrap().unwrap();
+        cold.change_key(cipher, version).unwrap();
+        assert_eq!(cold.stored_key_versions(), [Some(2)].into());
         node
     };
     {
@@ -750,17 +753,15 @@ fn a_rotation_without_cold_work_leaves_the_cold_keys_alone() {
 
     let db = build_db_with_cold(root, &old_key);
     let manager = db.persistence_manager.as_ref().unwrap();
-    let enc_cfg = db.encryption_config.clone().unwrap();
-    let tiered = db.historical.read().tiered_storage_arc().unwrap();
-    let cold = tiered.cold_storage();
-    for (cold_in_scope, version) in [(false, Some(1)), (true, Some(2))] {
+    let enc_cfg = db.encryption_settings().unwrap();
+    for (cold_in_scope, version) in [(false, None), (true, Some(2))] {
         let source = KeyProviderConfig::File {
             path: new_key.clone(),
         };
         let ledger = super::RotationLedger::forward_scope(2, source, true, cold_in_scope, false);
         super::write_ledger(manager, &ledger).unwrap();
-        super::install_pending_cold_generation(manager, &enc_cfg, cold).unwrap();
-        assert_eq!(cold.current_cold_key_version(), version);
+        let key = super::pending_cold_key(manager, &enc_cfg).unwrap();
+        assert_eq!(key.map(|(_, version)| version), version);
     }
     super::clear_rotation_state(manager);
 }
@@ -782,8 +783,8 @@ fn a_running_database_finishes_a_pending_cold_rotation() {
         assert!(db.resume_pending_index_rotation().unwrap().is_some());
         assert!(!root.join("data").join("rotation.state").exists());
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
-        let version = tiered.cold_storage().cold_value_format_version().unwrap();
-        assert_eq!(version, Some(2));
+        let versions = tiered.cold_storage().stored_key_versions();
+        assert_eq!(versions, [Some(2)].into());
         // The pause ends with the rotation, and a flush uses the new key.
         db.update_node_with_valid_time(
             node,
@@ -797,6 +798,41 @@ fn a_running_database_finishes_a_pending_cold_rotation() {
     };
     let db = build_db_with_cold(root, &new_key);
     assert_eq!(revisions(&db, node), [0, 1, 2, 3, 4, 5]);
+}
+
+/// The files of the cold tier name the version of their key. A database that
+/// opens after a rotation must write that version, or the next rotation cannot
+/// read them.
+#[test]
+fn cold_history_survives_three_rotations_with_a_flush_after_each() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let keys: Vec<_> = (0..4).map(|n| root.join(format!("{n}.key"))).collect();
+    for key in &keys {
+        crate::encryption::FileKeyProvider::generate_key_file(key).unwrap();
+    }
+    let node = {
+        let db = build_db_with_cold(root, &keys[0]);
+        let node = node_with_cold_history(&db);
+        db.persist_indexes().unwrap();
+        node
+    };
+    let mut expected = vec![0, 1, 2, 3, 4];
+    for (now, next) in keys.iter().zip(&keys[1..]) {
+        let db = build_db_with_cold(root, now);
+        assert_eq!(revisions(&db, node), expected);
+        let rev = expected.len() as i64;
+        let properties = PropertyMapBuilder::new().insert("rev", rev).build();
+        db.update_node_with_valid_time(node, properties, None)
+            .unwrap();
+        expected.push(rev);
+        assert!(db.flush_history().unwrap().versions_moved() >= 1);
+        db.rotate_index_keys(KeyProviderConfig::File { path: next.clone() })
+            .unwrap();
+        assert_eq!(revisions(&db, node), expected);
+    }
+    let db = build_db_with_cold(root, &keys[3]);
+    assert_eq!(revisions(&db, node), expected);
 }
 
 // ── Issue #488 version-provisioning fast-follow ──────────────────────
@@ -2968,7 +3004,7 @@ fn post_checkpoint_write_snapshotted_before_wal_retirement() {
     // Drive the WAL-layer rotation (roll -> [fix: persist] -> retire). The
     // retire deletes the sealed old-generation segments holding the pre-roll
     // writes.
-    let algorithm = db.encryption_config.as_ref().unwrap().algorithm;
+    let algorithm = db.encryption_settings().unwrap().algorithm;
     let new_wal_dek = super::derive_wal_dek(
         super::load_mek(&KeyProviderConfig::File { path: new_key }).unwrap(),
         crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
@@ -3125,8 +3161,7 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
 /// old-DEK + new-DEK segments both on disk with a PENDING ledger — must have
 /// BOTH WAL key generations installed BEFORE the startup replay read. A fresh
 /// single(old) keyring (the startup state before resume runs) cannot decrypt
-/// the new-DEK frames — they are dropped as an undecodable tail — silently
-/// losing any write whose only durable copy is a new-DEK segment.
+/// the new-DEK frames, so without the install the open fails.
 /// `install_pending_wal_generations`, called before the replay read, recovers
 /// both generations. Asserted at the WAL-replay level so no index backstop
 /// masks the loss.
@@ -3207,29 +3242,31 @@ fn half_rotated_wal_needs_both_generations_installed_before_replay() {
     };
     let lsn0 = crate::storage::wal::LSN::initial();
 
-    // A fresh single(old) keyring — the startup state BEFORE the install —
-    // cannot decrypt Bob's new-DEK (kv=2) frames: they are dropped, so only
-    // Alice's old-DEK (kv=1) entries come back. (A node create emits several
-    // framed WAL entries, so we compare counts rather than assume one each.)
-    let n_single = fresh_wal().read_from(lsn0).map(|v| v.len()).unwrap_or(0);
+    // A fresh single(old) keyring is the startup state before the install. It
+    // cannot decrypt Bob's new-DEK (kv=2) frames, so the read fails. It does not
+    // drop them (Issue #4272).
+    let error = fresh_wal()
+        .read_from(lsn0)
+        .expect_err("the old key alone must not read a half-rotated WAL")
+        .to_string();
+    assert!(error.contains("another key or cipher"), "{error}");
 
-    // Installing BOTH generations before the replay read makes Bob's new-DEK
-    // frames replayable too, so strictly MORE entries are recovered.
+    // With both generations installed before the replay read, both writes come
+    // back.
     let wal = fresh_wal();
     super::install_pending_wal_generations(&wal, &enc_cfg, &data_dir).unwrap();
-    let n_both = wal.read_from(lsn0).unwrap().len();
-    assert!(
-        n_single > 0,
-        "sanity: the old-DEK (Alice) entries must be recoverable ({n_single})"
-    );
-    assert!(
-        n_both > n_single,
-        "installing BOTH WAL generations must recover strictly more entries than a fresh \
-             single(old) keyring: the new-DEK (Bob) frames the old keyring silently drops \
-             become replayable (single={n_single}, both={n_both}). Without the pre-replay \
-             install, a half-rotated WAL loses every write whose only durable copy is a \
-             new-DEK segment."
-    );
+    let creates = wal
+        .read_from(lsn0)
+        .unwrap()
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.operation,
+                crate::storage::wal::WalOperation::CreateNode { .. }
+            )
+        })
+        .count();
+    assert_eq!(creates, 2, "Alice (old DEK) and Bob (new DEK)");
 }
 
 // ── Issue #3620: durable rotation to passphrase/KMS/Vault key sources ──────
@@ -4089,7 +4126,6 @@ mod subject_keyring_rewrap {
     use crate::encryption::config::{EncryptionConfig, KeyProviderConfig};
     use crate::encryption::factory::{Algorithm, create_cipher};
     use std::path::Path;
-    use std::sync::atomic::Ordering;
     use tempfile::TempDir;
 
     const KR_SECRET: &str = "SLICE5_SUBJECT_SECRET_VALUE_dead_beef";
@@ -4326,7 +4362,7 @@ mod subject_keyring_rewrap {
         let db = build_db(root, &old_key);
         let node_id = seed_subject(&db, "subj");
 
-        super::super::FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.store(true, Ordering::SeqCst);
+        super::super::FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.set(true);
         let err = db
             .rotate_index_keys(KeyProviderConfig::File {
                 path: new_key.clone(),
@@ -4597,9 +4633,8 @@ mod subject_keyring_rewrap {
     /// T-ac9-behavioral: after a LIVE rotation (no reopen), sealing a NEW
     /// property value for an existing subject must seal under the NEW MEK —
     /// proving `rewrap_keyring` refreshed the memoized subject-wrap cipher to
-    /// the new cipher (FIX 1), not left the stale old one (which
-    /// `subject_wrap_cipher()` would rebuild, since rotation does not swap
-    /// `encryption_config`). Reopening under the NEW key alone must read it.
+    /// the new cipher (FIX 1), not left the stale old one. Reopening under the
+    /// NEW key alone must read it.
     #[test]
     fn live_rotation_seals_new_value_under_new_mek() {
         let tmp = TempDir::new().unwrap();

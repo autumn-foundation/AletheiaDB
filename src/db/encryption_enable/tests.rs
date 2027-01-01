@@ -153,7 +153,7 @@ fn seed_bare_cold_node(db: &AletheiaDB, vid_u64: u64, node_id: u64, name: &str) 
     assert!(!cold.is_encrypted(), "seed store is plaintext");
     cold.store_node_version(&node).unwrap();
     assert!(
-        !cold.raw_node_value_is_acv1_for_test(vid_u64),
+        cold.stored_key_versions() == [None].into(),
         "seeded cold value must be bare (not ACV1) before enable"
     );
     vid_u64
@@ -528,35 +528,6 @@ fn map_index_install_err_distinguishes_double_install_from_io_fault() {
         reason: "a genuine index fault".to_string(),
     });
     match super::map_index_install_err(genuine) {
-        Error::Storage(StorageError::InconsistentState { reason }) => {
-            assert!(reason.contains("genuine"), "genuine fault preserved");
-        }
-        other => panic!("genuine fault must pass through unchanged, got: {other:?}"),
-    }
-}
-
-/// T15 (Issue #3708): the cold-tier mirror of the above — `map_cold_install_err`
-/// reclassifies ONLY `ColdKeyringAlreadyInstalled`; a genuine fault passes
-/// through unchanged.
-#[test]
-fn map_cold_install_err_distinguishes_double_install_from_io_fault() {
-    use crate::core::error::{Error, StorageError};
-
-    let double = Error::Storage(StorageError::ColdKeyringAlreadyInstalled {
-        reason: "a cold keyring is already installed".to_string(),
-    });
-    match super::map_cold_install_err(double) {
-        Error::FailedPrecondition(msg) => assert!(
-            msg.contains("already installed"),
-            "double-install maps to the already-installed precondition, got: {msg}"
-        ),
-        other => panic!("expected FailedPrecondition, got: {other:?}"),
-    }
-
-    let genuine = Error::Storage(StorageError::InconsistentState {
-        reason: "a genuine cold fault".to_string(),
-    });
-    match super::map_cold_install_err(genuine) {
         Error::Storage(StorageError::InconsistentState { reason }) => {
             assert!(reason.contains("genuine"), "genuine fault preserved");
         }
@@ -1271,9 +1242,7 @@ fn enable_cold_bare_plaintext_roundtrip() {
         // On-disk cold value is now ACV1-wrapped.
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         assert!(
-            tiered
-                .cold_storage()
-                .raw_node_value_is_acv1_for_test(cold_vid),
+            tiered.cold_storage().stored_key_versions() == [Some(1)].into(),
             "cold value wrapped to ACV1 after enable"
         );
     }
@@ -1288,7 +1257,7 @@ fn enable_cold_bare_plaintext_roundtrip() {
         let cold = tiered.cold_storage();
         assert!(cold.is_encrypted(), "cold tier built encrypted on reopen");
         assert!(
-            cold.raw_node_value_is_acv1_for_test(cold_vid),
+            cold.stored_key_versions() == [Some(1)].into(),
             "cold value stays ACV1 across reopen"
         );
         let loaded = cold
@@ -1303,14 +1272,18 @@ fn enable_cold_bare_plaintext_roundtrip() {
     assert!(!indexes.join("rotation.state").exists(), "ledger cleared");
 }
 
-/// COLD mid-pass crash: a crash DURING the cold wrap pass leaves some values
-/// ACV1-wrapped and some bare, plus a `wal/index=Complete, cold=Pending` enable
-/// ledger (authority off). Reopen must resume the wrap from the durable cursor,
-/// flip the authority, and clear the ledger — never mis-reading a bare or a
-/// wrapped value.
+/// A crash during the cold layer leaves the cold tier either plaintext or
+/// encrypted, plus a `wal/index=Complete, cold=Pending` enable ledger (authority
+/// off). Reopen must finish the layer, flip the authority, and clear the ledger.
 #[test]
-fn enable_crash_mid_cold_wrap_resumes() {
-    use crate::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
+fn enable_crash_in_the_cold_layer_resumes() {
+    for was_encrypted in [false, true] {
+        enable_crash_in_the_cold_layer(was_encrypted);
+    }
+}
+
+fn enable_crash_in_the_cold_layer(was_encrypted: bool) {
+    use crate::storage::cold_store::open::{ColdKeys, open_cold_store};
     let dir = tempfile::tempdir().unwrap();
     let key = key_source_at(dir.path());
     let indexes = dir.path().join("indexes");
@@ -1333,11 +1306,9 @@ fn enable_crash_mid_cold_wrap_resumes() {
         db.enable_encryption(key.clone()).unwrap();
     }
 
-    // Rewind to "mid cold wrap": remove the authority, re-lay a
-    // `wal/index=Complete, cold=Pending` ledger, and roll cold value B back to
-    // BARE (A stays ACV1) so the store is a genuine partial mix. All done with
-    // NO live db (no racing background thread): read B under the enable cold
-    // DEK, then rewrite it bare through a plaintext-keyring store.
+    // Rewind to the crash: remove the authority, write a
+    // `wal/index=Complete, cold=Pending` ledger, and decrypt the cold tier again
+    // for a crash before its commit.
     std::fs::remove_file(encryption_state_path(&indexes)).unwrap();
     {
         let mgr = manager_for(dir.path());
@@ -1354,41 +1325,24 @@ fn enable_crash_mid_cold_wrap_resumes() {
         crate::db::rotation::mark_index_complete(&mgr).unwrap();
     }
     {
-        use crate::core::version::EntityVersion;
         let cold_cipher = crate::db::rotation::build_enable_cold_cipher(
             &key,
             algorithm,
             crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
-        // Read B under the cipher (it is ACV1 on disk), then drop the handle.
-        let node_b = {
-            let cold = RedbColdStorage::new(&cold_path, RedbConfig::new())
-                .unwrap()
-                .with_cipher(cold_cipher);
-            assert!(cold.raw_node_value_is_acv1_for_test(vid_a));
-            assert!(cold.raw_node_value_is_acv1_for_test(vid_b));
-            cold.get_node_version(crate::core::id::VersionId::new(vid_b).unwrap())
-                .unwrap()
-                .unwrap()
+        let keys = ColdKeys {
+            current: (cold_cipher, crate::db::rotation::ENABLE_KEY_VERSION),
+            next: None,
         };
-        assert_eq!(node_b.version_id().as_u64(), vid_b);
-        // Rewrite B bare via a plaintext-keyring store (single handle at a time).
-        let cold = RedbColdStorage::new(&cold_path, RedbConfig::new()).unwrap();
-        cold.delete_node_version(crate::core::id::VersionId::new(vid_b).unwrap())
-            .unwrap();
-        cold.store_node_version(&node_b).unwrap();
-        assert!(
-            cold.raw_node_value_is_acv1_for_test(vid_a),
-            "A stays ACV1 (already wrapped)"
-        );
-        assert!(
-            !cold.raw_node_value_is_acv1_for_test(vid_b),
-            "B rolled back to bare to model a mid-cold-pass crash"
-        );
+        let cold = open_cold_store(&cold_path, Some(&keys), true).unwrap();
+        assert_eq!(cold.stored_key_versions(), [Some(1)].into());
+        if !was_encrypted {
+            cold.decrypt().unwrap();
+        }
     }
 
-    // Reopen: resume wraps the remaining bare cold value, flips, clears.
+    // Reopen: resume encrypts the cold values, flips, clears.
     {
         let db = AletheiaDB::with_unified_config(plaintext_durable_config_with_cold(dir.path()))
             .unwrap();
@@ -1396,9 +1350,8 @@ fn enable_crash_mid_cold_wrap_resumes() {
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         let cold = tiered.cold_storage();
         assert!(
-            cold.raw_node_value_is_acv1_for_test(vid_a)
-                && cold.raw_node_value_is_acv1_for_test(vid_b),
-            "both cold values are ACV1 after mid-pass resume"
+            cold.stored_key_versions() == [Some(1)].into(),
+            "both cold values are encrypted after the resume"
         );
         // Both decrypt back.
         use crate::core::version::EntityVersion;
@@ -1798,9 +1751,7 @@ fn enable_crash_all_layers_complete_cold_authority_off_resumes() {
         assert!(db.wal.is_encrypted());
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         assert!(
-            tiered
-                .cold_storage()
-                .raw_node_value_is_acv1_for_test(cold_vid),
+            tiered.cold_storage().stored_key_versions() == [Some(1)].into(),
             "cold value stays ACV1"
         );
     }
@@ -2168,9 +2119,7 @@ fn resume_after_cold_wrap_before_install() {
         assert!(db.wal.is_encrypted());
         let tiered = db.historical.read().tiered_storage_arc().unwrap();
         assert!(
-            tiered
-                .cold_storage()
-                .raw_node_value_is_acv1_for_test(cold_vid),
+            tiered.cold_storage().stored_key_versions() == [Some(1)].into(),
             "cold value stays ACV1 across the resume"
         );
     }

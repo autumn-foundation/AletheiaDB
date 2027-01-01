@@ -65,7 +65,10 @@ use zeroize::Zeroizing;
 
 use crate::core::error::{Error, Result, StorageError};
 use crate::db::AletheiaDB;
-use crate::db::encryption_state::{algorithm_from_token, algorithm_token};
+use crate::db::encryption_state::{
+    EncryptionState, algorithm_from_token, algorithm_token, read_encryption_state,
+    write_encryption_state_durable,
+};
 use crate::encryption::audit::{AuditEvent, EncryptionAuditLogger};
 use crate::encryption::cipher::Cipher;
 use crate::encryption::config::{EncryptionConfig, KeyProviderConfig};
@@ -73,12 +76,13 @@ use crate::encryption::factory::Algorithm;
 use crate::encryption::factory::create_cipher;
 use crate::encryption::key_derivation::{KeyDerivation, KeyDerivationAlgorithm};
 use crate::encryption::wal_encryption::WalKeyring;
+use crate::storage::cold_store::ColdStore;
+use crate::storage::cold_store::open::VersionedKey;
 use crate::storage::index_persistence::common::{ENC_INDEX_KEY_VERSION_V1, IndexKeyring};
 use crate::storage::index_persistence::reencrypt::DecryptProbeReport;
 use crate::storage::index_persistence::{
     IndexKeyRotation, IndexPersistenceManager, RotationError, RotationProgress, RotationStatus,
 };
-use crate::storage::redb_cold_storage::RedbColdStorage;
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 
 /// Summary of a completed index key rotation.
@@ -448,14 +452,19 @@ fn derive_subject_wrap_dek(
         .map_err(|e| RotationError::KeyProvider(e.to_string()))
 }
 
-/// Test-only fault-injection seam (Slice 5): when set, the next
-/// [`AletheiaDB::rotate_subject_keyring_layer`] returns an error BEFORE the
-/// re-wrap pass, simulating a crash after the ledger recorded
-/// `layer.subject_keyring=pending` but before the keyring was re-wrapped. The
-/// flag is cleared on read so a subsequent resume completes normally.
 #[cfg(all(test, feature = "audit-export"))]
-pub(crate) static FAIL_BEFORE_SUBJECT_KEYRING_REWRAP: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// Test-only fault-injection seam (Slice 5): when set, the next
+    /// [`AletheiaDB::rotate_subject_keyring_layer`] returns an error BEFORE the
+    /// re-wrap pass, simulating a crash after the ledger recorded
+    /// `layer.subject_keyring=pending` but before the keyring was re-wrapped. The
+    /// flag is cleared on read so a subsequent resume completes normally.
+    ///
+    /// The flag is per thread, because a rotation runs on its caller's thread. A
+    /// process-wide flag let a rotation of a parallel test take the fault.
+    pub(crate) static FAIL_BEFORE_SUBJECT_KEYRING_REWRAP: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 /// Force-roll the WAL under the new DEK and retire the old-generation segments
 /// (Issue #3617). Shared by the forward driver and crash-resume.
@@ -725,6 +734,36 @@ fn drive_forward_layers(
 }
 
 impl AletheiaDB {
+    /// The encryption settings, with the source of the current master key.
+    pub(crate) fn encryption_settings(&self) -> Option<EncryptionConfig> {
+        self.encryption_config
+            .as_ref()
+            .map(|config| config.read().clone())
+    }
+
+    /// Makes `source` the current master key source of this database. A later
+    /// rotation, disable, or erasure subject derives its keys from it.
+    fn adopt_rotated_key(&self, source: KeyProviderConfig) {
+        if let Some(config) = &self.encryption_config {
+            config.write().key_provider = source;
+        }
+        #[cfg(feature = "audit-export")]
+        self.crypto_shred.forget_wrap_cipher();
+    }
+
+    /// [`adopt_rotated_key`](Self::adopt_rotated_key), if the rotation to
+    /// `source` that was pending is now finished.
+    pub(crate) fn adopt_key_if_rotated(
+        &self,
+        manager: &IndexPersistenceManager,
+        source: KeyProviderConfig,
+    ) -> Result<()> {
+        if !rotation_state_present(manager)? {
+            self.adopt_rotated_key(source);
+        }
+        Ok(())
+    }
+
     /// Classify the on-disk index files by key generation (read-only probe).
     ///
     /// Returns counts of files at the current key, at an old key, at an unknown
@@ -820,8 +859,7 @@ impl AletheiaDB {
             .into_result()?;
         let manager = self.require_rotation_prereqs()?;
         let enc_cfg = self
-            .encryption_config
-            .clone()
+            .encryption_settings()
             .ok_or_else(|| rotation_err(RotationError::NotConfigured))?;
 
         // P0.1 cross-layer guard: refuse an index-only rotation while any OTHER
@@ -838,6 +876,8 @@ impl AletheiaDB {
             return Err(err);
         }
 
+        remove_finished_ledger(manager.base_path())?;
+
         // P0.3 refuse-if-in-progress: a lingering breadcrumb means a prior
         // rotation was interrupted. Starting a second one (which would reuse the
         // same new_version number) risks stranding files under a foreign key.
@@ -848,6 +888,8 @@ impl AletheiaDB {
             return Err(err);
         }
 
+        // The rotation knows only the full files.
+        self.leave_incremental_saves()?;
         let started = Instant::now();
         let report = self.run_rotation(&manager, &enc_cfg, &new_key_source, started);
 
@@ -893,8 +935,7 @@ impl AletheiaDB {
         // Full-MEK rotation now covers every encrypted-at-rest layer (Issue
         // #3617): the index/checkpoint tree (PR1), the WAL (PR2, checkpoint →
         // force-roll under the new WAL DEK → truncate the old segments), and the
-        // cold/redb tier (PR3, transactional bulk re-encrypt of every stored
-        // value). None of them is a cross-layer conflict any more, so a uniformly
+        // cold tier (PR3, transactional re-encrypt of every stored value). None of them is a cross-layer conflict any more, so a uniformly
         // encrypted database rotates fully and this returns empty.
         //
         // Retained as the extension point the P0.1 guard consults: a FUTURE
@@ -950,7 +991,7 @@ impl AletheiaDB {
     ///
     /// This drives exactly one engine, the index/checkpoint
     /// [`IndexKeyRotation`] reverse pass. A full-MEK forward rotation (#3617) also
-    /// re-keys the WAL, the cold (redb) tier, and the crypto-shred subject
+    /// re-keys the WAL, the cold tier, and the crypto-shred subject
     /// keyring, and **none of those has a reverse pass**. So when the pending
     /// ledger records any of `layer.wal` / `layer.cold` /
     /// `layer.subject_keyring` as something other than `Skipped`, the cancel is
@@ -980,10 +1021,10 @@ impl AletheiaDB {
     pub fn cancel_pending_rotation(&self) -> Result<RotationReport> {
         let manager = self.require_rotation_prereqs()?;
         let enc_cfg = self
-            .encryption_config
-            .clone()
+            .encryption_settings()
             .ok_or_else(|| rotation_err(RotationError::NotConfigured))?;
 
+        remove_finished_ledger(manager.base_path())?;
         let Some(pending) = read_rotation_state(&manager)? else {
             return Err(rotation_err(RotationError::NotInProgress));
         };
@@ -1090,9 +1131,10 @@ impl AletheiaDB {
     pub fn resume_pending_index_rotation(&self) -> Result<Option<RotationReport>> {
         let manager = self.require_rotation_prereqs()?;
         let enc_cfg = self
-            .encryption_config
-            .clone()
+            .encryption_settings()
             .ok_or_else(|| rotation_err(RotationError::NotConfigured))?;
+        remove_finished_ledger(manager.base_path())?;
+        let rotating_to = pending_rotation_target(&manager)?;
         // Live-db resume: the index state is already loaded, so drive the WAL
         // layer with a REAL persist-before-retire closure (mirrors the forward
         // path). This keeps the resume lossless here too — the old no-op persist
@@ -1103,7 +1145,7 @@ impl AletheiaDB {
         let report = resume_pending_rotation(&manager, &enc_cfg, Some(&self.wal), Some(&persist))?;
         // Cold layer (Issue #3617 PR3): on the LIVE resume path the cold store is
         // already wired, so finish any pending cold rotation here (idempotent —
-        // resumes from the redb cursor / skips already-wrapped values) and clear
+        // skips what already has the new key) and clear
         // the ledger. `resume_pending_rotation` deferred the clear while cold was
         // `Pending`. A no-op when cold is not in flight.
         if report.is_some()
@@ -1112,6 +1154,9 @@ impl AletheiaDB {
             let _paused = self.pause_history_flush();
             finalize_resumed_cold_rotation(&manager, &enc_cfg, tiered.cold_storage())?;
         }
+        if report.is_some() {
+            finish_rotation_if_settled(&manager, &enc_cfg)?;
+        }
         // Subject-keyring layer (Slice 5): the LAST layer to settle — finish any
         // pending re-wrap here (idempotent; skips already-rewrapped entries) and,
         // if it was the only remaining pending layer, clear the ledger. Runs AFTER
@@ -1119,6 +1164,9 @@ impl AletheiaDB {
         #[cfg(feature = "audit-export")]
         if report.is_some() {
             finalize_resumed_subject_keyring_rotation(&manager, &enc_cfg, &self.crypto_shred)?;
+        }
+        if let Some(source) = rotating_to {
+            self.adopt_key_if_rotated(&manager, source)?;
         }
         Ok(report)
     }
@@ -1134,6 +1182,11 @@ impl AletheiaDB {
         // load_mek / network call — rotating to an unreachable KMS/Vault must
         // surface the clean refusal, not a transport error (Issue #3587).
         refuse_unsupported_new_source(new_key_source)?;
+        // `remove_finished_ledger` tells a finished rotation from a pending one
+        // by its key source, so the two sources must differ.
+        if *new_key_source == enc_cfg.key_provider {
+            return Err(rotation_err(RotationError::SameKey));
+        }
 
         // Shared, mutable keyring handle (mutations are observed by the manager).
         let keyring = manager
@@ -1264,7 +1317,8 @@ impl AletheiaDB {
             self.rotate_subject_keyring_layer(manager, enc_cfg, &old_mek, &new_mek, new_version)?;
         }
 
-        clear_rotation_state(manager);
+        finish_rotation(manager, enc_cfg, &forward_ledger)?;
+        self.adopt_rotated_key(new_key_source.clone());
 
         Ok(RotationReport {
             old_version,
@@ -1343,23 +1397,17 @@ impl AletheiaDB {
         Ok(())
     }
 
-    /// Re-key the cold (redb) layer to `new_cold_cipher` (Issue #3617 PR3) by a
-    /// transactional bulk re-encrypt of every stored value.
+    /// Re-key the cold layer to `new_cold_cipher` (Issue #3617 PR3): the store
+    /// encrypts every stored value again.
     ///
     /// Sequence:
     /// 1. **Reach the cold store** through `historical.tiered_storage_arc()`, then
-    ///    DROP the `historical` guard — the redb write transactions self-serialize,
-    ///    so no AletheiaDB primitive is held across the (potentially long) pass,
-    ///    honoring the CLAUDE.md lock order (cold sits under `historical`).
-    /// 2. **Install** the new cold DEK as generation `new_key_version`, keeping the
-    ///    old generation live so a half-rotated store still reads old-generation
-    ///    values under the `ACV1` wrapper dispatch.
-    /// 3. **Bulk re-encrypt** every `node_versions`/`edge_versions` value to the
-    ///    new generation, in redb-atomic batches, resumable via a durable redb
-    ///    cursor; `flushed_lsn`/`temporal_extent` are never touched.
-    /// 4. **Retire** the old generation (every value is now wrapped at the new
-    ///    version), so the old cold DEK can be dropped after a provider switch.
-    /// 5. **Complete** — flip `layer.cold=complete` in the durable ledger.
+    ///    DROP the `historical` guard — the store serializes its own writes, so no
+    ///    AletheiaDB primitive is held across the (potentially long) pass, honoring the AGENTS.md lock order (cold sits under `historical`).
+    /// 2. **Change the key** with [`ColdStore::change_key`]. Reads work during the
+    ///    change, and a crash leaves a store that the next open can read with both
+    ///    keys. The old key is not used after it.
+    /// 3. **Complete** — flip `layer.cold=complete` in the durable ledger.
     ///
     /// A no-op when no cold store is configured or the cold store is unencrypted.
     fn rotate_cold_layer(
@@ -1380,9 +1428,7 @@ impl AletheiaDB {
         // A flush that runs now could store a value under the old key after the
         // pass below has gone past it.
         let _paused = self.pause_history_flush();
-        cold.install_cold_generation(new_key_version, new_cold_cipher)?;
-        cold.reencrypt_cold_values(new_key_version)?;
-        cold.retire_cold_generations(new_key_version)?;
+        cold.change_key(new_cold_cipher, new_key_version)?;
         mark_cold_complete(manager)?;
         Ok(())
     }
@@ -1417,7 +1463,7 @@ impl AletheiaDB {
         new_version: u32,
     ) -> Result<()> {
         #[cfg(test)]
-        if FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.replace(false) {
             return Err(StorageError::InconsistentState {
                 reason: "injected fault before subject-keyring re-wrap (test)".to_string(),
             }
@@ -1624,7 +1670,7 @@ impl RotationLedger {
     /// rendered as `layer=status` pairs (Issue #3783).
     ///
     /// The cancel driver reverses only the index/checkpoint tree. A full-MEK
-    /// forward rotation (#3617) also re-keys the WAL, the cold (redb) tier, and the
+    /// forward rotation (#3617) also re-keys the WAL, the cold tier, and the
     /// crypto-shred subject keyring, and there is no reverse pass for any of them —
     /// so a cancel from a ledger recording ANY of those as `Pending` or `Complete`
     /// would roll the index back to the old key while leaving those layers on the
@@ -1877,7 +1923,7 @@ fn rotation_state_path(manager: &IndexPersistenceManager) -> std::path::PathBuf 
 /// Is a rotation breadcrumb present on disk? A present-but-corrupt breadcrumb is
 /// surfaced as an error (fail-closed, Issue #488 P1.1) rather than reported as
 /// "present" or "absent".
-fn rotation_state_present(manager: &IndexPersistenceManager) -> Result<bool> {
+pub(crate) fn rotation_state_present(manager: &IndexPersistenceManager) -> Result<bool> {
     Ok(read_rotation_state(manager)?.is_some())
 }
 
@@ -2015,6 +2061,89 @@ fn serialize_ledger(ledger: &RotationLedger) -> Result<String> {
 /// writers) keep working unchanged.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use crate::db::durable_write::write_durable;
+
+/// Ends a rotation whose layers all have the new key: records the key in
+/// `encryption.state`, then removes the ledger.
+///
+/// Open takes the key from `encryption.state`, so the order matters. After a
+/// crash between the two steps, [`remove_finished_ledger`] does the second one.
+/// In the other order, no file would name the new key.
+///
+/// A database without `encryption.state` takes its key from the config. It gets
+/// no record here, because a record overrides the config.
+fn finish_rotation(
+    manager: &IndexPersistenceManager,
+    enc_cfg: &EncryptionConfig,
+    ledger: &RotationLedger,
+) -> Result<()> {
+    let data_dir = manager.base_path();
+    if ledger.direction == RotationDirection::Forward
+        && read_encryption_state(data_dir)?.is_some_and(|state| state.enabled)
+    {
+        write_encryption_state_durable(
+            data_dir,
+            &EncryptionState::enabled_with_algorithm(ledger.new_source.clone(), enc_cfg.algorithm),
+        )?;
+    }
+    clear_rotation_state(manager);
+    Ok(())
+}
+
+/// [`finish_rotation`], if a rotation is pending and its WAL, cold and
+/// subject-keyring layers have no work left. Call it after
+/// [`resume_pending_rotation`], which finishes the index layer.
+pub(crate) fn finish_rotation_if_settled(
+    manager: &IndexPersistenceManager,
+    enc_cfg: &EncryptionConfig,
+) -> Result<()> {
+    let Some(ledger) = read_rotation_state(manager)? else {
+        return Ok(());
+    };
+    let settled =
+        ![ledger.wal, ledger.cold, ledger.subject_keyring].contains(&LayerStatus::Pending);
+    if ledger.direction == RotationDirection::Forward && settled {
+        finish_rotation(manager, enc_cfg, &ledger)?;
+    }
+    Ok(())
+}
+
+/// Removes the ledger of a rotation that has recorded its key in
+/// `encryption.state`. See [`finish_rotation`].
+///
+/// # Errors
+///
+/// Returns an error if a file is corrupt, or if the ledger cannot be removed.
+/// With the ledger there, open would take the new key for the old one.
+pub(crate) fn remove_finished_ledger(data_dir: &std::path::Path) -> Result<()> {
+    let path = data_dir.join("rotation.state");
+    let Some(ledger) = read_rotation_state_at(&path)? else {
+        return Ok(());
+    };
+    if ledger.direction != RotationDirection::Forward {
+        return Ok(());
+    }
+    let recorded = read_encryption_state(data_dir)?.and_then(|state| state.key_source);
+    if recorded.as_ref() == Some(&ledger.new_source) {
+        std::fs::remove_file(&path).map_err(|e| {
+            StorageError::io_error(format!(
+                "cannot remove the ledger of a finished key rotation ({}): {e}",
+                path.display()
+            ))
+        })?;
+        crate::core::durable_fs::fsync_dir(data_dir);
+    }
+    Ok(())
+}
+
+/// The new key source of a pending rotation. `None` with no ledger, and for a
+/// cancel, an enable or a disable.
+pub(crate) fn pending_rotation_target(
+    manager: &IndexPersistenceManager,
+) -> Result<Option<KeyProviderConfig>> {
+    Ok(read_rotation_state(manager)?
+        .filter(|ledger| ledger.direction == RotationDirection::Forward)
+        .map(|ledger| ledger.new_source))
+}
 
 pub(crate) fn clear_rotation_state(manager: &IndexPersistenceManager) {
     let path = rotation_state_path(manager);
@@ -2341,7 +2470,7 @@ pub(crate) fn resolve_provisioned_key_version(
 /// This installs the recorded new generation (derived from the ledger's
 /// `new_source`) alongside the old one FIRST, so the replay read decrypts each
 /// segment under its own generation. Additive and fail-closed: a no-op when no
-/// ledger is present, the WAL layer is not `Pending`, or the WAL is unencrypted.
+/// ledger is present, the WAL layer is `Skipped`, or the WAL is unencrypted.
 /// Never logs or returns key material.
 pub fn install_pending_wal_generations(
     wal: &ConcurrentWalSystem,
@@ -2361,7 +2490,9 @@ pub fn install_pending_wal_generations(
     ) {
         return Ok(());
     }
-    if !matches!(ledger.wal, LayerStatus::Pending) {
+    // `Complete` counts too: a rotation can stop in a later layer, and then every
+    // segment has the new key.
+    if matches!(ledger.wal, LayerStatus::Skipped) {
         return Ok(());
     }
     let Some(wal_keyring) = wal.wal_keyring() else {
@@ -3131,15 +3262,15 @@ pub fn resume_pending_rotation(
     let wal_pending = matches!(ledger.wal, LayerStatus::Pending);
     // Cold layer (Issue #3617 PR3): the cold store is NOT reachable here (on the
     // startup path it is constructed AFTER this pass; a free function has no `self`
-    // to reach it). When cold is `Pending` the ledger MUST survive this pass so
+    // to reach it). When cold is in scope the ledger MUST survive this pass so
     // the cold re-encrypt + final clear run in `finalize_resumed_cold_rotation`
     // once the cold store exists. Both the live and startup resume paths honor
-    // this by gating the clear below on `!cold_pending`.
-    let cold_pending = matches!(ledger.cold, LayerStatus::Pending);
+    // this by gating the clear below on `!cold_in_scope`.
+    let cold_in_scope = !matches!(ledger.cold, LayerStatus::Skipped);
     // Subject-keyring layer (Slice 5): the LAST layer to settle. When it is still
     // `Pending`, this resume pass must NOT clear the ledger — the deferred
     // `finalize_resumed_subject_keyring_rotation` (run after the cold finalize)
-    // performs the re-wrap and the final clear. Mirrors `cold_pending`.
+    // performs the re-wrap and the final clear.
     let subject_keyring_pending = matches!(ledger.subject_keyring, LayerStatus::Pending);
     // DEFECT #3617-PR2: track whether the WAL layer actually finished retiring so
     // the final `clear_rotation_state` below is GATED on real completion (never
@@ -3235,8 +3366,11 @@ pub fn resume_pending_rotation(
             // window this fix closes. The index re-encrypt + `complete()` above
             // are durable and idempotent, so leaving the ledger for the finalize
             // pass is safe and re-entrant across another crash.
-            if !wal_finalize_deferred && !cold_pending && !subject_keyring_pending {
-                clear_rotation_state(manager);
+            //
+            // A cold layer that is `Complete` defers it too: the cold store opens
+            // later, and it takes the new key from the ledger.
+            if !wal_finalize_deferred && !cold_in_scope && !subject_keyring_pending {
+                finish_rotation(manager, enc_cfg, &ledger)?;
                 logger.log(&AuditEvent::RotationCompleted {
                     new_version: ledger.new_version,
                     duration_ms: started.elapsed().as_millis() as u64,
@@ -3373,40 +3507,21 @@ pub fn finalize_resumed_wal_rotation(
     // cold values are still half-rotated, wedging a provider switch. Slice 5: the
     // subject-keyring layer settles even later, so also defer while it is
     // `Pending` (its finalize runs after the cold finalize and clears last).
-    if !matches!(ledger.cold, LayerStatus::Pending)
-        && !matches!(ledger.subject_keyring, LayerStatus::Pending)
-    {
-        clear_rotation_state(manager);
-    }
-    Ok(())
+    finish_rotation_if_settled(manager, enc_cfg)
 }
 
-/// Install the new cold DEK generation of a pending rotation, so that the cold
-/// store reads the values of both generations. A no-op when no rotation has cold
-/// work to do.
-///
-/// Idempotent: a re-run replaces the same-version generation. The old generation
-/// is the cold store's provisioned single generation, still live for reading
-/// old-DEK values.
+/// The new cold key of a rotation that did not end, or `None` if no pending
+/// rotation has a cold layer. The cold store opens with this key and the old one,
+/// because it can have values of both. A cold layer that is done counts too: the
+/// rotation can stop after it, and then every value has the new key.
 ///
 /// # Errors
 ///
 /// Returns an error if the recorded new key source cannot be sourced.
-pub(crate) fn install_pending_cold_generation(
+pub(crate) fn pending_cold_key(
     manager: &Arc<IndexPersistenceManager>,
     enc_cfg: &EncryptionConfig,
-    cold: &RedbColdStorage,
-) -> Result<()> {
-    pending_cold_rotation(manager, enc_cfg, cold).map(|_| ())
-}
-
-/// [`install_pending_cold_generation`]. Returns the ledger if the rotation still
-/// has cold work to do.
-fn pending_cold_rotation(
-    manager: &Arc<IndexPersistenceManager>,
-    enc_cfg: &EncryptionConfig,
-    cold: &RedbColdStorage,
-) -> Result<Option<RotationLedger>> {
+) -> Result<Option<VersionedKey>> {
     let Some(ledger) = read_rotation_state(manager)? else {
         return Ok(None);
     };
@@ -3414,7 +3529,7 @@ fn pending_cold_rotation(
         ledger.direction,
         RotationDirection::Enable | RotationDirection::Disable
     );
-    if is_key_change || !matches!(ledger.cold, LayerStatus::Pending) || !cold.is_encrypted() {
+    if is_key_change || matches!(ledger.cold, LayerStatus::Skipped) {
         return Ok(None);
     }
     let new_cold_dek = derive_cold_dek(
@@ -3424,27 +3539,24 @@ fn pending_cold_rotation(
     .map_err(rotation_err)?;
     let new_cold_cipher: Arc<dyn Cipher> =
         Arc::from(create_cipher(enc_cfg.algorithm, &new_cold_dek));
-    cold.install_cold_generation(ledger.new_version, new_cold_cipher)?;
-    Ok(Some(ledger))
+    Ok(Some((new_cold_cipher, ledger.new_version)))
 }
 
-/// Finalize a startup-resumed COLD (redb) key rotation (Issue #3617 PR3),
-/// completing the transactional bulk re-encrypt and clearing the ledger.
+/// Finalize a startup-resumed cold key rotation (Issue #3617 PR3), completing the
+/// re-encrypt and clearing the ledger.
 ///
 /// The durable `open()` path calls this AFTER [`resume_pending_rotation`] and
 /// [`finalize_resumed_wal_rotation`] have run (index + WAL are re-keyed first),
 /// so cold is the LAST layer to settle and this function performs the final ledger clear. It is
 /// idempotent and resumable:
 ///
-/// 1. re-derive + install the new cold DEK generation (the old generation is
-///    already the cold store's provisioned single generation);
-/// 2. run [`RedbColdStorage::reencrypt_cold_values`], which resumes from the
-///    durable redb cursor and skips any value already wrapped at the target
-///    version — so a crash mid-batch resumes with no double-encrypt;
-/// 3. retire the old cold generation, mark `layer.cold=complete`, and clear the
-///    ledger (every layer has now settled).
+/// 1. re-derive the new cold DEK (the store was opened with the old one);
+/// 2. run [`ColdStore::change_key`], which skips what already has the new key and
+///    then forgets the old one;
+/// 3. mark `layer.cold=complete`, and clear the ledger (every layer has now
+///    settled).
 ///
-/// A no-op (`Ok(())`) when no ledger is present, the cold layer is not `Pending`,
+/// A no-op (`Ok(())`) when no ledger is present, the cold layer is `Skipped`,
 /// or the cold store is unencrypted — so `db::config` can call it unconditionally
 /// on the encrypted-persistent startup path.
 ///
@@ -3474,24 +3586,22 @@ fn pending_cold_rotation(
 pub fn finalize_resumed_cold_rotation(
     manager: &Arc<IndexPersistenceManager>,
     enc_cfg: &EncryptionConfig,
-    cold: &RedbColdStorage,
+    cold: &dyn ColdStore,
 ) -> Result<()> {
-    let Some(ledger) = pending_cold_rotation(manager, enc_cfg, cold)? else {
+    if !cold.is_encrypted() {
+        return Ok(());
+    }
+    let Some((new_cold_cipher, new_version)) = pending_cold_key(manager, enc_cfg)? else {
         return Ok(());
     };
 
-    // Resume the bulk re-encrypt from the redb cursor (skips already-wrapped
-    // values), retire the old generation, then complete + clear the ledger —
-    // UNLESS the subject-keyring layer is still `Pending` (Slice 5), in which case
-    // leave the ledger for `finalize_resumed_subject_keyring_rotation` to settle
-    // last (mirrors how `finalize_resumed_wal_rotation` defers to cold).
-    cold.reencrypt_cold_values(ledger.new_version)?;
-    cold.retire_cold_generations(ledger.new_version)?;
+    // Move the rest of the values to the new key, then complete + clear the
+    // ledger — UNLESS the subject-keyring layer is still `Pending` (Slice 5), in
+    // which case leave the ledger for `finalize_resumed_subject_keyring_rotation`
+    // to settle last (mirrors how `finalize_resumed_wal_rotation` defers to cold).
+    cold.change_key(new_cold_cipher, new_version)?;
     mark_cold_complete(manager)?;
-    if !matches!(ledger.subject_keyring, LayerStatus::Pending) {
-        clear_rotation_state(manager);
-    }
-    Ok(())
+    finish_rotation_if_settled(manager, enc_cfg)
 }
 
 /// Finalize a startup- or live-resumed crypto-shred SUBJECT-KEYRING re-wrap
@@ -3574,14 +3684,9 @@ pub fn finalize_resumed_subject_keyring_rotation(
     // cold+keyring rotation crashed and was reopened WITHOUT the cold tier
     // (cold stays `Pending`), clearing here would DROP the still-pending cold
     // layer, a regression from the pre-Slice-5 safe wedge. Gate the clear on
-    // the OTHER layers being settled; `ledger` predates the `mark` above but
-    // only its `subject_keyring` field changed, so its `cold`/`wal` fields are
-    // still authoritative. If a layer is left pending, leave the ledger for
+    // the OTHER layers being settled. If a layer is left pending, leave the ledger for
     // that layer's own finalize (or a reopen with the missing tier) to settle.
-    if !matches!(ledger.cold, LayerStatus::Pending) && !matches!(ledger.wal, LayerStatus::Pending) {
-        clear_rotation_state(manager);
-    }
-    Ok(())
+    finish_rotation_if_settled(manager, enc_cfg)
 }
 
 /// Fail-closed guard for a crypto-shred subject-keyring re-wrap left `Pending`

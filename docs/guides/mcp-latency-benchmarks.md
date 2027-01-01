@@ -51,8 +51,8 @@ separate WAL concern (see the durability note below).
 
 Absolute write latency through the WAL is dominated by the operator's
 **durability** choice, not by MCP overhead. Under the default durable
-`GroupCommit { max_delay_ms: 10 }` profile a *solo* write waits the full
-batch-delay (~10 ms) before returning — that is a durability/fsync tradeoff paid
+`GroupCommit { max_delay_ms: 1 }` profile a *solo* write waits up to the
+batch-delay (1 ms) and for the fsync before returning — that is a durability/fsync tradeoff paid
 equally by any caller, including the in-process direct floor (so it cancels out
 of the overhead sub-metric).
 
@@ -66,8 +66,8 @@ this profile every write tool round-trips in well under 1 ms.
 So be precise about what the 5 ms write gate measures: **MCP protocol + parse +
 dispatch + handler latency under the Async profile** — *not* durable-write
 latency. A production deployment that chooses the default durable
-`GroupCommit { max_delay_ms: 10 }` adds its ~10 ms batch-wait on top; a *solo*
-`create_node` there round-trips at ≈ 10–11 ms, which is **durability-bound, not an
+`GroupCommit { max_delay_ms: 1 }` adds its batch-wait and fsync on top; a *solo*
+`create_node` there round-trips at ≈ 1.2 ms on a fast disk, which is **durability-bound, not an
 MCP-layer cost**, and is a separate WAL concern (see [docs/WAL.md](../WAL.md)).
 Crucially this does **not** inflate the MCP-overhead sub-metric: the batch-wait is
 paid equally by the in-process direct floor, so it cancels out of
@@ -81,10 +81,12 @@ durable cost alongside the Async-profile gated number:
 | Scenario | Durability profile | round-trip p50 | round-trip p99 | MCP overhead p99 | Gated? |
 |---|---|--:|--:|--:|:-:|
 | `gate_write__create_node` | **Async** (gate profile) | ~0.16 ms | ~0.24 ms | ~0.21 ms | ✓ (< 5 ms) |
-| `create_node` (observational) | **GroupCommit `{max_delay_ms:10}`** (default durable) | ~10.9 ms | ~11.5 ms | ~0.0 ms | ✗ (durability-bound) |
+| `create_node` (observational) | **GroupCommit `{max_delay_ms:1}`** (default durable) | ~1.2 ms | ~1.4 ms | not measured | ✗ (durability-bound) |
 
-The ~10.9 ms is the batch-delay wait, not MCP work — note the overhead sub-metric
-stays ≈ 0 ms because the direct floor pays the same wait. This row is **not
+The ~1.2 ms is mostly the batch-delay wait, not MCP work. It comes from 300
+`create_node` calls over stdio (Issue #4267), not from this harness. With the
+10 ms wait that was the default up to 0.6.0, the harness measured ~10.9 ms, and an
+overhead of ≈ 0 ms because the direct floor pays the same wait. This row is **not
 gated**; it exists only to make the durable number honest and visible.
 
 ## Coverage (AC1–AC3)

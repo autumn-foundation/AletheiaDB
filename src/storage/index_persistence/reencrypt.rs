@@ -28,13 +28,15 @@
 //! a uniform old-key dataset identical to the pre-`begin` state. Both
 //! generations stay live for the whole operation, so reads never fail.
 
+use crate::storage::sorted_files::{check_key_of, key_version_of};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::atomic_write;
 use super::common::{
     ENC_HEADER_LEN, IndexKeyring, decrypt_index_bytes, decrypt_index_bytes_with_keyring,
-    encrypt_index_bytes_versioned, index_file_key_version, is_encrypted_index,
+    encrypt_index_bytes_versioned, index_file_algorithm_id, index_file_key_version,
+    is_encrypted_index,
 };
 use crate::encryption::cipher::Cipher;
 
@@ -267,6 +269,14 @@ impl IndexKeyRotation {
                 Some(_) => status.unknown += 1,
             }
         }
+        for (_, version) in self.sorted_files()? {
+            match version {
+                None => status.plaintext += 1,
+                Some(v) if v == self.new_version => status.at_current += 1,
+                Some(v) if v == self.old_version => status.at_old += 1,
+                Some(_) => status.unknown += 1,
+            }
+        }
         Ok(status)
     }
 
@@ -296,6 +306,7 @@ impl IndexKeyRotation {
 
         let mut report = DecryptProbeReport::default();
         let mut probed_versions: HashSet<u32> = HashSet::new();
+        let mut probed_sorted: HashSet<u32> = HashSet::new();
         let manifest_path = self.indexes_dir.join("manifest.idx");
 
         // Walk EVERY non-scratch file (not just encrypted ones) so plaintext
@@ -315,6 +326,22 @@ impl IndexKeyRotation {
             // 10-byte header first (index files can be up to ~100GB, so reading a
             // whole body just to read its key_version would risk OOM); the full
             // body is read ONLY for a file we actually decrypt-probe.
+            if let Some(version) = sorted_file_key_version(&path)? {
+                match version {
+                    None => report.plaintext += 1,
+                    // Its number has to be new to the probe, as below.
+                    Some(version) if probed_sorted.insert(version) => {
+                        report.probed += 1;
+                        if check_key_of(&path, &self.keyring).is_ok() {
+                            report.decrypted_ok += 1;
+                        } else if path.exists() {
+                            report.decrypt_failed.push(path);
+                        }
+                    }
+                    Some(_) => {}
+                }
+                continue;
+            }
             let key_version = match peek_key_version(&path) {
                 Ok(Some(v)) => v,
                 // Not an AEIX-encrypted file: plaintext, skip (not a failure).
@@ -409,6 +436,14 @@ impl IndexKeyRotation {
                 Some(_) => remaining += 1,
             }
         }
+        // This engine cannot rewrite these. The database replaces them before it
+        // starts a rotation, so none is left here.
+        let is_old = |version: &Option<u32>| *version != Some(self.new_version);
+        remaining += self
+            .sorted_files()?
+            .iter()
+            .filter(|(_, v)| is_old(v))
+            .count();
         if remaining > 0 {
             return Err(RotationError::OldKeyFilesRemain { remaining });
         }
@@ -485,11 +520,39 @@ impl IndexKeyRotation {
         out.sort();
         Ok(out)
     }
+
+    /// The sorted files of incremental saves, with their key versions.
+    fn sorted_files(&self) -> Result<Vec<(PathBuf, Option<u32>)>, RotationError> {
+        let mut paths = Vec::new();
+        if self.indexes_dir.exists() {
+            collect_all_files(&self.indexes_dir, &mut paths)?;
+        }
+        let mut found = Vec::new();
+        for path in paths {
+            if let Some(version) = sorted_file_key_version(&path)? {
+                found.push((path, version));
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Like [`key_version_of`]. A file that a merge removed since is not one.
+fn sorted_file_key_version(path: &Path) -> Result<Option<Option<u32>>, RotationError> {
+    match key_version_of(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => Ok(other?),
+    }
 }
 
 /// Read only the header bytes of `path` and return its `key_version`, or `None`
 /// for a plaintext file or a file too short to carry a header.
 fn peek_key_version(path: &Path) -> Result<Option<u32>, RotationError> {
+    Ok(peek_header(path)?.and_then(|header| index_file_key_version(&header)))
+}
+
+/// Read the header of `path`, or `None` for a file too short to carry one.
+fn peek_header(path: &Path) -> Result<Option<[u8; ENC_HEADER_LEN]>, RotationError> {
     use std::io::Read;
     let mut header = [0u8; ENC_HEADER_LEN];
     let mut file = std::fs::File::open(path)?;
@@ -507,7 +570,7 @@ fn peek_key_version(path: &Path) -> Result<Option<u32>, RotationError> {
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(index_file_key_version(&header[..filled]))
+    Ok((filled == header.len()).then_some(header))
 }
 
 /// The maximum `key_version` stamped across the persisted index files under
@@ -532,6 +595,43 @@ pub(crate) fn max_index_key_version_in_dir(
         }
     }
     Ok(max)
+}
+
+/// An encrypted index file and what its header says.
+pub(crate) struct EncryptedIndexFile {
+    pub(crate) path: PathBuf,
+    pub(crate) algorithm_id: u8,
+    pub(crate) key_version: u32,
+}
+
+/// The encrypted index files under `indexes_dir`, smallest first. Reads only
+/// the headers.
+pub(crate) fn encrypted_index_files(
+    indexes_dir: &Path,
+) -> Result<Vec<EncryptedIndexFile>, RotationError> {
+    let mut paths = Vec::new();
+    if indexes_dir.exists() {
+        collect_index_files(indexes_dir, &mut paths)?;
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        if let Some(header) = peek_header(&path)?
+            && let Some(key_version) = index_file_key_version(&header)
+            && let Some(algorithm_id) = index_file_algorithm_id(&header)
+        {
+            let len = std::fs::metadata(&path)?.len();
+            files.push((
+                len,
+                EncryptedIndexFile {
+                    path,
+                    algorithm_id,
+                    key_version,
+                },
+            ));
+        }
+    }
+    files.sort_by(|(a_len, a), (b_len, b)| (a_len, &a.path).cmp(&(b_len, &b.path)));
+    Ok(files.into_iter().map(|(_, file)| file).collect())
 }
 
 /// Progress of a plaintext → `AEIX` wrap pass (Issue #3616 PR3 enable).

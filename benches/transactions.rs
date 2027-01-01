@@ -267,6 +267,47 @@ fn bench_batch_edge_updates(c: &mut Criterion) {
 }
 
 /// Benchmark edge deletions in batch.
+/// Cascade delete of a hub node. The time per edge must stay about the same as
+/// the degree grows (Issue #4290).
+fn bench_hub_cascade_delete(c: &mut Criterion) {
+    let mut group = c.benchmark_group("hub_cascade_delete");
+    for degree in [250_u64, 2_000, 16_000] {
+        group.throughput(criterion::Throughput::Elements(degree));
+        group.bench_function(criterion::BenchmarkId::from_parameter(degree), |b| {
+            b.iter_batched(
+                || {
+                    let db = AletheiaDB::new().unwrap();
+                    let hub = db
+                        .write(|tx| {
+                            let hub = tx.create_node("Hub", PropertyMapBuilder::new().build())?;
+                            for i in 0..degree {
+                                let leaf =
+                                    tx.create_node("Leaf", PropertyMapBuilder::new().build())?;
+                                let (source, target) =
+                                    if i % 2 == 0 { (hub, leaf) } else { (leaf, hub) };
+                                tx.create_edge(
+                                    source,
+                                    target,
+                                    "LINKS",
+                                    PropertyMapBuilder::new().build(),
+                                )?;
+                            }
+                            Ok::<_, Error>(hub)
+                        })
+                        .unwrap();
+                    (db, hub)
+                },
+                |(db, hub)| {
+                    db.write(|tx| tx.delete_node_cascade(hub)).unwrap();
+                    db
+                },
+                criterion::BatchSize::PerIteration,
+            );
+        });
+    }
+    group.finish();
+}
+
 fn bench_batch_edge_deletions(c: &mut Criterion) {
     c.bench_function("batch_delete_1000_edges", |b| {
         b.iter_batched(
@@ -439,7 +480,7 @@ fn bench_read_during_rebuild(c: &mut Criterion) {
 /// used a Mutex causing read contention. With RwLock, concurrent readers can proceed
 /// without serialization.
 ///
-/// Performance target from CLAUDE.md: <1µs single-hop traversal includes visibility checks.
+/// Performance target from AGENTS.md: <1µs single-hop traversal includes visibility checks.
 fn bench_concurrent_visibility_checks(c: &mut Criterion) {
     let mut group = c.benchmark_group("concurrent_visibility");
 
@@ -858,6 +899,7 @@ criterion_group!(
     bench_batch_edge_insertions,
     bench_batch_edge_updates,
     bench_batch_edge_deletions,
+    bench_hub_cascade_delete,
     bench_batch_insertions_with_prepopulated_graph,
     bench_read_during_rebuild,
     bench_concurrent_visibility_checks,

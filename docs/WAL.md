@@ -43,7 +43,7 @@ AletheiaDB uses a **Concurrent WAL with Striped Lock-Free Ring Buffers** for hig
 | Metric | Value | Notes |
 |--------|-------|-------|
 | Append latency (async) | <100ns | Lock-free path |
-| Throughput (GroupCommit) | 100K+/sec | ACID-compliant |
+| Throughput (GroupCommit) | up to ~40K/sec | ACID-compliant; 64 writers, 4 vCPUs |
 | Throughput (Async) | 500K+/sec | Eventual consistency |
 | Concurrent writers | 64 | Linear scaling |
 
@@ -340,7 +340,7 @@ The following table describes recovery behavior for different crash scenarios:
 **GroupCommit Mode:**
 - **Guarantee:** Committed transactions are durable (ACID-compliant)
 - **Mechanism:** Caller blocks until epoch is flushed and fsynced
-- **Trade-off:** ~10-50ms latency (batched), 100K+/sec throughput
+- **Trade-off:** latency of up to `max_delay_ms` (default 1 ms) plus the fsync. See [Choosing `max_delay_ms`](#choosing-max_delay_ms).
 
 **Async Mode:**
 - **Guarantee:** **NO durability guarantee** until background flush completes
@@ -652,7 +652,7 @@ To optimize recovery performance:
    ```rust
    // Use GroupCommit for production (balance of durability + throughput)
    DurabilityMode::GroupCommit {
-       max_delay_ms: 10,
+       max_delay_ms: 1,
        max_batch_size: 200,
    }
    ```
@@ -708,8 +708,8 @@ let config = ConcurrentWalSystemConfig {
     /// Maximum segment size before rotation (default: 64MB)
     segment_size: 64 * 1024 * 1024,
 
-    /// Number of segments to retain (default: 10)
-    segments_to_retain: 10,
+    /// The fewest sealed segments to keep (default: 2)
+    segments_to_retain: 2,
 
     /// Background flush interval in ms (default: 10)
     flush_interval_ms: 10,
@@ -725,7 +725,7 @@ let config = ConcurrentWalSystemConfig {
     /// Durability mode
     durability_mode: DurabilityMode::GroupCommit {
         max_batch_size: 200,
-        max_delay_ms: 10,
+        max_delay_ms: 1,
     },
 
     /// Write buffer size for segment files (default: 64KB)
@@ -744,9 +744,9 @@ pub enum DurabilityMode {
     Synchronous,
 
     /// Batched fsync with epoch-based waiting - ACID compliant
-    /// Latency: ~10-50ms, Throughput: ~100K/sec
+    /// Latency: up to max_delay_ms + fsync, Throughput: up to ~40K/sec
     GroupCommit {
-        max_delay_ms: u64,      // default: 10
+        max_delay_ms: u64,      // default: 1
         max_batch_size: usize,  // default: 200
     },
 
@@ -764,6 +764,42 @@ pub enum DurabilityMode {
 }
 ```
 
+### Choosing `max_delay_ms`
+
+A `GroupCommit` commit waits until the flusher wakes, every `max_delay_ms`, or
+until `max_batch_size` commits wait. Every database that sets no durability mode
+uses `DurabilityMode::group_commit_default()`: 1 ms and 200 commits. Up to
+0.6.0, a database opened by path waited 10 ms.
+
+Measured on 4 vCPUs, one small node per commit (Issue #4267):
+
+| Writers | Disk | Commits/sec, 10 ms → 1 ms | Median latency | p99 latency |
+|---|---|---|---|---|
+| 1 | fast | 97 → 823 | 10.3 → 1.2 ms | 10.5 → 1.4 ms |
+| 64 | fast | 6,107 → 40,309 | 10.4 → 1.5 ms | 11.8 → 3.6 ms |
+| 256 | fast | 19,307 → 19,194 | 11.5 → 8.7 ms | 33.4 → 46.6 ms |
+| 1 | +2 ms per fsync | 81 → 303 | 12.3 → 3.3 ms | 12.6 → 3.5 ms |
+| 64 | +2 ms per fsync | 5,098 → 16,334 | 12.5 → 3.6 ms | 13.9 → 7.5 ms |
+
+Windows was not measured. Its default timer can be coarser than 1 ms.
+
+Set a longer wait when one of these matters more than latency:
+
+- **Disk operations.** At 1 ms, a busy database does up to 8.5 times as many
+  fsyncs per second. That counts on a disk with a low operations quota, or for
+  flash wear.
+- **Many idle databases in one process.** The flusher wakes every
+  `max_delay_ms`, also with no work. 50 idle databases used 12.6% of a core at
+  1 ms, and 4.1% at 10 ms.
+- **p99 latency at about 256 writers or more**, which was up to 1.4 times higher
+  at 1 ms on disks with a short fsync.
+
+```toml
+[wal.durability_mode.GroupCommit]
+max_delay_ms = 10
+max_batch_size = 200
+```
+
 ### Production Recommendations
 
 | Parameter | Recommendation | Rationale |
@@ -771,10 +807,38 @@ pub enum DurabilityMode {
 | `num_stripes` | 16-32 | Match expected concurrent writers |
 | `stripe_capacity` | 1024 | Balance memory vs backpressure |
 | `segment_size` | 64-128 MB | Balance rotation overhead vs recovery time |
-| `segments_to_retain` | 10-20 | Enough for recovery + debugging |
+| `segments_to_retain` | 2, or more with replicas or a log archive | The fewest sealed segments to keep. The log keeps more until an index save holds their data (see below) |
 | `durability_mode` | `GroupCommit` | Best balance of ACID + performance |
 | `max_append_block_ms` | 30_000 | Long enough that healthy backpressure never trips it |
 | `acquire_timeout_ms` | 120_000 | Strictly above the flush-wait timeout, so a stuck flusher is reported first. Also bounds the foreground wait for the segment writer lock (Issue #3804) |
+
+## Which Segments Are Deleted
+
+The log deletes segments after each index save, and when it starts a new segment.
+It deletes a segment only when all of these are true
+([ADR-0090](adr/0090-the-log-keeps-what-no-snapshot-holds.md),
+[ADR-0093](adr/0093-the-log-shrinks-after-each-save.md)):
+
+- It is older than the last `segments_to_retain` segments.
+- All of its entries are below the LSN of the saved index manifest.
+- It does not hold the last record of a unique constraint. Index files do not
+  hold the constraints.
+
+With the defaults, about 190 MB of log or less is left after a save: two sealed
+segments and the active one. Each segment with the last record of a constraint
+comes on top of that.
+
+**Keep more on a primary with replicas, or when a job archives the log.** A
+replica that was disconnected continues only while the primary still has the
+segments that it lacks. After that it needs a new bootstrap. A job that copies the
+segments for point-in-time restore must run before they are deleted. Set
+`segments_to_retain` to the number of segments that the longest outage, or the
+time between two runs of the job, can fill.
+
+So the log grows between two index saves. If saves fail, it grows until they work
+again. **A database without index persistence** (`with_wal_config`, or
+`persistence.enabled = false`) **keeps its whole log**, because the log is the
+only copy.
 
 ## Stall Diagnosability (Issue #3798)
 
@@ -1325,6 +1389,7 @@ segment. All of this is in `src/storage/wal/segment_reader.rs`:
 | 13 / 14 | Labels as strings |
 | - / 16 | 9-byte header with the WAL key version |
 | 17 / 18 | Version ID of a create |
+| 19 / 20 | Nothing in the entries. It makes 0.6.0 refuse a directory with index files that it cannot read ([ADR-0095](adr/0095-older-builds-refuse-newer-index-files.md)) |
 
 A build reads every older version and writes only the newest. It refuses a
 newer one with `Unsupported WAL version`, so a new version ends the downgrade

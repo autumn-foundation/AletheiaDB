@@ -74,16 +74,24 @@ fn age_index_files(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
 }
 
 #[test]
-fn a_default_close_rewrites_the_index_files() {
+fn a_default_close_writes_the_index_files_only_when_something_is_new() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = open(dir.path(), true);
     add_people(&db, 3);
     drop(db);
     let before = age_index_files(dir.path());
 
-    drop(open(dir.path(), true));
+    let db = open(dir.path(), true);
+    assert_eq!(db.node_count(), 3);
+    drop(db);
+    assert_eq!(index_times(dir.path()), before);
 
-    assert_ne!(index_times(dir.path()), before);
+    let db = open(dir.path(), true);
+    add_people(&db, 1);
+    drop(db);
+    let after = index_times(dir.path());
+    assert!(before.iter().all(|(path, time)| after[path] > *time));
+    assert_eq!(open(dir.path(), false).node_count(), 4);
 }
 
 #[test]

@@ -7,34 +7,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Surprising changes (experimental, `semantic-temporal`):
+  `AletheiaDB::surprising_changes(&SurpriseQuery)` answers "what changed while I
+  was away that I should not just believe?". It lists the values that were replaced
+  much sooner than earlier values of the same property, with the chance of that and
+  the two writes to look at. See the
+  [guide](docs/guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
+
 ### Fixed
 
 - **A backup no longer fails after a small change to a vector.** An update that
   changed fewer than half of the elements of a vector made every later `backup`
   fail with "VectorDelta::Sparse found".
-- `persist_indexes` works again after a history flush. It failed when a node or
-  edge had a small change to a long vector and the version before it was on disk.
-- CI: the nightly workflow runs its tests. The nightly-Rust job filled the
-  runner disk while it compiled, and the Miri job stopped at its first test but
-  reported success. Miri now checks the WAL ring buffer and the vector
-  serialization, and fails when it finds a problem.
-- **Crypto-shred: a write no longer stores an erased subject's data in clear.**
-  A new value for a designated property of an erased subject was refused only
-  while some other subject was active. With none, the write stored the value in
-  clear, and any reader got it. It is now always refused
-  (`FAILED_PRECONDITION`).
-- **Crypto-shred: an update no longer makes sealed properties unreadable.** An
-  update of one property of a designated node or edge sealed the values of the
-  others again, and a read then returned bytes, not the value. A sealed value
-  now stays as it is. Values that an earlier version sealed several times are
-  readable again.
-- Crypto-shred: an update of a property outside the designation works after the
-  erasure. It was refused while another subject was active.
-- Crypto-shred: a retry of `erase_subject` after a failed save of the keyring
-  returned a signed attestation while the key was still on disk. It now finishes
-  the erasure first.
+- The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
+  systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
+  glibc 2.43. The Docker image, the crate and the Python wheels do not have this
+  problem.
+
+## [0.7.0] - 2026-12-30
+
+This release fixes a loss of committed data that every earlier version has, makes
+index saves short enough that they no longer stop commits, and moves old history
+from memory to disk. It has breaking changes, below, so under 0.x SemVer it is a
+minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust 1.97 for
+`http-server` and `aletheia-server`.
+
+**Upgrading from 0.6.x?** Read the [0.6 → 0.7 migration guide](docs/guides/migration-0.6-to-0.7.md).
+In short:
+
+- **Upgrade soon.** The log of 0.6.0 and earlier deletes old segments without a
+  check that an index save holds their data. A crash after more than about 640 MB
+  of log since the last save loses the oldest commits.
+- **There is no way back after the first open.** A 0.6.0 data directory opens in
+  place, and 0.6.0 then refuses it. Copy the directory before you upgrade.
+- **Set `segments_to_retain` if you have replicas or archive the log.** The
+  default is 2 now, not 10.
+- **With cold storage on, history moves to disk by itself.** Set
+  `auto_flush = false` to keep it in memory.
+- **A durable commit waits up to 1 ms for others, not 10 ms.** One writer is about
+  8 times as fast, and there are more fsyncs.
+- **MCP and the daemon refuse unknown arguments** on writes, retractions and
+  deletes. They ignored them before.
+- **HTTP row caps apply to `execute_query` and `bulk_execute_query` as
+  configured**, and a cut result says `truncated: true`.
+- **The TypeScript SDK is 0.3.0**, with corrected response types.
+- Rust API: `PersistenceConfig`, `RetractNodeRequest`, `RetractEdgeRequest` and the
+  index file structs have new fields, `PhysicalOp` has new variants, and
+  `TieredStorage::cold_storage()` returns `&dyn ColdStore`.
+
+Highlights:
+
+- **Incremental index saves** (opt-in): a save after 1,000 changes to 960,000
+  records takes 12 to 15 ms, not 4.8 s.
+- **Saves no longer stop commits**, and an idle database writes nothing.
+- **History on disk**: 400,000 versions took 533 MB of memory after a restart, and
+  take 132 MB with cold storage on.
+- **Property indexes answer `IN` lists**, `OR` of equalities, and patterns that
+  filter on a later node.
+- **Three experimental analyses**: knock-ons, loose ends and volatility shift.
+
+Known issues:
+
+- After a crash, or a close with `persist_on_shutdown = false`, `find_similar` can
+  miss an embedding, or use an old one, if a background save wrote the graph but
+  not yet the vector index (#4303). `rebuild_vector_index` repairs it. 0.6.0 has
+  this too.
+- `backup()` fails after an update that changed fewer than half of the elements of
+  a vector ("VectorDelta::Sparse found"). 0.6.0 has this too.
+- Property index definitions are not in `.albk` backups and are not replicated.
+  Create the indexes again after a restore or on a replica.
+- SQL `SELECT COUNT(*)` without `MATCH` returns the rows, not a count.
+- In a debug build, a query with a very large maximum depth, such as
+  `[:KNOWS*1..1000000]`, can panic in the planner. Release builds answer it.
+
 ### Added
 
+- Half-life reads in a namespace scope (experimental, `semantic-temporal`):
+  `HalfLifeOptions::with_scope(NamespaceScope)` keeps `knowledge_half_life`,
+  `fact_freshness`, `staleness_inventory`, `recheck_schedule`, `nowcast`,
+  `volatility_shift`, `loose_ends` and `knock_ons` to the namespaces an agent may
+  see. Records out of scope are not listed, teach nothing, and do not use up the
+  entity cap. The default is still every namespace. In code: a struct literal of
+  `HalfLifeOptions` needs the new `scope` field, and `with_options` on the query
+  types is no longer a `const fn`.
+- Knock-ons (experimental, `semantic-temporal`):
+  `AletheiaDB::knock_ons(&KnockOnQuery)` answers "this node changed, so which
+  linked ones should have changed too?". It learns which properties follow each
+  other across an edge type, and lists the nodes that were linked at the time,
+  still are, and did not follow: the people whose office is still in Munich after
+  their company moved to Berlin. Read-only.
+- **`PersistenceConfig::incremental_saves`: a save writes only what changed**
+  ([ADR-0091](docs/adr/0091-saves-write-what-changed.md)). After 1,000 changes
+  in a database of 960,000 records, a save takes 12 to 15 ms and not 4.8 s. The
+  records go to sorted files in `indexes/sorted/`, and the background worker
+  merges these. The setting is off by default. The next open after a change of
+  it converts the files, both ways.
 - Loose ends (experimental, `semantic-temporal`):
   `AletheiaDB::loose_ends(&LooseEndsQuery)` answers "this fact changed, so which
   others should have changed with it?". It learns from the history of a label or
@@ -56,29 +125,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edge stays in memory, and every query gives the same answer before and after a
   flush. See [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) and the
   [tiered-storage guide](docs/guides/tiered-storage-guide.md).
-### Fixed
+- `retract_node` and `retract_edge` take an optional `provenance` over MCP, the
+  daemon and the TypeScript client (Issue #4265). It records who said that the
+  fact ended, on the retraction and on each co-retracted edge. In Rust,
+  `RetractNodeRequest` and `RetractEdgeRequest` have a new field, `provenance`.
 
-- MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
-  depth of 3 or more it could miss nodes, with `has_more: false`: a node that
-  the walk first reached at the depth limit was not followed again from a
-  shorter path. On a dense graph most reads lost nodes. This affected current,
-  `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
-- **A power loss no longer undoes a finished write by dropping its directory
-  entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
-  checkpoint and a saved sparse vector index fsynced the file but not the
-  directory after the rename. A new WAL segment, a new shard commit log and a
-  new chain log had the same gap, so on some file systems a power loss could
-  drop the whole file, with acknowledged commits in it.
 ### Changed
 
+- The `sharding-rpc` feature no longer needs the OpenSSL headers to build. It
+  pulled in `native-tls`, which no code used: its TLS is rustls (ADR-0073).
+- **Old history on disk is in sorted files, not in a Redb file**
+  ([ADR-0094](docs/adr/0094-old-history-in-sorted-files.md)). They are in the
+  directory with `.sorted` added to `cold_storage_path`. In our test with 1.6
+  million small versions they took 66 MB, and Redb took 570 MB. A flush of
+  2,000 versions took 18 ms, and 27 ms or more with Redb. **The first open
+  replaces the Redb file.** 0.6.0 moved no history to it, so this is quick. A
+  file with history, from a trunk build or from code that ran a
+  `MigrationService`, is copied one time, which takes longer and needs disk space
+  for the copy.
+- Rust API: `TieredStorage::cold_storage()` returns `&dyn ColdStore`. Import
+  `aletheiadb::storage::cold_store::ColdStore` to call its methods.
+  `RedbColdStorage` is still there for code that builds a tier itself.
+- An index save makes about a quarter fewer heap allocations on a database whose
+  facts change. It built a property map for each changed version in memory, only
+  to copy it to the file data. The files do not change. Backups and checkpoints
+  use the same code.
+- **An older version refuses a data directory that this version opened**
+  ([ADR-0095](docs/adr/0095-older-builds-refuse-newer-index-files.md)). 0.6.0
+  ignores index files that it cannot read. It would open with only what the log
+  still has, and save that over the rest. The first open with this version now
+  writes a log segment that 0.6.0 refuses with `Unsupported WAL version: 19`. In
+  the same way, this version refuses index files of a later one.
+- **`POST /query` answers with half the work.** Every node read and every query
+  row was copied into a JSON tree on one thread, then printed and dropped on
+  another. The response now prints straight from what the database returned. An
+  application session of seven requests runs 52% fewer instructions and makes
+  75% fewer allocations. The responses are unchanged.
+- **The log gets smaller after each index save, and `segments_to_retain` is 2 by
+  default** (it was 10). Old log segments went only when a new segment started,
+  and at least 640 MB of them stayed. Now each save deletes what it covers, and
+  the next open has less to read. **Set `segments_to_retain` before you upgrade if
+  you have replicas or a job that copies the log** for point-in-time restore: with
+  the new default, a replica that misses more than about 128 MB of log needs a new
+  bootstrap, and the copy job must run before the segments go
+  ([ADR-0093](docs/adr/0093-the-log-shrinks-after-each-save.md)).
+- A property index now answers a list of values: `n.email IN ['a', 'b']`, and an
+  `OR` of equalities on one property. Such a query read every node of the label
+  before. `EXPLAIN` shows the scan as `PropertyValuesScan`. The rows and their
+  order do not change. This applies to AQL, Cypher (also to the first node of a
+  pattern with several variables), SQL and the query builder, with both kinds of
+  index. See `docs/guides/property-indexes.md`.
+- A pattern can now start from the index of a later node:
+  `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'` read every
+  `Person` before. It now reads the index on `(Company, name)` and the incoming
+  edges of that company. `EXPLAIN` shows the scan as `PatternEndScan`. The rows
+  and their order do not change. This applies to AQL and the query builder, not
+  yet to Cypher patterns with several variables. See
+  `docs/guides/property-indexes.md`.
+- **Writes stay fast as the database and its hubs grow** (Issue #4290). The
+  delete of a node with its edges read the whole edge list of the node for each
+  edge. Also, a write could compare its new version id with hundreds of stored
+  ids: with 440,000 nodes and 120,000 edges, an update of a node took 2 to 3
+  times as long as before the edges were there. Both costs are gone. In Rust,
+  `FastHashMap` and `FastHashSet` in `core::version` have a new hasher type,
+  `DenseIdHasher`.
+- Moving history to the cold tier takes about a tenth of the CPU instructions,
+  and a read of an old version from disk about two thirds. Each record set up a
+  new zstd context, which cost much more than the compression.
 - **MCP and daemon: a create or update refuses an argument it does not take.**
   `create_node`, `update_node`, `create_edge`, `update_edge`, the two embedding
   writes, and the create and update operations of `apply_batch` dropped such an
   argument and reported success. A `valid_from` in place of `valid_time` recorded
   the fact as true from now on. They now answer `INVALID_ARGUMENT` with
   `details.reason: "unknown_argument"` and the accepted names, and write nothing.
-  A client that sends extra keys on these calls must drop them. The Rust API,
-  reads, deletes and retractions are unchanged.
+  A client that sends extra keys on these calls must drop them. The Rust API and
+  reads are unchanged.
+- **MCP and daemon: the retract and delete tools refuse an argument they do not
+  take** (Issue #4265). `retract_node` with `valid_to` in place of `valid_time`
+  ended the fact now, and a second call could not correct the date.
+  `retract_node`, `retract_edge`, `delete_node`, `delete_edge`,
+  `delete_node_cascade` and the delete operations of `apply_batch` now answer
+  `INVALID_ARGUMENT` with `details.reason: "unknown_argument"`, and write
+  nothing. A client that sends extra keys on these calls must drop them.
 - **A question about the past no longer builds an index to answer once.** On a
   store with more than 4,096 vectors, the first as-of vector search near a past
   time built an HNSW of that time. The search now scans the snapshot, with exact
@@ -89,13 +217,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A database with cold storage on now moves history to disk after the
   upgrade.** Before, `migration_age_threshold` and `max_hot_versions` had no
   effect, and all history stayed in memory. Set `auto_flush = false` to keep
-  that. After a version moved, an older AletheiaDB cannot read `cold.redb`.
+  that.
 - **Index files have a new format (5).** They carry the text of string properties.
   Before, that text went in the string table of the process and stayed in memory
   until the end, also for old versions on disk. In our test with 400,000
   versions, memory after a restart went from 533 MB without cold storage to
-  132 MB with it. Older files load. An older AletheiaDB cannot read the new
-  files, but it can restore a new backup.
+  132 MB with it. Older files load.
+- **A durable commit waits up to 1 ms for others, not 10 ms** (Issue #4267). This
+  is the default of `AletheiaDB::open`, `ALETHEIADB_DATA_DIR`, tenants and
+  restore. A config file with no durability setting waited 2 ms, and now also
+  waits 1 ms. A commit is as durable as before. In our test, one writer went from
+  97 to 823 commits per second and 64 writers from 6,107 to 40,309. The costs: up
+  to 8.5 times as many fsyncs under load, more idle CPU with many open databases
+  (50 use 12.6% of a core, before 4.1%), and at 256 writers a p99 up to 1.4 times
+  higher. A config that sets `max_delay_ms` keeps its value; set 10 to get the
+  old wait. See [WAL.md](docs/WAL.md#choosing-max_delay_ms).
 - `GraphIndexData`, `GraphIndexDelta` and `TemporalIndexData` have a new field
   `texts`. To restore a property map from one of them, use
   `restore_property_map_from`.
@@ -106,6 +242,131 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- TypeScript SDK: the README's Quickstart runs as written. It named port 8080,
+  and the server listens on 1963. It did not say how to start a server, or that
+  the Docker image runs one without these routes. The point-in-time block read
+  nodes before they existed, and four more blocks used undefined names. The
+  examples now create the data that they read. `just onramp-typescript` runs the
+  README and the examples against a real server, and CI does so too.
+- **A revoke of an API key that failed to save can be sent again.** When the key
+  file could not be written (a full disk), `POST /admin/keys/revoke` answered
+  `500` and the key stopped working, as documented. But the repeated revoke
+  answered `404` and wrote nothing, so the key came back at the next restart. It
+  now writes the file. If a revoke answered `500` on an earlier version, look for
+  the key in `GET /admin/keys` after the next restart, and revoke it again.
+- **The daemon records which API key made a write.** `aletheia-daemon` checked
+  the key and then stored the version without `provenance.principal`, on every
+  write route and `/mcp` write tool, so history and a signed audit export could
+  not say who made a change. Creates, updates, deletes and retracts now carry
+  the key's name, as on the stdio MCP server. Versions already stored stay
+  without one.
+- `apply_batch` records the caller on the nodes and edges that it deletes. No
+  MCP server did.
+- **Vector index: a process that died during a save no longer blocks the
+  index.** The save writes the usearch file, then the id mappings. A process
+  that died between the two left vectors that no node owns. Then
+  `rebuild_vector_index` failed on every open with "the vector operation is not
+  valid", because usearch refused a key that it already held. The open now
+  skips such an index with a warning, as it does for a corrupted file, and
+  `rebuild_vector_index` builds it again from the nodes.
+- **`ShardedVectorIndex`: a save keeps the mappings of each shard.** All shards
+  wrote one mappings file, so a loaded index named the wrong nodes. The shard
+  files are now `<path>.shard_N.usearch`. An index of one shard that an earlier
+  version saved still loads. An index of more shards is refused in most cases,
+  because its mappings are lost: build it again.
+- CI: the nightly workflow runs its tests. The nightly-Rust job filled the
+  runner disk while it compiled, and the Miri job stopped at its first test but
+  reported success. Miri now checks the WAL ring buffer and the vector
+  serialization, and fails when it finds a problem.
+- **A database opens after `enable_encryption` and a later key rotation.** The
+  rotation did not record the new key in `encryption.state`, so the next open
+  used the old key and could not decrypt the data. The same was true for a
+  database restored from an encrypted backup. To open a database that already has
+  this problem, see
+  [`keys rotate`](docs/ENCRYPTION.md#keys-rotate--master-key-rotation).
+- After a key rotation, the running database uses the new key for a second
+  rotation, for `disable_encryption`, and for a new crypto-shred subject. It used
+  the old key until a reopen, so the data of such a subject was unreadable after
+  the reopen.
+- A key rotation that stopped after it re-encrypted the WAL or cold storage, and
+  before its end, is finished by the next open. That open could not decrypt cold
+  storage, or could give new writes LSNs that were already in use.
+- **The write-ahead log no longer deletes commits that no index save holds.** It
+  kept the last `segments_to_retain` segments (10 of 64 MB by default) and deleted
+  older ones without that check. A crash after more than about 640 MB of log since
+  the last save lost the oldest commits, with no error. A database without index
+  persistence lost them also at a clean close. Every release since 0.1.0 has this
+  problem. The log now keeps a segment until a save holds its data, so it can need
+  more disk space between saves. Without index persistence it keeps everything
+  ([ADR-0090](docs/adr/0090-the-log-keeps-what-no-snapshot-holds.md)).
+- **Unique constraints stay after a key change and in a long log.**
+  `enable_encryption`, `rotate_index_keys` and `disable_encryption` lost every
+  unique constraint at the next open, and so did the deletion of old log segments.
+  If you used one of these with an earlier version, compare
+  `list_unique_constraints()` with what you expect.
+- A background index save no longer passes a commit that is durable but not yet in
+  memory. A crash at that moment lost the commit.
+- **Background index saves no longer stop commits.** The history save held the
+  history lock while it converted every version, for seconds on a large database.
+  Background, shutdown and replica saves now copy the state first and convert the
+  copy with no lock held, as `persist_indexes()` does.
+- **A save with nothing new to write is skipped.** The background saves run on a
+  timer too, and wrote every index file again on an idle database. So did each
+  close, also after an open that wrote nothing or just after `persist_indexes()`.
+- **`aletheia verify` no longer reports tampering on a database that nobody
+  changed.** With the provenance chain on, a batch that updated a node and wrote
+  something else made `verify_chain` fail after a restart. The chain bound an
+  internal version id that the log does not hold. Chains of older versions that
+  failed for this reason pass again. See
+  [ADR-0092](docs/adr/0092-the-chain-does-not-bind-structural-ids.md).
+- Two index saves at the same time no longer mix. A slow background save could put
+  its older file over the file of a later `persist_indexes()`, and a crash then
+  lost the commits between them.
+- **Crypto-shred: a write no longer stores an erased subject's data in clear.**
+  A new value for a designated property of an erased subject was refused only
+  while some other subject was active. With none, the write stored the value in
+  clear, and any reader got it. It is now always refused
+  (`FAILED_PRECONDITION`).
+- **Crypto-shred: an update no longer makes sealed properties unreadable.** An
+  update of one property of a designated node or edge sealed the values of the
+  others again, and a read then returned bytes, not the value. A sealed value
+  now stays as it is. Values that an earlier version sealed several times are
+  readable again.
+- Crypto-shred: an update of a property outside the designation works after the
+  erasure. It was refused while another subject was active.
+- Crypto-shred: a retry of `erase_subject` after a failed save of the keyring
+  returned a signed attestation while the key was still on disk. It now finishes
+  the erasure first.
+- MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
+  depth of 3 or more it could miss nodes, with `has_more: false`: a node that
+  the walk first reached at the depth limit was not followed again from a
+  shorter path. On a dense graph most reads lost nodes. This affected current,
+  `as_of_*` and cursor reads. A read with a narrowing `namespace` was right.
+- **An encrypted database no longer opens empty with the wrong key or cipher**
+  (Issue #4272). With `algorithm = "auto"`, a data directory that moved between
+  x86_64 and ARM was read with the wrong cipher, and open could return an empty
+  database with no error. `auto` now uses the cipher that the files were written
+  with. If the key or a named cipher cannot read the files, open fails with an
+  encryption error and changes no index file.
+- **A power loss no longer undoes a finished write by dropping its directory
+  entry** (Issue #4055). A rewrite of the provenance chain log, the chain head
+  checkpoint and a saved sparse vector index fsynced the file but not the
+  directory after the rename. A new WAL segment, a new shard commit log and a
+  new chain log had the same gap, so on some file systems a power loss could
+  drop the whole file, with acknowledged commits in it.
+- `find_similar` and `find_similar_in` accept any `k` (Issue #4260).
+  `usize::MAX` panicked in a debug build. It now returns every match, up to the
+  cap of 100,000. The same fault is fixed in as-of vector search,
+  `traverse_and_rank`, `collect_node_id_page`, `GestaltMatcher::find_matches`
+  and `Hindsight::find_similar`.
+- **HTTP `execute_query` and `bulk_execute_query` say when they drop rows**
+  (Issue #4262). Both stopped at 10,000 rows without `truncated: true`, and
+  ignored a higher `max_result_rows`. A cut result now has the flag, or is a
+  `413` under the `Reject` policy, and an override up to the operator ceiling
+  works. In `bulk_execute_query` the cap now applies to the rows of each
+  statement, and a cut statement has its own `truncated: true`; before, a low cap
+  dropped whole statements. A cap above 20,000 also raises the total row budget
+  of the request. With `QueryLimitsConfig::disabled()` both return every row.
 - The cold tier stored some versions with a loss: the logical part of a
   timestamp, changes of vectors, nested arrays, and sparse vectors in arrays.
 - `list_changes` over cold history could leave out a change at a page border when
@@ -114,6 +375,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next open.
 - Many distinct string values no longer fill the string table and stop the
   background save of the indexes.
+- **SQL `FROM edges` honours its time clause** (Issue #4261). `FOR SYSTEM_TIME`
+  and `FOR VALID_TIME` had no effect on `edges`: the query returned the edges of
+  now, without an error. It now returns the edges of that time, and `WHERE` and
+  `ORDER BY` read the properties they had then. A `SYSTEM_TIME BETWEEN` range is
+  refused, as on `nodes`. `PhysicalOp` has a new variant, `TemporalEdgeScan`.
+- **TypeScript SDK: ten methods declare the response that the server sends**
+  (Issue #4288). `getNodeAtTime` and the other five point-in-time reads,
+  `getNodeHistory`, `getEdgeHistory`, `query` and `hybridQuery` declared a shape
+  that no server sends, so strict-mode code compiled and then read `undefined`.
+  Only the types change, not the requests or the values. This breaks code that
+  used the old types: see
+  [`COMPATIBILITY.md`](clients/typescript/COMPATIBILITY.md#response-types-corrected-after-021).
 - An open with cold storage no longer decodes every version on disk, and the
   cache of the cold tier is 64 MB. It could grow to 1 GB.
 - **Listing a rare label in a namespace no longer reads the whole namespace.**
@@ -121,6 +394,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `namespace`, tested every node of the namespace. It now reads the label index
   when that is cheaper. On 10,000 nodes, a page of a label that 1% of them have
   runs 81% fewer instructions. The results are the same.
+- **A deleted node no longer fails every query that reaches it** (Issue #4263). A
+  plain `delete_node` or `bulk_delete_nodes` keeps the edges of the node. A
+  current-state hop over such an edge failed the whole query with "Node not
+  found", and HTTP `find_neighbors` answered 500. Both now leave the deleted node
+  out and return the live ones, as `AS OF` now did. A variable-length hop no
+  longer goes through a deleted node, now or at a past time. `SemanticPathfinder`
+  and the navigator, synapse, janus, telepathy and gestalt searches
+  follow the same rule.
 
 ## [0.6.0] - 2026-12-27
 
@@ -371,11 +652,6 @@ Known issues:
   goes through the versions once and reads a property once per version. On the
   window workload (monthly, weekly and daily windows over 2,000 accounts), the
   queries run 38% fewer instructions. Results are unchanged.
-- **`POST /query` answers with half the work.** Every node read and every query
-  row was copied into a JSON tree on one thread, then printed and dropped on
-  another. The response now prints straight from what the database returned. An
-  application session of seven requests runs 52% fewer instructions and makes
-  75% fewer allocations. The responses are unchanged.
 - **The MCP `query` tool answers with less than half the work.** Each row of a
   Cypher or AQL result was copied through up to three JSON trees and printed
   twice, once only to measure it. The rows now print once, straight from the

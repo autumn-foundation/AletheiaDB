@@ -308,24 +308,27 @@ The "Mutation Testing" workflow (`.github/workflows/mutants.yml`) has two paths:
   - `Mutants (PR diff)` runs `gate --shards-dir … --expected-shards …` on
     the sum. A failed, cancelled, missing, or empty shard fails the check,
     because part of the plan was not tested.
-- **Weekly (informational rotating sample)**: every Sunday, 12 of 96
-  round-robin shards run (~12.5% of all mutants). cargo-mutants' *default*
+- **Weekly (informational rotating sample)**: every Sunday, 12 of 1200
+  round-robin shards run (1% of all mutants, about 24 per job). cargo-mutants' *default*
   sharding is `slice` (contiguous chunks of the mutant list in file order —
   a biased sample); we pass `--sharding round-robin` (mutant `i` runs on
-  shard `i % k`) so any subset of shards is a systematic, project-wide
-  sample. Each weekly run therefore publishes an unbiased project-wide score
+  shard `i % k`). The 12 shards are 100 apart, so together they test every
+  100th mutant: a systematic, project-wide sample. Each weekly run therefore publishes an unbiased project-wide score
   estimate (`mutants-weekly-score` artifact containing `score.json`), and
-  the rotating start index walks through all 96 shards so the whole project
-  is covered **approximately** every 8 weeks (approximately: GitHub pauses
+  the rotating start index walks through all 1200 shards so the whole project
+  is covered **approximately** every 100 weeks (approximately: GitHub pauses
   cron on repository inactivity, a failed week skips its window, and code
   churn reassigns round-robin positions between weeks). Shard indexes are
-  0-based (`--shard 0/96` … `--shard 95/96`). The epoch-week number and
+  0-based (`--shard 0/1200` … `--shard 1199/1200`). The epoch-week number and
   rotating start are pinned **once per run** by a small setup job and passed
   to the shard jobs and the aggregate via job outputs, so re-running a
   failed shard hours later (even across the epoch-week boundary) stays in
-  the same weekly window. If any shard artifact is missing or unusable, the
+  the same weekly window. If any shard artifact is missing or unusable, or a
+  shard stopped before it tested its whole list (`unfinished_shards`), the
   published summary and `score.json` are marked **partial** rather than
-  passed off as a full weekly estimate.
+  passed off as a full weekly estimate. Unfinished shards mean the tree has
+  outgrown the geometry: raise `TOTAL_SHARDS` in
+  `crates/xtask/src/mutants.rs` (Issue #4268).
 - Both paths run tests under **cargo-nextest** (`--test-tool nextest`) for
   faster per-mutant test runs. Note: nextest does not run doctests, so a
   mutant only caught by a doctest would be reported as missed.
@@ -485,7 +488,7 @@ just ci
 
 ## Coverage Goals by Component
 
-Based on CLAUDE.md targets:
+Based on AGENTS.md targets:
 
 | Component | Target Coverage | Rationale |
 |-----------|----------------|-----------|

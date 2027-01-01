@@ -4,7 +4,7 @@
 //!   `tests/lsn_recovery_regression.rs` runs under
 //!   `DurabilityMode::Synchronous`, but `AletheiaDB::open(path)` — the
 //!   documented one-line durable entry point — defaults to
-//!   `DurabilityMode::GroupCommit { max_delay_ms: 10, max_batch_size: 200 }`
+//!   `DurabilityMode::group_commit_default()`
 //!   (see `durable_config_for_data_dir` in `src/config.rs`). GroupCommit
 //!   batches fsyncs, so its crash window differs and was unexercised. These
 //!   tests re-run the #3419 (persist-between-two-writes boundary) and #3420
@@ -52,10 +52,7 @@ use tempfile::tempdir;
 
 /// The exact GroupCommit durability the `open(path)` default uses
 /// (`durable_config_for_data_dir` in `src/config.rs`).
-const OPEN_DEFAULT_GROUP_COMMIT: DurabilityMode = DurabilityMode::GroupCommit {
-    max_delay_ms: 10,
-    max_batch_size: 200,
-};
+const OPEN_DEFAULT_GROUP_COMMIT: DurabilityMode = DurabilityMode::group_commit_default();
 
 /// Serialize tests: index persistence round-trips the global string interner.
 static GC_RECOVERY_TEST_MUTEX: Mutex<()> = Mutex::new(());

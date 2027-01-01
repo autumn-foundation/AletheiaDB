@@ -8,8 +8,8 @@ There are two kinds:
 
 | Kind | Answers | Cost |
 | --- | --- | --- |
-| `equality` (default) | `=` | One entry for each node that has an indexable value |
-| `ordered` | `=`, `<`, `<=`, `>`, `>=`, `STARTS WITH`, `ORDER BY ... LIMIT` | One sorted entry for each node of the label |
+| `equality` (default) | `=`, `IN` | One entry for each node that has an indexable value |
+| `ordered` | `=`, `IN`, `<`, `<=`, `>`, `>=`, `STARTS WITH`, `ORDER BY ... LIMIT` | One sorted entry for each node of the label |
 
 An index never changes the result of a query. It changes how much the query
 reads.
@@ -74,22 +74,41 @@ AQL, Cypher, SQL and the Rust query builder use the same planner.
 - **Filter.** The planner takes the index that returns the fewest nodes. The
   whole `WHERE` runs on those nodes. Two bounds on one property become one range:
   `n.age >= 18 AND n.age < 30`.
+- **List of values.** `n.email IN ['a@x.org', 'b@x.org']` reads one index entry
+  for each value. So does an `OR` of equalities on one property:
+  `n.email = 'a@x.org' OR n.email = 'b@x.org'`.
 - **Top N.** `ORDER BY n.age LIMIT 10` reads the index in order and stops after
   10 rows that pass the filter. It needs one property sort key and a `LIMIT`.
 - **Cypher patterns with several variables.** The first node of the pattern can
-  start from an index.
+  start from an index: an equality, a range or a list of values.
+- **A later node of a pattern.** In
+  `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'`, an index on
+  `(Company, name)` leads to the company, and its incoming edges lead to the
+  people. The query then starts at those people, not at each `Person`. This works
+  for an equality, a range, a list of values and a node id, over any number of
+  hops, in AQL and the query builder.
 
 A large range scan runs on several cores, as a label scan does. An index-order
 scan runs on one core, because it stops early.
 
 `EXPLAIN` shows `PropertyRangeScan` or `PropertyOrderScan` when an ordered index
-is used.
+is used, and `PropertyValuesScan` for a list of values. `PatternEndScan` shows a
+start from a later node, with that node's index as `end`.
+
+A list that keeps many nodes does not always use the index. With a small `LIMIT`
+the planner can read the label, or the order of an `ORDER BY`, because these stop
+early.
+
+A pattern starts from a later node only when that can read at most a quarter of
+the nodes that the first node would read. The engine counts the edges as it
+follows them. If there are too many, it stops and reads the first nodes instead.
 
 These queries still read the whole label:
 
 - `AS OF` and `BETWEEN` queries. An index holds the current state only.
-- `OR`, `NOT`, `<>`, `IN`, `CONTAINS` and `ENDS WITH`.
+- `NOT`, `<>`, `CONTAINS`, `ENDS WITH`, and an `OR` over two properties.
 - `ORDER BY` with no `LIMIT`, or with two or more keys.
+- A Cypher pattern with several variables whose `WHERE` names only a later node.
 
 There are no indexes on edges, and none on two properties together.
 

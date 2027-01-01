@@ -37,7 +37,7 @@ const INVENTORY_JSON: &str = include_str!(concat!(
     "/../../tests/parity/inventory.json"
 ));
 
-/// The six #3360 cursorable tools (CLAUDE.md "Cursor continuation for large
+/// The six #3360 cursorable tools (AGENTS.md "Cursor continuation for large
 /// scans"): `list_nodes`, `find_nodes_at_time`, `get_outgoing_edges`,
 /// `get_incoming_edges`, `traverse`, `query`. Inventory carries a `budgetable` flag but
 /// no `cursorable` flag, so the cursorable set is pinned here and cross-checked

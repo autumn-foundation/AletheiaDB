@@ -2,9 +2,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
+use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwapOption;
 
@@ -16,6 +16,8 @@ use super::strings::{
     FileSpace, InternerRemap, load_string_interner_with_keyring, save_string_table_with_keyring,
 };
 use crate::encryption::cipher::Cipher;
+use crate::storage::wal::LSN;
+use crate::storage::wal::flush_coordinator::FlushCoordinator;
 
 /// Manages index persistence directory structure.
 pub struct IndexPersistenceManager {
@@ -48,13 +50,23 @@ pub struct IndexPersistenceManager {
     /// then observes `Some`, and returns the existing rejection `Err`. A private
     /// LEAF taken only at the top of install; the hot persist/load paths never
     /// touch it, and the install body acquires no other AletheiaDB primitive
-    /// while holding it (CLAUDE.md lock order).
+    /// while holding it (AGENTS.md lock order).
     #[cfg(not(target_arch = "wasm32"))]
     install_lock: Mutex<()>,
     /// The string table of this directory, in file order (Issue #4021). Every
     /// index file of the directory stores positions in it, never live ids. A
     /// private leaf: a holder takes no other AletheiaDB lock.
     file_space: parking_lot::Mutex<FileSpace>,
+    /// The log of this database. It deletes only segments below the LSN of the
+    /// manifest on disk, so each manifest save publishes that LSN to it. The
+    /// lock also makes one manifest save at a time, so the published LSN is that
+    /// of the file. Below it are only the leaf locks of the log.
+    log: parking_lot::Mutex<Weak<FlushCoordinator>>,
+    /// Held for a whole save. See [`Self::lock_saves`].
+    save_lock: parking_lot::Mutex<()>,
+    /// Which files a save writes. A private leaf.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) layout: parking_lot::RwLock<super::incremental::Layout>,
 }
 
 impl IndexPersistenceManager {
@@ -66,6 +78,10 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            log: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -84,6 +100,10 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            log: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -111,6 +131,10 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            log: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -129,6 +153,10 @@ impl IndexPersistenceManager {
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
             file_space: parking_lot::Mutex::new(FileSpace::default()),
+            log: parking_lot::Mutex::default(),
+            save_lock: parking_lot::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            layout: parking_lot::RwLock::default(),
         }
     }
 
@@ -364,6 +392,18 @@ impl IndexPersistenceManager {
         }
     }
 
+    /// Wait for a running save, and keep other saves out.
+    ///
+    /// Take it before the applied watermark is read. Without it, a slow save
+    /// can put its older file over the file of a later save, while the manifest
+    /// has the LSN of the later one. Recovery would then skip the commits
+    /// between the two.
+    ///
+    /// It comes before every lock of a commit. It is not reentrant.
+    pub(crate) fn lock_saves(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.save_lock.lock()
+    }
+
     /// The LSN of the manifest on disk, before anything else is loaded.
     ///
     /// Returns `None` if there is no readable manifest.
@@ -380,7 +420,39 @@ impl IndexPersistenceManager {
     /// Save the manifest.
     pub fn save_manifest(&self, manifest: &IndexManifest) -> Result<()> {
         self.ensure_directories()?;
-        save_manifest_with_keyring(manifest, &self.manifest_path(), self.keyring().as_ref())
+        // A version of AletheiaDB that does not know the sorted files warns
+        // about this number. Without it, it takes the directory for empty.
+        #[cfg(not(target_arch = "wasm32"))]
+        let sorted = self.incremental().map(|_| {
+            let mut manifest = manifest.clone();
+            manifest.version = super::MANIFEST_VERSION_SORTED;
+            manifest
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let manifest = sorted.as_ref().unwrap_or(manifest);
+        let one_save_at_a_time = self.log.lock();
+        let log = one_save_at_a_time.upgrade();
+        // A failed save can leave either manifest on disk, so the lower LSN
+        // holds until the save is done.
+        if let Some(log) = &log {
+            log.snapshot_lsn().lower_to(LSN(manifest.lsn));
+        }
+        save_manifest_with_keyring(manifest, &self.manifest_path(), self.keyring().as_ref())?;
+        if let Some(log) = &log {
+            log.snapshot_lsn().set(LSN(manifest.lsn));
+            // The save is good without the deletion. The next one tries again.
+            if let Err(e) = log.cleanup_old_segments() {
+                crate::storage::wal::log_wal_diagnostic(&format!(
+                    "Old WAL segments stay after an index save: {e}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Let `log` delete the segments that each later manifest save covers.
+    pub(crate) fn shrink_after_saves(&self, log: &Arc<FlushCoordinator>) {
+        *self.log.lock() = Arc::downgrade(log);
     }
 
     /// Save the string interner, returning the exact number of strings written.

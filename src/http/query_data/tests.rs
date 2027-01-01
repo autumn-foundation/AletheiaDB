@@ -258,6 +258,13 @@ prop_compose! {
     }
 }
 
+fn capped(rows: Vec<QueryRow>) -> CappedRows {
+    CappedRows {
+        rows,
+        truncated: false,
+    }
+}
+
 /// Compare the text of `data` with that of `expected`.
 fn assert_prints(data: &QueryData, expected: &Value) -> Result<(), TestCaseError> {
     let text = serde_json::to_string(data).expect("data prints");
@@ -279,11 +286,16 @@ proptest! {
             .iter()
             .map(|row| query_row_to_json(row.clone()).expect("row"))
             .collect();
-        assert_prints(&QueryData::Rows(rows.clone()), &json!(values))?;
+        assert_prints(&QueryData::Rows(capped(rows.clone())), &json!(values))?;
 
         let query = "MATCH (n) WHERE n.name = \"x\" RETURN n".to_string();
-        let expected = json!([{"query": query, "rows": values}]);
-        assert_prints(&QueryData::Statements(vec![StatementRows { query, rows }]), &expected)?;
+        let expected = json!([
+            {"query": query, "rows": values},
+            {"query": query, "rows": [], "truncated": true},
+        ]);
+        let whole = StatementRows { query: query.clone(), result: capped(rows) };
+        let cut = StatementRows { query, result: CappedRows { rows: vec![], truncated: true } };
+        assert_prints(&QueryData::Statements(vec![whole, cut]), &expected)?;
     }
 
     #[test]
@@ -318,7 +330,7 @@ fn nested(levels: usize) -> PropertyValue {
 fn a_value_that_nests_too_deep_is_an_error() {
     let print = |levels| {
         let row = QueryRow::from_columns(vec![("x".to_string(), nested(levels))]);
-        serde_json::to_vec(&QueryData::Rows(vec![row])).map_err(|e| e.to_string())
+        serde_json::to_vec(&QueryData::Rows(capped(vec![row]))).map_err(|e| e.to_string())
     };
     assert!(print(MAX_RECURSION_DEPTH - 1).is_ok());
     // The message is the one that the client reads, with no position in it.
@@ -344,13 +356,12 @@ fn the_row_cap_counts_and_cuts_lists_only() {
     let rows = || vec![QueryRow::from_entity(EntityResult::Null); 3];
     let statement = |_| StatementRows {
         query: String::new(),
-        rows: rows(),
+        result: capped(rows()),
     };
     for mut list in [
         QueryData::Json(json!([1, 2, 3])),
         QueryData::Nodes(nodes()),
-        QueryData::Rows(rows()),
-        QueryData::Statements((0..3).map(statement).collect()),
+        QueryData::Rows(capped(rows())),
     ] {
         assert_eq!(list.row_count(), Some(3), "{list:?}");
         list.truncate_rows(2);
@@ -363,6 +374,7 @@ fn the_row_cap_counts_and_cuts_lists_only() {
             nodes: nodes(),
             missing_node_ids: vec![],
         },
+        QueryData::Statements((0..3).map(statement).collect()),
     ] {
         let before = serde_json::to_string(&single).expect("prints");
         assert_eq!(single.row_count(), None, "{single:?}");

@@ -49,12 +49,12 @@ timings: **[60-Second Quickstart guide →](docs/guides/quickstart.md)**
 
 ```toml
 [dependencies]
-aletheiadb = "0.6"
+aletheiadb = "0.7"
 ```
 
 Requires Rust 1.92+ (1.97+ with the `http-server` feature).
-Upgrading from 0.5.x? See the [0.5 → 0.6 migration guide](docs/guides/migration-0.5-to-0.6.md)
-(from 0.4.x: the [0.4 → 0.5 guide](docs/guides/migration-0.4-to-0.5.md) first).
+Upgrading from 0.6.x? See the [0.6 → 0.7 migration guide](docs/guides/migration-0.6-to-0.7.md)
+(from 0.5.x: the [0.5 → 0.6 guide](docs/guides/migration-0.5-to-0.6.md) first).
 
 To try trunk without building it, the rolling
 [`edge` prerelease](https://github.com/autumn-foundation/AletheiaDB/releases/tag/edge)
@@ -212,7 +212,10 @@ Averages across 30–212 datapoints of continuous CI runs:
 | k-NN search (k=10, 1K vectors) | 55.3 µs | < 10 ms |
 | k-NN search (k=10, 10K vectors) | 127.2 µs | < 10 ms |
 | Graph + vector hybrid (k=10) | 22.5 µs | < 20 ms |
-| WAL throughput (GroupCommit) | ~100K ops/sec | — |
+
+Durable commits with the default settings reach about 800/sec with one writer and
+40,000/sec with 64, on 4 vCPUs and a fast disk
+([measurements](docs/WAL.md#choosing-max_delay_ms)).
 
 ---
 
@@ -236,7 +239,7 @@ All features are off by default except `config-toml`.
 
 `nova` does **not** include `semantic-search` — use both flags if you want everything:
 ```toml
-aletheiadb = { version = "0.6", features = ["nova", "semantic-search"] }
+aletheiadb = { version = "0.7", features = ["nova", "semantic-search"] }
 ```
 
 ---
@@ -249,6 +252,7 @@ aletheiadb = { version = "0.6", features = ["nova", "semantic-search"] }
 | [Why AletheiaDB](docs/guides/why-aletheiadb.md) | The problem it solves; when to use it |
 | [Core Concepts](docs/guides/core-concepts.md) | Bi-temporal model, nodes, edges, WAL, vector search |
 | [Installation](docs/guides/installation.md) | Prerequisites, feature flags, building from source |
+| [0.6 → 0.7 Migration](docs/guides/migration-0.6-to-0.7.md) | Upgrading a 0.6.x deployment to 0.7.0 |
 | [0.5 → 0.6 Migration](docs/guides/migration-0.5-to-0.6.md) | Upgrading a 0.5.x deployment to 0.6.0 |
 | [0.4 → 0.5 Migration](docs/guides/migration-0.4-to-0.5.md) | Upgrading a 0.4.x deployment to 0.5.0 |
 | [0.3 → 0.4 Migration](docs/guides/migration-0.3-to-0.4.md) | Upgrading a 0.3.x deployment to 0.4.0 |
@@ -318,8 +322,8 @@ maintain ≥ 88% line, function and region coverage and pass
 ## Known Limitations
 
 **Orphaned edges**: `delete_node` removes only the node; edges connecting to
-it remain. Use `delete_node_cascade` to atomically remove the node and all
-its edges.
+it remain. Queries skip the deleted node. Use `delete_node_cascade` to
+atomically remove the node and all its edges.
 
 ---
 

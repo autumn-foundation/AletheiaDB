@@ -18,11 +18,16 @@ mod audit_text_forgery;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
 mod cypher_vector_paging;
+mod encrypted_open_key;
 mod history_flush;
+mod incremental_saves;
 mod looped_history_reopen;
+mod newer_files_refused;
 #[cfg(feature = "cypher")]
 mod order_by_alias;
 mod ordered_property_index;
+mod orphaned_edge_reads;
+mod pattern_end_index;
 mod persist_on_shutdown;
 mod query_float_equality;
 mod query_node_labels;
@@ -35,13 +40,16 @@ mod replica_restart_constraints;
 mod scoped_label_listing;
 mod scoped_traverse_deleted_edge;
 mod single_writer_lock;
+mod sql_edges_time_travel;
 mod sql_guide;
 mod sql_match_aliases;
 mod sql_table_labels;
 mod temporal_adjacency_reopen;
 mod temporal_vector_anchor_snapshots;
+mod torn_vector_index_save;
 mod version_id_seed_reopen;
 mod wal_config_reopen;
+mod wal_retention;
 mod warden_chain_unsealed_state;
 #[cfg(feature = "audit-export")]
 mod warden_crypto_shred_writes;

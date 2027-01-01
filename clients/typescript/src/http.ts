@@ -39,7 +39,7 @@ export type AuthScheme = 'bearer' | 'x-api-key';
 
 /** Options for constructing an {@link AletheiaClient}. */
 export interface ClientOptions {
-  /** Base URL of the AletheiaDB HTTP server, e.g. `http://localhost:8080`. */
+  /** Base URL of the AletheiaDB HTTP server, e.g. `http://localhost:1963`. */
   baseUrl: string;
   /** API key. Omit only against a server running in anonymous mode. */
   apiKey?: string;

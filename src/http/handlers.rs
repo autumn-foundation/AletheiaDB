@@ -17,6 +17,7 @@
 
 use crate::api::transaction::WriteOps;
 use crate::auth::AccessClass;
+use crate::core::error::existing_node;
 use crate::core::{Node, NodeId};
 use crate::http::auth::AuthContext;
 use crate::http::config::{
@@ -24,7 +25,7 @@ use crate::http::config::{
 };
 use crate::http::converters::{json_to_parameter_map, json_to_property_map};
 use crate::http::error::{AletheiaHttpError, ResourceLimitExceeded};
-use crate::http::query_data::{CapRows, QueryData, StatementRows};
+use crate::http::query_data::{CapRows, CappedRows, QueryData, StatementRows};
 use crate::http::state::{AppState, InFlightCounter};
 use crate::http::trace::HttpTrace;
 use crate::query::QueryBuilder;
@@ -46,8 +47,9 @@ use std::time::Duration;
 // Resource caps to prevent DoS via deep pagination / large result sets.
 const MAX_DEEP_PAGINATION: usize = 10_000;
 const MAX_NEIGHBOR_LIMIT: usize = 1_000;
-const MAX_EXEC_RESULTS: usize = 10_000;
 const MAX_BULK_ITEMS: usize = 1_000;
+/// The rows that one `bulk_execute_query` may return in total, unless the row cap
+/// of the request is higher.
 const MAX_BULK_EXEC_TOTAL_ROWS: usize = 20_000;
 
 /// Health check response.
@@ -545,13 +547,17 @@ async fn handle_find_neighbors(
             .chain(incoming_iter)
             .flatten()
             .filter(|&neighbor_id| seen_ids.insert(neighbor_id))
+            // An orphaned edge leads to a deleted node, which takes no place
+            // in the page (Issue #4263).
+            .filter(|&neighbor_id| db.current.contains_node(neighbor_id.as_u64()))
             .skip(offset_val)
             .take(scan_limit);
 
         for neighbor_id in combined_iter {
-            let node = db
-                .get_node(neighbor_id)
-                .map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
+            let node = existing_node(db.get_node(neighbor_id))
+                .map_err(|e| AletheiaHttpError::from_db_error(&e))?;
+            // Deleted since the check above.
+            let Some(node) = node else { continue };
             // Issue #3348: keep only neighbor nodes whose provenance passes.
             if let Some(filter) = &prov_filter
                 && !filter.matches(node_provenance(&db, &node).as_ref())
@@ -568,34 +574,48 @@ async fn handle_find_neighbors(
     .await
 }
 
+/// Run one statement and apply the row cap to its rows.
+///
+/// The read stops one row past the cap: that row shows that the result is
+/// incomplete (Issue #4262). The cap applies to a statement of any access class,
+/// because AQL has no statement that writes.
+fn run_statement(
+    db: &crate::AletheiaDB,
+    query: &str,
+    parameters: Option<HashMap<String, Value>>,
+    limits: &EffectiveQueryLimits,
+) -> Result<CappedRows, AletheiaHttpError> {
+    let parsed_query = if let Some(params_json) = parameters {
+        let params = json_to_parameter_map(&params_json).map_err(AletheiaHttpError::BadRequest)?;
+        parse_query_with_params(query, params)
+    } else {
+        parse_query(query)
+    }
+    .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
+
+    let wanted = match limits.max_result_rows {
+        0 => usize::MAX,
+        cap => cap.saturating_add(1),
+    };
+    // Issue #3899: keep the #3234 code and retriable flag of a db error.
+    let rows = db
+        .execute_query(parsed_query)
+        .map_err(|e| AletheiaHttpError::from_query_error(&e))?
+        .take(wanted)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
+
+    let (rows, truncated) = apply_row_cap(rows, limits)?;
+    Ok(CappedRows { rows, truncated })
+}
+
 async fn handle_execute_query(
     db: Arc<crate::AletheiaDB>,
     query: String,
     parameters: Option<HashMap<String, Value>>,
+    limits: EffectiveQueryLimits,
 ) -> Result<QueryData, AletheiaHttpError> {
-    blocking(move || {
-        let parsed_query = if let Some(params_json) = parameters {
-            let params =
-                json_to_parameter_map(&params_json).map_err(AletheiaHttpError::BadRequest)?;
-            parse_query_with_params(&query, params)
-                .map_err(|e| AletheiaHttpError::from_query_error(&e))?
-        } else {
-            parse_query(&query).map_err(|e| AletheiaHttpError::from_query_error(&e))?
-        };
-
-        // Issue #3899: keep the #3234 code and retriable flag of a db error.
-        let results = db
-            .execute_query(parsed_query)
-            .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
-
-        let rows = results
-            .take(MAX_EXEC_RESULTS)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
-
-        Ok(QueryData::Rows(rows))
-    })
-    .await
+    blocking(move || run_statement(&db, &query, parameters, &limits).map(QueryData::Rows)).await
 }
 
 /// Read back the nodes that a bulk write committed.
@@ -762,42 +782,32 @@ async fn handle_bulk_delete_nodes(
 async fn handle_bulk_execute_query(
     db: Arc<crate::AletheiaDB>,
     queries: Vec<ExecuteQueryInput>,
+    limits: EffectiveQueryLimits,
 ) -> Result<QueryData, AletheiaHttpError> {
     validate_bulk_size(&queries, "queries")?;
+    let max_total_rows = match limits.max_result_rows {
+        0 => usize::MAX,
+        cap => cap.max(MAX_BULK_EXEC_TOTAL_ROWS),
+    };
     blocking(move || {
         let mut all_results = Vec::with_capacity(queries.len());
         let mut total_rows = 0usize;
         for (idx, query_item) in queries.into_iter().enumerate() {
-            let parsed_query = if let Some(params_json) = query_item.parameters {
-                let params =
-                    json_to_parameter_map(&params_json).map_err(AletheiaHttpError::BadRequest)?;
-                parse_query_with_params(&query_item.query, params)
-                    .map_err(|e| AletheiaHttpError::from_query_error(&e))?
-            } else {
-                parse_query(&query_item.query)
-                    .map_err(|e| AletheiaHttpError::from_query_error(&e))?
-            };
+            let result = run_statement(&db, &query_item.query, query_item.parameters, &limits)?;
 
-            let rows = db
-                .execute_query(parsed_query)
-                .map_err(|e| AletheiaHttpError::from_query_error(&e))?
-                .take(MAX_EXEC_RESULTS)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
-
-            total_rows = total_rows.saturating_add(rows.len());
-            if total_rows > MAX_BULK_EXEC_TOTAL_ROWS {
+            total_rows = total_rows.saturating_add(result.rows.len());
+            if total_rows > max_total_rows {
                 return Err(AletheiaHttpError::BadRequest(format!(
                     "Bulk query result budget exceeded at query {}: total rows {} > {}",
                     idx + 1,
                     total_rows,
-                    MAX_BULK_EXEC_TOTAL_ROWS
+                    max_total_rows
                 )));
             }
 
             all_results.push(StatementRows {
                 query: query_item.query,
-                rows,
+                result,
             });
         }
         Ok(QueryData::Statements(all_results))
@@ -870,8 +880,8 @@ pub struct QueryEnvelope {
 /// result is a structured `413` error (never retriable — the result is simply
 /// too large).
 ///
-/// Only ever invoked for read-class operations (Issue #3368 review MUST-FIX 1):
-/// a committed write's acknowledgement is never truncated or rejected here.
+/// Never invoked for the acknowledgement of a committed write: that is never
+/// truncated or rejected.
 fn apply_row_cap<T: CapRows>(
     mut data: T,
     limits: &EffectiveQueryLimits,
@@ -910,7 +920,8 @@ fn apply_row_cap<T: CapRows>(
 ///    (review MUST-FIX 1).
 /// 2. **Result-row cap** — truncate-or-reject per policy, **read-class only**.
 ///    A committed write's small acknowledgement (ids / version ids) is never
-///    truncated or `413`'d after the fact.
+///    truncated or `413`'d after the fact. A query string is capped as it runs
+///    (`run_statement`); this function only reports that.
 ///
 /// The **result-byte cap** is enforced by the caller ([`handle_query`]) on the
 /// fully-serialized response envelope, so it too is read-class only and is not
@@ -1013,11 +1024,12 @@ where
 
     // 2. Result-row cap — READ-class ops only. A write acknowledgement is never
     // truncated or rejected after the write has committed.
+    let already_cut = data.is_truncated();
     if is_write {
-        return Ok((data, false));
+        return Ok((data, already_cut));
     }
     let (data, truncated) = apply_row_cap(data, limits)?;
-    Ok((data, truncated))
+    Ok((data, truncated || already_cut))
 }
 
 /// Polymorphic `/query` endpoint. Dispatches on the `operation` tag.
@@ -1150,10 +1162,10 @@ pub async fn handle_query(
                     provenance_filter,
                 } => handle_find_neighbors(db, node_id, limit, offset, provenance_filter).await,
                 QueryRequest::ExecuteQuery { query, parameters } => {
-                    handle_execute_query(db, query, parameters).await
+                    handle_execute_query(db, query, parameters, effective).await
                 }
                 QueryRequest::BulkExecuteQuery { queries } => {
-                    handle_bulk_execute_query(db, queries).await
+                    handle_bulk_execute_query(db, queries, effective).await
                 }
             }
         };
@@ -1258,12 +1270,14 @@ fn operation_name(req: &QueryRequest) -> &'static str {
     }
 }
 
-/// Result-count attribute for a response payload: array length, `nodes` array
-/// length for the bulk-get shape, otherwise `1` for a single entity.
+/// Result-count attribute for a response payload: array length (statements, for
+/// a bulk query), `nodes` array length for the bulk-get shape, otherwise `1` for
+/// a single entity.
 #[cfg(feature = "observability")]
 fn result_count(data: &QueryData) -> usize {
     match data {
         QueryData::FoundNodes { nodes, .. } => nodes.len(),
+        QueryData::Statements(statements) => statements.len(),
         data => data.row_count().unwrap_or(1),
     }
 }

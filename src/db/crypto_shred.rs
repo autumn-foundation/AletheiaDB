@@ -686,7 +686,7 @@ impl CryptoShredState {
         // `db.write(...)` — acquiring `historical`/`wal` — while this method holds
         // the keyring `Mutex`, inverting the lock order (the keyring lock must be
         // *released before* the write-path primitives are taken; see the
-        // lock-order note in CLAUDE.md / seams §6). So erase does NOT call
+        // lock-order note in AGENTS.md / seams §6). So erase does NOT call
         // `db.write` in this slice — no lock-order change is required.
 
         Ok(attestation)
@@ -750,6 +750,15 @@ impl CryptoShredState {
         let cipher: Arc<dyn Cipher> = Arc::from(build()?);
         *guard = Some(Arc::clone(&cipher));
         Ok(cipher)
+    }
+
+    /// Drops the memoized wrap cipher, so that the next use builds it from the
+    /// current master key.
+    pub(crate) fn forget_wrap_cipher(&self) {
+        *self
+            .wrap_cipher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Whether any **active** subject holds a wrapped DEK stamped at a key

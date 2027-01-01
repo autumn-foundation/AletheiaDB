@@ -470,8 +470,14 @@ impl AletheiaDB {
             .wal_dir(tempdir.path().join("wal"))
             .build();
         let mut db = Self::with_full_config(AnchorConfig::default(), wal_config)?;
-        db._tempdir = Some(tempdir);
+        db.own_tempdir(tempdir);
         Ok(db)
+    }
+
+    /// Makes this database own the temporary directory that it lives in.
+    pub(crate) fn own_tempdir(&mut self, tempdir: tempfile::TempDir) {
+        self.wal.never_recovered();
+        self._tempdir = Some(tempdir);
     }
 
     /// Open a database honouring the `ALETHEIADB_CONFIG` and `ALETHEIADB_DATA_DIR`
@@ -613,7 +619,7 @@ impl AletheiaDB {
             .wal_dir(tempdir.path().join("wal"))
             .build();
         let mut db = Self::with_full_config(config, wal_config)?;
-        db._tempdir = Some(tempdir);
+        db.own_tempdir(tempdir);
         Ok(db)
     }
 
@@ -719,7 +725,7 @@ impl AletheiaDB {
         // durable authority applied, and before anything uses a key (ADR-0073).
         config.crypto_profile.check_config(&config).into_result()?;
         let resume = startup::resolve_resume_ciphers(&mut config)?;
-        let keys = startup::AtRestKeys::build(&config)?;
+        let keys = startup::AtRestKeys::build(&mut config)?;
 
         let persistence = startup::PersistenceParts::build(&config, &resume, &keys);
         let (wal, entries) = startup::open_wal(&config, &resume, &keys, &persistence, &dir_lock)?;
@@ -735,6 +741,11 @@ impl AletheiaDB {
             dir_lock,
         );
         let manager = persistence.manager.as_ref();
+        #[cfg(not(target_arch = "wasm32"))]
+        let rotating_to = manager
+            .map(|manager| crate::db::rotation::pending_rotation_target(manager))
+            .transpose()?
+            .flatten();
 
         // Hold the adjacency worker during replay. Else it can compact a
         // half-replayed index (Issue #3850). Settle on this thread with no
@@ -760,6 +771,10 @@ impl AletheiaDB {
         #[cfg(not(target_arch = "wasm32"))]
         db.finish_cold_tier(&config, manager)?;
         db.finish_subject_keyring_rotation(&config, manager)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(manager), Some(source)) = (manager, rotating_to) {
+            db.adopt_key_if_rotated(manager, source)?;
+        }
 
         seed_startup_current_timestamp(&db)?;
         db.open_provenance_chain(&config.chain, &data_root)?;
@@ -947,6 +962,10 @@ impl AletheiaDB {
     pub fn release_dir_lock_for_crash_test(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         self.close_cold_tier_for_crash_test();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(manager) = &self.persistence_manager {
+            manager.close_for_crash_test();
+        }
         self.dir_lock.release();
     }
 

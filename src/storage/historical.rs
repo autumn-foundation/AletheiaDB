@@ -27,7 +27,7 @@ use crate::core::property::PropertyMap;
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{BiTemporalInterval, TimeRange, Timestamp};
 use crate::core::version::{
-    AnchorConfig, EdgeVersion, FastHashMap, NodeVersion, TemporalVersion, VersionData,
+    AnchorConfig, EdgeVersion, FastHashMap, FastHashSet, NodeVersion, TemporalVersion, VersionData,
 };
 use quick_cache::sync::Cache;
 use std::sync::Arc;
@@ -46,6 +46,9 @@ mod reconstruct;
 mod slices;
 mod snapshot_policy;
 mod vector_timeline;
+mod version_map;
+
+use version_map::VersionMap;
 
 pub(crate) use node_candidates::{NO_END, NodeCandidates, split_ids};
 
@@ -209,12 +212,12 @@ pub struct HistoricalStorage {
     /// Safety cap (per entity kind) on the number of ever-versioned entities
     /// `AletheiaDB::schema_as_of` will reconstruct in a single call.
     max_schema_as_of_entities: usize,
-    // All FastHashMap fields below use IdentityHasher to avoid SipHash overhead
+    // All FastHashMap fields below use DenseIdHasher to avoid SipHash overhead
     // on integer keys (NodeId, EdgeId, VersionId are all newtypes over u64).
     /// All node versions, indexed by version ID.
-    node_versions: FastHashMap<VersionId, NodeVersion>,
+    node_versions: VersionMap<NodeVersion>,
     /// All edge versions, indexed by version ID.
-    edge_versions: FastHashMap<VersionId, EdgeVersion>,
+    edge_versions: VersionMap<EdgeVersion>,
     /// Head version ID for each node (most recent).
     node_version_heads: FastHashMap<NodeId, VersionId>,
     /// Head version ID for each edge (most recent).
@@ -464,8 +467,8 @@ impl HistoricalStorage {
             retention_policy,
             max_reconstruction_depth: MAX_RECONSTRUCTION_DEPTH,
             max_schema_as_of_entities: DEFAULT_MAX_SCHEMA_AS_OF_ENTITIES,
-            node_versions: FastHashMap::default(),
-            edge_versions: FastHashMap::default(),
+            node_versions: VersionMap::default(),
+            edge_versions: VersionMap::default(),
             node_version_heads: FastHashMap::default(),
             edge_version_heads: FastHashMap::default(),
             node_version_counts: FastHashMap::default(),
@@ -3615,6 +3618,21 @@ impl HistoricalStorage {
         self.edge_version_counts.reserve(edge_versions / 2);
     }
 
+    /// Note which versions change from now on, for a save that writes only
+    /// those.
+    pub(crate) fn track_changes(&mut self) {
+        self.node_versions.track_changes();
+        self.edge_versions.track_changes();
+    }
+
+    /// The node and edge versions that changed since the last call.
+    pub(crate) fn take_changes(&mut self) -> (FastHashSet<VersionId>, FastHashSet<VersionId>) {
+        (
+            self.node_versions.take_changes(),
+            self.edge_versions.take_changes(),
+        )
+    }
+
     /// Insert a restored node version directly into storage.
     ///
     /// This is used during index loading to restore persisted versions.
@@ -3724,10 +3742,10 @@ impl HistoricalStorage {
         let Some(ref indexes) = self.temporal_indexes else {
             return;
         };
-        for (vid, version) in &self.node_versions {
+        for (vid, version) in self.node_versions.iter() {
             let _ = indexes.sync_version(version.node_id.into(), *vid, version.temporal);
         }
-        for (vid, version) in &self.edge_versions {
+        for (vid, version) in self.edge_versions.iter() {
             let _ = indexes.sync_version(version.edge_id.into(), *vid, version.temporal);
         }
     }

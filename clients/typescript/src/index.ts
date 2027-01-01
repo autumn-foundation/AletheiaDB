@@ -9,7 +9,7 @@
  * ```ts
  * import { AletheiaClient } from '@aletheiadatabase/client';
  *
- * const db = new AletheiaClient({ baseUrl: 'http://localhost:8080', apiKey: KEY });
+ * const db = new AletheiaClient({ baseUrl: 'http://localhost:1963', apiKey: KEY });
  * const alice = await db.createNode({ label: 'Person', properties: { name: 'Alice' } });
  * ```
  *
@@ -75,6 +75,11 @@ export type {
   TraverseResult,
   TraverseResponse,
   CountResponse,
+  PointInTime,
+  NodeAtTimeResponse,
+  EdgeAtTimeResponse,
+  EntityVersion,
+  HistoryResponse,
   NodeHistoryResponse,
   EdgeHistoryResponse,
   IncludeVectorsOption,
@@ -131,6 +136,7 @@ export type {
   HybridQueryResponse,
   QueryLimitsOverride,
   QueryRequest,
+  QueryColumn,
   QueryResponse,
   GetSchemaOptions,
   SchemaResponse,

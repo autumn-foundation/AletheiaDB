@@ -434,7 +434,9 @@ before failing over (see the [Promotion Runbook](promotion-runbook.md)).
   before truncation (tiered-storage migration, retention sweep), it will
   come back to a `resync_required` state and need a fresh bootstrap rather
   than resuming — see [Bootstrap & resume](#bootstrap--resume) above. Size
-  your WAL retention window to your expected maximum replica outage.
+  your WAL retention window to your expected maximum replica outage:
+  `segments_to_retain` in the WAL configuration of the primary. The default is 2
+  segments of 64 MB (10 up to 0.6), and each index save deletes what is older.
 - **Apply-gate isolation is per point lookup, not per scan.** The gate that
   makes a batch apply atomic for readers (see
   [Reader isolation during apply](#reader-isolation-during-apply)) covers point

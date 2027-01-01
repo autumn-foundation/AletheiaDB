@@ -12,7 +12,7 @@ AletheiaDB provides **three complementary persistence systems** for different us
 |--------|---------|----------------|-------------------|
 | **WAL** | Transaction durability | All mutations (creates, updates, deletes) | Minimal (async mode) |
 | **Index Persistence** | Fast cold starts | Current state indexes | 6-30x faster startup |
-| **Cold Storage (Redb)** | Unlimited history | Historical versions (bi-temporal) | Enables unlimited depth |
+| **Cold Storage** | Unlimited history | Historical versions (bi-temporal) | Enables unlimited depth |
 
 **Quickest path:** `AletheiaDB::open(path)` gives you Pattern 2 (WAL + Index
 Persistence) in one line — see below. Reach for `with_unified_config()`
@@ -63,7 +63,7 @@ let config = AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir("data/wal")
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())
@@ -117,7 +117,7 @@ let config = AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir("data/wal")  // Where to store WAL files
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())
@@ -129,7 +129,7 @@ let config = AletheiaDBConfig::builder()
 | Mode | Latency | Throughput | Durability | Use Case |
 |------|---------|------------|------------|----------|
 | **Synchronous** | ~1.5ms | ~600/sec | Full ACID | Critical data |
-| **GroupCommit** | ~10-50ms | ~100K+/sec | Full ACID | Production (recommended) |
+| **GroupCommit** | ~1ms + fsync | up to ~40K/sec | Full ACID | Production (recommended) |
 | **Async** | <100ns | ~500K+/sec | Eventual | Bulk loading |
 
 ### WAL Directory Structure
@@ -152,9 +152,9 @@ WalConfigBuilder::new()
     .num_stripes(16)                        // Concurrent append stripes (power of 2)
     .stripe_capacity(1024)                  // Ring buffer capacity per stripe
     .segment_size(64 * 1024 * 1024)        // 64MB segment size
-    .segments_to_retain(10)                // Keep last 10 segments
+    .segments_to_retain(2)                 // Keep at least 2 old segments
     .durability_mode(DurabilityMode::GroupCommit {
-        max_delay_ms: 10,
+        max_delay_ms: 1,
         max_batch_size: 200,
     })
     .build()
@@ -234,8 +234,11 @@ PersistenceConfig {
     // Memory-mapped loading for large indexes
     use_mmap: true,
 
-    // Save once more when the database closes
+    // Save once more when the database closes, if something changed
     persist_on_shutdown: true,
+
+    // Save only what changed, in sorted files (ADR-0091)
+    incremental_saves: false,
 
     // When the background worker saves each kind of index
     policies: PersistencePolicies::default(),
@@ -244,11 +247,15 @@ PersistenceConfig {
 }
 ```
 
+With `incremental_saves` on, a save takes time for what changed and not for what
+the database holds. The files are in `indexes/sorted/`. Do not delete any of
+them: the log no longer has what they hold, so the next open fails with an error.
+
 A load has no size limit: a store that was saved opens again, whatever its size
 ([ADR-0085](../adr/0085-a-load-takes-what-a-save-wrote.md)). The checksum of
 each file is always checked.
 
-## Part 3: Cold Storage (Redb)
+## Part 3: Cold Storage
 
 Cold storage moves **historical versions** to disk, enabling unlimited bi-temporal history without consuming RAM.
 
@@ -275,9 +282,9 @@ Cold storage moves **historical versions** to disk, enabling unlimited bi-tempor
 └─────────────────┬───────────────────────┘
                   │
 ┌─────────────────▼───────────────────────┐
-│ Cold Tier (Redb on Disk)                │
+│ Cold Tier (sorted files on disk)        │
 │ - Old historical versions               │
-│ - Zstd/LZ4 compressed (3-5x ratio)      │
+│ - Zstd compressed                       │
 │ - Lookup: <1ms                          │
 └─────────────────────────────────────────┘
 ```
@@ -302,18 +309,17 @@ everything except the current versions at once, call `db.flush_history()`. All
 settings are in the
 [tiered-storage guide](tiered-storage-guide.md#automatic-flush).
 
-### Cold Storage File
+### Cold Storage Files
 
 ```
-data/cold.redb          # Single Redb database file
+data/cold.redb.sorted/  # Sorted files: one for each batch, merged in the background
+data/cold.redb          # A short text that stops an older AletheiaDB
 ```
 
-**Redb Features:**
-- Pure Rust (no FFI dependencies)
-- ACID transactions
-- Crash-safe
-- Memory-mapped reads
-- Concurrent readers, single writer
+A batch is one commit. A crash leaves either all of it or nothing. Files never
+change after they are written, and each block has a checksum. A database from a
+build that used one Redb file is converted at the first open: see the
+[tiered-storage guide](tiered-storage-guide.md#upgrade-from-a-redb-file).
 
 ### When to Use Cold Storage
 
@@ -347,7 +353,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .wal(WalConfigBuilder::new()
             .wal_dir(db_path.join("wal"))
             .durability_mode(DurabilityMode::GroupCommit {
-                max_delay_ms: 10,
+                max_delay_ms: 1,
                 max_batch_size: 200,
             })
             .build())
@@ -402,7 +408,7 @@ my-app-data/
 │       └── vector/
 │           └── embedding/
 │               └── current.usearch
-└── cold.redb               # Cold storage (unlimited history)
+└── cold.redb.sorted/       # Cold storage (unlimited history)
 ```
 
 ## Common Patterns
@@ -415,7 +421,7 @@ AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir("data/wal")
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())

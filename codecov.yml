@@ -1,5 +1,5 @@
 # Codecov Configuration for AletheiaDB
-# Enforces the coverage thresholds defined in CLAUDE.md
+# Enforces the coverage thresholds defined in AGENTS.md
 
 coverage:
   precision: 2

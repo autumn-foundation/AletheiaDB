@@ -44,14 +44,42 @@ fn weekly_rotation_walks_every_shard() {
     assert_eq!(epoch_week(604_799), 0);
     assert_eq!(epoch_week(604_800), 1);
     let mut seen = std::collections::BTreeSet::new();
-    for week in 0..(TOTAL_SHARDS / JOBS_PER_WEEK) {
+    for week in 0..ROTATION_WEEKS {
         let start = start_shard(week);
         for idx in 0..JOBS_PER_WEEK {
             seen.insert(rotating_shard(start, idx));
         }
     }
     assert_eq!(seen.len() as u64, TOTAL_SHARDS);
-    assert_eq!(rotating_shard(90, 11), 5);
+    assert_eq!(seen.last(), Some(&(TOTAL_SHARDS - 1)));
+    assert_eq!(start_shard(ROTATION_WEEKS), start_shard(0));
+}
+
+/// Neighbors in the mutant list are in one function. A week that ran adjacent
+/// shards would test runs of `JOBS_PER_WEEK` neighbors in a few files.
+#[test]
+fn a_week_is_an_even_sample_of_the_mutant_list() {
+    for week in [0, 1, 2_973, ROTATION_WEEKS - 1] {
+        let start = start_shard(week);
+        let mut picked: Vec<u64> = (0..JOBS_PER_WEEK)
+            .map(|idx| rotating_shard(start, idx))
+            .flat_map(|shard| (shard..5_000).step_by(usize::try_from(TOTAL_SHARDS).unwrap()))
+            .collect();
+        picked.sort_unstable();
+        assert!(
+            picked.windows(2).all(|w| w[1] - w[0] == ROTATION_WEEKS),
+            "week {week}: {picked:?}"
+        );
+    }
+}
+
+/// The tree has 28,547 mutants (2026-12-28, Issue #4268), and the slowest runner
+/// took 558 s for each after a baseline of 32 minutes with setup.
+#[test]
+fn a_weekly_shard_fits_the_job_limit() {
+    let per_shard = 28_547_u64.div_ceil(TOTAL_SHARDS);
+    let minutes = 32 + (per_shard * 558).div_ceil(60);
+    assert!(minutes <= 350 - 60, "{per_shard} mutants: {minutes} min");
 }
 
 #[test]
@@ -88,7 +116,9 @@ fn touch_outcomes_creates_empty_files_and_keeps_existing() {
         "a\n"
     );
     let summary = shard_summary(&out, 7, 1);
-    assert!(summary.starts_with("## Mutation sample shard 7 of 96 (job 1)"));
+    assert!(summary.starts_with(&format!(
+        "## Mutation sample shard 7 of {TOTAL_SHARDS} (job 1)"
+    )));
     assert!(summary.contains("- caught: **1**"));
     assert!(summary.contains("- missed: **0**"));
 }

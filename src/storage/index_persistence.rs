@@ -84,6 +84,8 @@ pub(crate) mod common;
 mod error;
 pub mod formats;
 pub mod graph;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod incremental;
 pub mod loader;
 pub mod manifest;
 /// Persistence operations implementation.
@@ -141,6 +143,10 @@ pub use reencrypt::{IndexKeyRotation, RotationError, RotationProgress, RotationS
 /// `temporal::load_temporal_index` for the legacy fallbacks
 /// (`formats::legacy_v1` to `formats::legacy_v4`).
 pub const MANIFEST_VERSION: u16 = 5;
+
+/// The manifest version of a directory with sorted files
+/// (`PersistenceConfig::incremental_saves`). Only the manifest has it.
+pub(crate) const MANIFEST_VERSION_SORTED: u16 = 6;
 
 /// Magic bytes for manifest files.
 pub const MANIFEST_MAGIC: [u8; 4] = *b"GIDX";

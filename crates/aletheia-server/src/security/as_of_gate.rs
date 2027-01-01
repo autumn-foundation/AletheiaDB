@@ -8,8 +8,7 @@
 //! on the raw query string and body. The tool's input schema decides, through
 //! [`AletheiaMcpServer::unsupported_as_of`], so a new route needs no entry here.
 //!
-//! The gate also refuses any other argument that a create or update tool does
-//! not take, through [`AletheiaMcpServer::unknown_write_argument`]: the write
+//! The gate also refuses any other argument that a write tool does not take, through [`AletheiaMcpServer::unknown_write_argument`]: the write
 //! would commit a fact that differs from the one the caller sent.
 //!
 //! The check runs only for a caller that may use the tool. Any other request

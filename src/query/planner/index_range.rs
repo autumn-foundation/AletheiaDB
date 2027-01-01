@@ -22,9 +22,9 @@ use crate::storage::current::CurrentStorage;
 const COUNT_CAP: usize = 100_000;
 
 /// The scan of an equality without an index reads the property in place, but
-/// a range scan loads each node. So a range replaces it only if it keeps less
+/// an index scan loads each node. So an index replaces it only if it keeps less
 /// than one node in this many.
-const MIN_SELECTIVITY: usize = 4;
+pub(super) const MIN_SELECTIVITY: usize = 4;
 
 /// A range that an ordered index answers.
 #[derive(Debug)]
@@ -182,6 +182,11 @@ fn order_source(
     limit: usize,
 ) {
     let (label, range) = match op {
+        PhysicalOp::Filter { input, predicate }
+            if matches!(**input, PhysicalOp::PropertyValuesScan { .. }) =>
+        {
+            return order_values_scan(storage, input, predicate, sort_key, descending, limit);
+        }
         PhysicalOp::Filter { input, .. }
         | PhysicalOp::Variables {
             input,
@@ -205,6 +210,99 @@ fn order_source(
         range,
         estimated_rows: limit,
     };
+}
+
+/// Replace the values scan below `predicate` by a scan in the order of the
+/// sort, if that reads fewer nodes to find the rows of the limit.
+///
+/// A list of common values keeps many nodes, and the sort would read them all.
+/// If the nodes that pass are spread evenly over the order, an order scan finds
+/// one in every `entries / rows` entries.
+fn order_values_scan(
+    storage: &CurrentStorage,
+    scan: &mut PhysicalOp,
+    predicate: &Predicate,
+    sort_key: &str,
+    descending: bool,
+    limit: usize,
+) {
+    let PhysicalOp::PropertyValuesScan {
+        label,
+        estimated_rows: rows,
+        ..
+    } = scan
+    else {
+        return;
+    };
+    let Some(index) = storage.ordered_property_index(label, sort_key) else {
+        return;
+    };
+    let range = conjunct_ranges(predicate)
+        .into_iter()
+        .find_map(|(key, range)| (key == sort_key).then_some(range));
+    let entries = range
+        .as_ref()
+        .map_or_else(|| index.len(), |range| index.count_in(range, COUNT_CAP));
+    if !finds_rows_sooner(limit, entries, *rows) {
+        return;
+    }
+    *scan = PhysicalOp::PropertyOrderScan {
+        label: std::mem::take(label),
+        key: sort_key.to_owned(),
+        descending,
+        range,
+        estimated_rows: limit,
+    };
+}
+
+/// Whether a scan of `entries` nodes finds `limit` of the `rows` nodes that pass
+/// in fewer than `rows` steps, if those are spread evenly:
+/// `limit * entries / rows < rows`, without a division by zero.
+fn finds_rows_sooner(limit: usize, entries: usize, rows: usize) -> bool {
+    limit.saturating_mul(entries) < rows.saturating_mul(rows)
+}
+
+/// Put the label scan back in the place of a values scan where a limit without
+/// a sort stops the label scan early.
+///
+/// A values scan collects all its nodes before the first row. If a list keeps
+/// many nodes, the first rows of the label are cheaper.
+pub(super) fn keep_early_limits(storage: &CurrentStorage, op: &mut PhysicalOp) {
+    let mut limit: Option<usize> = None;
+    let mut op = op;
+    // The operators that pass each row on before they read the next one.
+    loop {
+        op = match op {
+            PhysicalOp::Limit {
+                input,
+                count,
+                offset,
+            } => {
+                let count = limit.map_or(*count, |limit| limit.min(*count));
+                limit = Some(count.saturating_add(*offset));
+                input
+            }
+            PhysicalOp::Project { input, .. }
+            | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::Variables { input, .. } => input,
+            PhysicalOp::Filter { input, .. } => input,
+            PhysicalOp::PropertyValuesScan {
+                label,
+                estimated_rows: rows,
+                ..
+            } => {
+                let nodes = storage.label_node_count(label);
+                if limit.is_some_and(|limit| finds_rows_sooner(limit, nodes, *rows)) {
+                    *op = PhysicalOp::NodeScan {
+                        label: Some(std::mem::take(label)),
+                        estimated_rows: nodes,
+                    };
+                }
+                return;
+            }
+            _ => return,
+        };
+    }
 }
 
 #[cfg(test)]

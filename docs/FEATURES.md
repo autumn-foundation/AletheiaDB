@@ -2,7 +2,7 @@
 
 This file holds the feature notes that used to live in `CLAUDE.md`. Each
 feature also has a guide under `docs/guides/`; the guide is the full
-reference. `CLAUDE.md` keeps the rules a contributor must follow.
+reference. `AGENTS.md` keeps the rules a contributor must follow.
 
 ## Major Features
 
@@ -12,7 +12,7 @@ Striped lock-free ring buffer architecture for high-throughput concurrent writes
 
 **Performance:**
 - **Synchronous**: ~1.5ms latency, ~600/sec throughput, Full ACID
-- **GroupCommit**: ~10-50ms latency, ~100K+/sec throughput, Full ACID
+- **GroupCommit**: ~1ms + fsync latency, up to ~40K/sec throughput, Full ACID
 - **Async**: <100ns latency, ~500K+/sec throughput, Eventual durability
 
 **Batch Append API (Issue #219):**
@@ -30,14 +30,14 @@ AletheiaDB provides four persistence layers for different needs:
 **1. WAL (Write-Ahead Log)**
 - Transaction durability and crash recovery
 - Required for data safety
-- ~100K+/sec throughput (GroupCommit mode)
+- Up to ~40K commits/sec (GroupCommit mode)
 
 **2. Index Persistence**
 - Fast cold starts (6-30x faster than WAL replay)
 - Saves current state to disk
 - Zstd compression (60-75% size reduction)
 
-**3. Cold Storage (Redb)**
+**3. Cold Storage**
 - Unlimited bi-temporal history on disk
 - Three-tier architecture (Hot RAM → Warm Cache → Cold Disk)
 - Enables time-travel queries over years of data
@@ -62,7 +62,7 @@ Dense vector embeddings as first-class properties with HNSW k-NN search for sema
 use aletheiadb::{AletheiaDB, PropertyMapBuilder};
 use aletheiadb::index::vector::{HnswConfig, DistanceMetric};
 
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Enable vector indexing
 db.vector_index("embedding")
@@ -150,7 +150,7 @@ Three-tier storage architecture for unlimited historical depth while preserving 
 **Architecture:**
 - **Hot Tier (RAM)**: Current state and recent history, 22-70ns lookup
 - **Warm Tier (LRU Cache)**: Recently accessed history, <1µs lookup
-- **Cold Tier (Redb)**: Compressed historical versions, <1ms lookup
+- **Cold Tier (sorted files)**: Compressed historical versions, <1ms lookup
 
 **Quick Start:**
 ```rust
@@ -535,7 +535,8 @@ retraction's commit still shows it open-ended (append-only). `retract_node`
 mirrors the #3209 safe-by-default contract (refuses with `connected_edges`
 unless `detach: true`, which co-retracts edges and reports
 `edges_retracted`); re-retraction is an idempotent no-op returning the
-existing `[valid_from, valid_to)` interval. Rust API:
+existing `[valid_from, valid_to)` interval. An optional `provenance` records who
+said that the fact ended (Issue #4265). Rust API:
 `retract_node(_detach)` / `retract_edge` on `AletheiaDB`. See
 [docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#retracting-a-fact-closing-valid-time).
 
@@ -776,11 +777,8 @@ denials render identically on **both** surfaces as the nested
 longer emits the legacy flat `{"success":false,…}` shape, and its 403 now carries
 `error.details.{required_class,principal_role}` too). Authenticated writes stamp the principal's name into
 version provenance (`provenance.principal`, composing with the
-caller-supplied `source`) on the structured create/update node/edge
-paths of both surfaces — deletes/retracts and HTTP AQL-statement writes
-(`execute_query`/`bulk_execute_query`) do NOT stamp a principal yet
-(destructive-op attribution needs a WAL payload extension to survive
-crash recovery; tracked as Issue #3427); anonymous writes
+caller-supplied `source`) on creates, updates, deletes and retracts, on the
+stdio MCP server, the daemon and HTTP `/query`; anonymous writes
 record no principal. MCP
 sessions authenticate via `ALETHEIADB_MCP_API_KEY`; key lifecycle is served
 by the HTTP `/admin/keys*` endpoints. Programmatic
@@ -792,11 +790,12 @@ by the HTTP `/admin/keys*` endpoints. Programmatic
 ```rust
 use aletheiadb::mcp::AletheiaMcpServer;
 use aletheiadb::AletheiaDB;
+use rmcp::{ServiceExt, transport::stdio};
 use std::sync::Arc;
 
 let db = Arc::new(AletheiaDB::new()?);
 let server = AletheiaMcpServer::new(db);
-server.serve_stdio().await?;
+server.serve(stdio()).await?.waiting().await?;
 ```
 
 ### Query Language (AQL)
@@ -1004,7 +1003,7 @@ entries with the version-pinned ref, `depth`, `status`, plus `has_more` /
 `reader`-class. Errors use the #3234 structured codes (`NOT_FOUND` for a
 dangling ref, `INVALID_ARGUMENT` for self/cycle, `FAILED_PRECONDITION` for
 already-recorded), all non-retriable. Durable persistence of lineage is a
-#3413 follow-up; the #3427 attribution caveat applies. See
+#3413 follow-up; see also the
 [docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
 
 **Confidence tripwire (experimental, `semantic-reasoning`):**
@@ -1118,11 +1117,31 @@ faster than it used to?". It compares facts of equal age before and after a date
 in valid time, and says whether the difference is larger than chance. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
 
+**Surprising changes (experimental, `semantic-temporal`):**
+`surprising_changes(&SurpriseQuery)` answers "what changed while I was away that I
+should not just believe?". It learns from the history up to a moment how long values of
+each property last, and lists the changes recorded since then that came much sooner,
+with the two writes to look at. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
+
 **Loose ends (experimental, `semantic-temporal`):**
 `loose_ends(&LooseEndsQuery)` answers "this fact changed, so which others should have
 changed with it?". It learns which properties of a label or edge type change together,
 and lists those left behind when their companion moved. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#loose-ends-which-facts-should-have-changed-with-this-one).
+
+**Knock-ons (experimental, `semantic-temporal`):**
+`knock_ons(&KnockOnQuery)` answers "this node changed, so which linked ones should have
+changed too?": the company moved, and these people still have the old office. It learns
+which properties follow each other across an edge type, and lists the nodes that were
+linked at the time, still are, and did not follow. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#knock-ons-which-linked-records-should-have-changed-too).
+
+**Half-life reads in a namespace scope (experimental, `semantic-temporal`):**
+`HalfLifeOptions::with_scope(scope)` keeps every half-life read above, and
+`knowledge_half_life`, `fact_freshness` and `staleness_inventory`, to the namespaces an
+agent may see. Records out of scope are neither listed nor learned from. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#whose-history-counts-namespaces).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
@@ -1425,11 +1444,11 @@ AletheiaDB uses a unified configuration system for WAL, historical storage, vect
 use aletheiadb::{AletheiaDB, config::AletheiaDBConfig};
 
 // Default configuration
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Load from TOML file
 let config = AletheiaDBConfig::from_toml_file("config/production.toml")?;
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 
 // Programmatic configuration
 let config = AletheiaDBConfig::builder()
@@ -1450,7 +1469,7 @@ AletheiaDB provides **two persistence systems** (cold storage requires manual se
 |--------|---------|-------|
 | **WAL** | Transaction durability | ✅ Via `open()` |
 | **Index Persistence** | Fast restarts (6-30x) | ✅ Via `open()` |
-| **Cold Storage (Redb)** | Unlimited history | ⚙️ Manual (see guide) |
+| **Cold Storage** | Unlimited history | ⚙️ Manual (see guide) |
 
 ### Quick Setup (WAL + Index Persistence)
 
@@ -1485,7 +1504,7 @@ let config = AletheiaDBConfig::builder()
     .wal(WalConfigBuilder::new()
         .wal_dir(db_path.join("wal"))
         .durability_mode(DurabilityMode::GroupCommit {
-            max_delay_ms: 10,
+            max_delay_ms: 1,
             max_batch_size: 200,
         })
         .build())

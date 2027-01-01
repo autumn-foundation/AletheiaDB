@@ -28,11 +28,11 @@ AletheiaDB provides a unified configuration system via `AletheiaDBConfig` that c
 use aletheiadb::{AletheiaDB, config::AletheiaDBConfig};
 
 // Use default configuration
-let db = AletheiaDB::new();
+let db = AletheiaDB::new()?;
 
 // Or load from builder
 let config = AletheiaDBConfig::builder().build();
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 ```
 
 ### Complete Example
@@ -63,7 +63,7 @@ let config = AletheiaDBConfig::builder()
     })
     .build();
 
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 ```
 
 ## TOML Configuration Files
@@ -105,7 +105,7 @@ persist_on_shutdown = true
 use aletheiadb::{AletheiaDB, config::AletheiaDBConfig};
 
 let config = AletheiaDBConfig::from_toml_file("config/production.toml")?;
-let db = AletheiaDB::with_unified_config(config);
+let db = AletheiaDB::with_unified_config(config)?;
 ```
 
 ### Durability Mode Configuration
@@ -129,13 +129,15 @@ Synchronous = {}
 ```toml
 [wal]
 [wal.durability_mode.GroupCommit]
-max_delay_ms = 10
+max_delay_ms = 1
 max_batch_size = 200
 ```
 
 **Characteristics:**
-- Latency: ~2-10ms per write
-- Throughput: ~100K+ writes/sec
+- Latency: up to `max_delay_ms`, plus the fsync
+- Throughput: up to ~40K commits/sec (64 writers, 4 vCPUs)
+- Default: this mode with the values above. A longer `max_delay_ms` gives fewer
+  fsyncs and slower commits. See [WAL.md](WAL.md#choosing-max_delay_ms).
 - ACID: ✅ Full
 - Use case: Production workloads, high write rates
 
@@ -179,7 +181,7 @@ max_batch_size = 1000
 | `write_buffer_size` | usize | 64KB | I/O buffer size in bytes |
 | `segment_size` | u64 | 64MB | WAL segment file size (min: 1MB) |
 | `wal_dir` | PathBuf | "data/wal" | Directory for WAL segments |
-| `segments_to_retain` | usize | 10 | Number of old segments to keep |
+| `segments_to_retain` | usize | 2 | The fewest old segments to keep (10 up to 0.6). Raise it for replicas and for a job that archives the log. The log keeps more until an index save holds their data, and all of them without index persistence ([WAL.md](WAL.md#which-segments-are-deleted)) |
 | `flush_interval_ms` | u64 | 100 | Flush interval for async modes (ms) |
 | `durability_mode` | DurabilityMode | Synchronous | Durability mode (see above) |
 | `max_append_block_ms` | u64 | 30_000 | Bound on how long one append call blocks on a full ring buffer before failing with `StorageError::WalBackpressureTimeout` (Issue #3800); `0` = unbounded (legacy). Stall detection, not a latency SLA (Issue #3798) |
@@ -242,7 +244,8 @@ file holds plain vectors. See
 | `data_dir` | PathBuf | "data" | Directory for index files (cwd-relative placeholder; always set explicitly when enabling) |
 | `load_on_startup` | bool | true | Load indexes on startup (only applies when enabled) |
 | `use_mmap` | bool | true | Use memory-mapped loading |
-| `persist_on_shutdown` | bool | true | Persist every index one last time when the database closes. Turn it off for a handle that only reads, such as one over a throwaway copy: the next open replays from the WAL whatever the index files lack |
+| `persist_on_shutdown` | bool | true | Persist every index one last time when the database closes, if something changed since the last save. Turn it off for a handle that only reads, such as one over a throwaway copy: the next open replays from the WAL whatever the index files lack |
+| `incremental_saves` | bool | false | A save writes only the nodes, edges and versions that changed, to a new sorted file, and the background worker merges these files ([ADR-0091](adr/0091-saves-write-what-changed.md)). The next open after a change of this setting converts the files, both ways. |
 | `max_interned_strings` | usize | 4294967295 | Max unique interned strings. The default is the size of the ID space, so it is no limit; read at `open()`, so changing it requires a restart |
 | `policies` | PersistencePolicies | Default | Automatic persistence policies |
 
@@ -370,10 +373,11 @@ never moves. In TOML, a duration is `{ secs = 60, nanos = 0 }`.
 
 ### Cold Storage (Redb) Configuration
 
-The optional on-disk cold tier (`RedbColdStorage`, configured via `RedbConfig`)
-holds unlimited bi-temporal history. The unified config turns it on (see
-[History Flush](#history-flush-configuration)) and uses the defaults below.
-Code that builds a cold store itself can change them.
+A database keeps its cold tier in sorted files
+([ADR-0094](adr/0094-old-history-in-sorted-files.md)). They have no settings of
+their own: see [History Flush](#history-flush-configuration). The settings below
+are for code that builds a `RedbColdStorage` itself. They have no effect on a
+database.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -500,7 +504,7 @@ server_name = "primary.internal"               # default: host of primary_addr
 Balanced for local development:
 
 ```rust
-let db = AletheiaDB::new();  // Uses defaults
+let db = AletheiaDB::new()?;  // Uses defaults
 ```
 
 **Characteristics:**
@@ -606,7 +610,7 @@ Enable TOML configuration file support:
 
 ```toml
 [dependencies]
-aletheiadb = "0.6"  # config-toml enabled by default
+aletheiadb = "0.7"  # config-toml enabled by default
 ```
 
 **Adds:**
@@ -623,7 +627,7 @@ aletheiadb = "0.6"  # config-toml enabled by default
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.6", default-features = false }
+aletheiadb = { version = "0.7", default-features = false }
 ```
 
 This reduces compile time and binary size when only using programmatic configuration.

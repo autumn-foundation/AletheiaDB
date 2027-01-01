@@ -17,6 +17,7 @@ mod mutants;
 mod quickstart;
 mod release;
 mod runner;
+mod verus;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -99,6 +100,8 @@ enum Command {
         #[arg(long, env = "FUZZ_SECONDS", default_value_t = 60)]
         seconds: u64,
     },
+    /// Check the Verus proofs in formal/verus (`VERUS` names a local binary).
+    Verus,
     /// Smoke and durability test of a built container image.
     DockerSmoke {
         /// The image.
@@ -197,7 +200,7 @@ enum MutantsCmd {
     WeeklySetup,
     /// Run one weekly job of the rotating sample.
     WeeklyShard {
-        /// The window's first shard (from weekly-setup).
+        /// The week's first shard (from weekly-setup).
         #[arg(long)]
         start: u64,
         /// This job's index in the window.
@@ -406,6 +409,12 @@ enum QuickstartCmd {
         /// Cargo target directory for the snippet builds, relative to the root.
         #[arg(long)]
         target_dir: Option<String>,
+    },
+    /// Run the TypeScript SDK's README and examples against a real server.
+    Typescript {
+        /// Work directory.
+        #[arg(long)]
+        work: Option<String>,
     },
 }
 
@@ -655,6 +664,7 @@ fn dispatch(cli: Cli) -> Result<Done> {
         Command::Mutants(cmd) => mutants(root, cmd),
         Command::Release(cmd) => release(root, cmd).map(|()| Done::Ok),
         Command::Bench(cmd) => bench(root, cmd).map(|()| Done::Ok),
+        Command::Verus => verus::check(root).map(|()| Done::Ok),
         Command::Fuzz { target, seconds } => fuzz::run(root, &target, seconds).map(|()| Done::Ok),
         Command::DockerSmoke { image } => docker_smoke::run(&image).map(|()| Done::Ok),
         Command::Quickstart(QuickstartCmd::Demo { budget_seconds }) => {
@@ -666,6 +676,9 @@ fn dispatch(cli: Cli) -> Result<Done> {
             target_dir,
         }) => quickstart::snippets(root, work.as_deref(), log.as_deref(), target_dir.as_deref())
             .map(|()| Done::Ok),
+        Command::Quickstart(QuickstartCmd::Typescript { work }) => {
+            quickstart::typescript(root, work.as_deref()).map(|()| Done::Ok)
+        }
         Command::Docs(DocsCmd::Redirect { path }) => {
             let path = root.join(path);
             smop::fs::write_string(&path, DOCS_REDIRECT)

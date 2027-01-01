@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "aletheiadb"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "arbitrary",
@@ -211,7 +211,6 @@ dependencies = [
  "loom",
  "memmap2",
  "metrics",
- "native-tls",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",

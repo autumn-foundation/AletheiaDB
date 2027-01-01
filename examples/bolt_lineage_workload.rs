@@ -22,7 +22,7 @@
 //!   so this dominates the profile's lineage-specific cost.
 //! - **Citation lookup**: many single-hop `upstream_lineage` calls from leaf
 //!   facts -- "what was this claim computed from?" -- the cheap, frequent
-//!   case CLAUDE.md's `lineage_upstream` MCP tool serves.
+//!   case AGENTS.md's `lineage_upstream` MCP tool serves.
 //!
 //! This is a plain binary, not a criterion benchmark: criterion's
 //! iteration/warmup loop is prohibitively slow stacked under valgrind's own

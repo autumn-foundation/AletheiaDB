@@ -32,6 +32,7 @@
 //!   fix in `src/audit/canonical.rs`).
 
 use crate::core::hex;
+use crate::core::id::STRUCTURAL_VERSION_TAG;
 use crate::core::property::PropertyValue;
 use crate::core::version::{EdgeVersion, NodeVersion, VersionData};
 use crate::crypto_profile::DigestAlgorithm;
@@ -109,6 +110,23 @@ impl From<&crate::core::provenance::Provenance> for ProvenanceHashInput {
     }
 }
 
+/// A version's link to a structural version (ADR-0061), in terms that replay
+/// does not change.
+///
+/// An update can link to a version that the engine wrote: the carry-forward it
+/// made itself, or the head that an earlier backfill re-asserted. The WAL does
+/// not log the id of such a version, so replay can give it another one (Issue
+/// #4292). The leaf binds the last *write* behind the link instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestatedLink {
+    /// Id of the last write before this version.
+    pub prev_write_id: u64,
+    /// `true` for a link to a carry-forward version, `false` for one to a
+    /// re-asserted head. Bound, so that the removal of a carry-forward version
+    /// changes the leaf.
+    pub carried: bool,
+}
+
 /// Normalized, hashable form of a single version.
 ///
 /// This is the ONLY structure the canonical encoder reads, so seal-time and
@@ -124,6 +142,9 @@ pub struct VersionHashInput {
     pub version_id: u64,
     /// The previous version's id in the chain, if any.
     pub prev_version_id: Option<u64>,
+    /// Set when `prev_version_id` is a structural version. The leaf then binds
+    /// this and not `prev_version_id`.
+    pub restated_prev: Option<RestatedLink>,
     /// The entity's label at this version (node label / edge type), resolved to
     /// a string. Bound into the leaf so a relabel is tamper-evident (Issue
     /// #3351: leaf previously omitted the label).
@@ -219,6 +240,7 @@ impl From<&NodeVersion> for VersionHashInput {
             entity_id: v.node_id.as_u64(),
             version_id: v.id.as_u64(),
             prev_version_id: v.prev_version.map(|p| p.as_u64()),
+            restated_prev: None,
             label: resolve_label(v.label),
             source: None,
             target: None,
@@ -242,6 +264,7 @@ impl From<&EdgeVersion> for VersionHashInput {
             entity_id: v.edge_id.as_u64(),
             version_id: v.id.as_u64(),
             prev_version_id: v.prev_version.map(|p| p.as_u64()),
+            restated_prev: None,
             label: resolve_label(v.label),
             source: Some(v.source.as_u64()),
             target: Some(v.target.as_u64()),
@@ -426,13 +449,25 @@ impl Canon {
     }
 }
 
+/// Offset of the previous version's id in [`version_canonical`], after the
+/// entity kind, two ids and the presence byte.
+const PREV_ID_OFFSET: usize = 1 + 8 + 8 + 1;
+
 /// Deterministic canonical bytes for a version (independent of property order).
-fn version_canonical(input: &VersionHashInput) -> Vec<u8> {
+///
+/// `restated` replaces `prev_version_id`, under its own presence byte.
+fn version_canonical(input: &VersionHashInput, restated: Option<RestatedLink>) -> Vec<u8> {
     let mut c = Canon::default();
     c.tag(input.entity_kind.tag());
     c.u64(input.entity_id);
     c.u64(input.version_id);
-    c.opt_u64(input.prev_version_id);
+    match restated {
+        None => c.opt_u64(input.prev_version_id),
+        Some(link) => {
+            c.tag(if link.carried { 2 } else { 3 });
+            c.u64(link.prev_write_id);
+        }
+    }
     // Label (length-prefixed str) — binds node label / edge type so a relabel
     // changes the leaf (Issue #3351 finding 1).
     c.str(&input.label);
@@ -593,7 +628,55 @@ fn hash_domain(digest: ChainHashAlgorithm, domain: &[u8], payload: &[u8]) -> Cha
 /// The per-version leaf hash: `H(LEAF_DOMAIN || canon(version))`.
 #[must_use]
 pub fn version_leaf(digest: ChainHashAlgorithm, input: &VersionHashInput) -> ChainDigest {
-    hash_domain(digest, CHAIN_LEAF_DOMAIN, &version_canonical(input))
+    let canonical = version_canonical(input, input.restated_prev);
+    hash_domain(digest, CHAIN_LEAF_DOMAIN, &canonical)
+}
+
+/// How many ids after a write [`leaf_matches`] tries for a structural version
+/// that the write made.
+const STRUCTURAL_ID_SEARCH: u64 = 1024;
+
+/// Whether `sealed` is the leaf of `input`, in the current form or in the form
+/// of 0.6.0 and older.
+///
+/// The old form binds the id of a structural version. Replay may have changed
+/// that id since, so this also tries the ids that the live write can have
+/// used: those that follow the write that made the version. A match proves the
+/// rest of the version as an exact leaf does, because the id is the only
+/// unknown. `coverage` checks the structural version itself.
+///
+/// The range depends on [`RestatedLink::carried`], so a link to a re-asserted
+/// head does not pass for a link to a carry-forward version.
+pub(super) fn leaf_matches(
+    digest: ChainHashAlgorithm,
+    input: &VersionHashInput,
+    sealed: &ChainDigest,
+) -> bool {
+    if version_leaf(digest, input) == *sealed {
+        return true;
+    }
+    let (Some(link), Some(stored)) = (input.restated_prev, input.prev_version_id) else {
+        return false;
+    };
+    let ids = if link.carried {
+        // Made at the commit, after the write took its id.
+        let first = input.version_id.saturating_add(1);
+        first..first.saturating_add(STRUCTURAL_ID_SEARCH)
+    } else {
+        // Made by the previous write, before this one took its id.
+        let first = link.prev_write_id.saturating_add(1);
+        first
+            ..first
+                .saturating_add(STRUCTURAL_ID_SEARCH)
+                .min(input.version_id)
+    };
+    let mut canonical = version_canonical(input, None);
+    std::iter::once(stored)
+        .chain(ids.map(|id| id | STRUCTURAL_VERSION_TAG))
+        .any(|id| {
+            canonical[PREV_ID_OFFSET..PREV_ID_OFFSET + 8].copy_from_slice(&id.to_be_bytes());
+            hash_domain(digest, CHAIN_LEAF_DOMAIN, &canonical) == *sealed
+        })
 }
 
 /// The per-transaction digest, order- and count-dependent over its leaves:

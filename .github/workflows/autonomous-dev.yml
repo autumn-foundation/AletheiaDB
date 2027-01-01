@@ -114,7 +114,7 @@ jobs:
                ```
 
             4. **Implement the solution:**
-               - Follow ALL guidelines in CLAUDE.md
+               - Follow ALL guidelines in AGENTS.md
                - Read existing code before modifying
                - Use conventional commits
                - Add/update tests
@@ -200,7 +200,7 @@ jobs:
             **Remember:**
             - Quality > Speed
             - When in doubt, ask (comment on issue)
-            - Follow CLAUDE.md religiously
+            - Follow AGENTS.md religiously
             - You represent autonomous AI development - make it count!
 
             Good luck! 🚀

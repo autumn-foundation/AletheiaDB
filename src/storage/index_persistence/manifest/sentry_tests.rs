@@ -48,7 +48,7 @@ fn test_load_manifest_unsupported_version() {
     let path = dir.path().join("manifest.idx");
 
     let mut manifest = IndexManifest::new(1);
-    manifest.version = MANIFEST_VERSION + 1;
+    manifest.version = MANIFEST_VERSION_SORTED + 1;
 
     save_manifest(&manifest, &path).unwrap();
 

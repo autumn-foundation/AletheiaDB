@@ -296,9 +296,21 @@ pub(crate) const WAL_VERSION_CREATE_VERSION_ID: u8 = 17;
 /// Only the entry payload differs.
 pub(crate) const WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID: u8 = 18;
 
+/// WAL format version for plaintext segments of a directory whose index files
+/// a 0.6.0 build cannot read (ADR-0095).
+///
+/// The entries are the same as in [`WAL_VERSION_CREATE_VERSION_ID`]. 0.6.0 does
+/// not refuse newer index files: it opens with what the log has, and its next
+/// save removes the rest. It does refuse this version of the log.
+pub(crate) const WAL_VERSION_NEW_INDEX_FILES: u8 = 19;
+
+/// The encrypted form of [`WAL_VERSION_NEW_INDEX_FILES`], with the header and
+/// the entries of [`WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID`].
+pub(crate) const WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES: u8 = 20;
+
 /// The newest WAL version, of both header families. The "max supported"
 /// diagnostic names it. [`is_supported_segment_version`] decides.
-const WAL_VERSION_NEWEST: u8 = WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID;
+const WAL_VERSION_NEWEST: u8 = WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES;
 
 /// Number of extra header bytes a keyversioned segment ([`is_keyversioned`])
 /// carries beyond the 5-byte legacy header: the 4-byte `key_version` (u32 LE).
@@ -309,8 +321,8 @@ pub(crate) const WAL_KEYVERSION_FIELD_SIZE: usize = 4;
 ///
 /// Supported versions are the contiguous fixed-header families
 /// `1..=WAL_VERSION_MAX` (14), the keyversioned container
-/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] (16), and the create-version-id pair
-/// (17 and 18, Issue #4143). Renumbering the keyversioned
+/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] (16), the create-version-id pair (17 and
+/// 18, Issue #4143), and the new-index-files pair (19 and 20). Renumbering the keyversioned
 /// container from 15 to 16 — to preserve the encrypted-versions-are-EVEN parity
 /// invariant (Issue #3617) — leaves **15 an unused reserved gap** with no
 /// defined on-disk format; a v15 segment is therefore rejected as unsupported,
@@ -324,6 +336,8 @@ fn is_supported_segment_version(ver: u8) -> bool {
             WAL_VERSION_ENCRYPTED_KEYVERSIONED
                 | WAL_VERSION_CREATE_VERSION_ID
                 | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+                | WAL_VERSION_NEW_INDEX_FILES
+                | WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES
         )
 }
 
@@ -333,7 +347,9 @@ fn is_supported_segment_version(ver: u8) -> bool {
 pub(crate) const fn is_keyversioned(version: u8) -> bool {
     matches!(
         version,
-        WAL_VERSION_ENCRYPTED_KEYVERSIONED | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+        WAL_VERSION_ENCRYPTED_KEYVERSIONED
+            | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+            | WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES
     )
 }
 
@@ -426,6 +442,7 @@ fn payload_version(version: u8) -> u8 {
         // WAL_VERSION_ENCRYPTED_STRING_LABELS.
         WAL_VERSION_ENCRYPTED_KEYVERSIONED => WAL_VERSION_STRING_LABELS,
         WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID => WAL_VERSION_CREATE_VERSION_ID,
+        WAL_VERSION_ENCRYPTED_NEW_INDEX_FILES => WAL_VERSION_NEW_INDEX_FILES,
         v => v,
     }
 }
@@ -515,7 +532,7 @@ impl<'a> From<Option<&'a Arc<dyn crate::encryption::cipher::Cipher>>> for WalCip
 /// and fails the entry checksum.
 ///
 /// History of the newest plaintext version: #3224→3, #3421→5, #3413→7,
-/// #3406→9, #3427→11, #3506→13, #4143→17. Bump on every WAL plaintext format
+/// #3406→9, #3427→11, #3506→13, #4143→17, ADR-0095→19. Bump on every WAL plaintext format
 /// increase.
 #[inline]
 // Only referenced by the fuzz-only `crate::fuzzing` module, so it is compiled
@@ -684,19 +701,28 @@ pub fn read_entries_from_dir_with_keyring(
 ///
 /// `keep` sees each entry one time, in file order. The entries that it refuses
 /// are released segment by segment, so the read holds one decoded segment and
-/// the kept entries, not the whole log.
+/// the kept entries, not the whole log. `on_segment` gets the id and all the
+/// entries of each segment, before `keep` sees them.
 pub(crate) fn read_kept_entries_from_dir(
     wal_dir: &Path,
     keyring: Option<&crate::encryption::wal_encryption::WalKeyring>,
     tolerate_torn_tail: bool,
     keep: impl FnMut(&WalEntry) -> bool,
+    on_segment: impl FnMut(u64, &[WalEntry]) -> Result<()>,
 ) -> Result<Vec<WalEntry>> {
     let source = match keyring {
         Some(k) => WalCipherSource::Keyring(k),
         None => WalCipherSource::None,
     };
-    read_entries_from_dir_filtered(wal_dir, LSN::initial(), &source, tolerate_torn_tail, keep)
-        .map(|(entries, _raw_labels)| entries)
+    read_entries_from_dir_filtered(
+        wal_dir,
+        LSN::initial(),
+        &source,
+        tolerate_torn_tail,
+        keep,
+        on_segment,
+    )
+    .map(|(entries, _raw_labels)| entries)
 }
 
 fn read_entries_from_dir_with_source(
@@ -718,7 +744,14 @@ fn read_entries_from_dir_with_source_flagged(
     source: &WalCipherSource<'_>,
     tolerate_torn_tail: bool,
 ) -> Result<(Vec<WalEntry>, bool)> {
-    read_entries_from_dir_filtered(wal_dir, start_lsn, source, tolerate_torn_tail, |_| true)
+    read_entries_from_dir_filtered(
+        wal_dir,
+        start_lsn,
+        source,
+        tolerate_torn_tail,
+        |_| true,
+        |_, _| Ok(()),
+    )
 }
 
 /// The directory read behind every variant above. Returns the entries that
@@ -729,6 +762,7 @@ fn read_entries_from_dir_filtered(
     source: &WalCipherSource<'_>,
     tolerate_torn_tail: bool,
     mut keep: impl FnMut(&WalEntry) -> bool,
+    mut on_segment: impl FnMut(u64, &[WalEntry]) -> Result<()>,
 ) -> Result<(Vec<WalEntry>, bool)> {
     let mut entries = Vec::new();
     let mut any_raw_labels = false;
@@ -737,11 +771,12 @@ fn read_entries_from_dir_filtered(
     // only when the caller's recovery policy leaves tolerance on.
     let segment_paths = sorted_segment_paths(wal_dir);
     let last_idx = segment_paths.len().saturating_sub(1);
-    for (i, (_, path)) in segment_paths.iter().enumerate() {
+    for (i, (id, path)) in segment_paths.iter().enumerate() {
         let segment_tolerates = tolerate_torn_tail && i == last_idx;
         let (segment_entries, segment_raw_labels) =
             read_segment_with_cipher_tolerant_flagged(path, start_lsn, source, segment_tolerates)?;
         any_raw_labels |= segment_raw_labels;
+        on_segment(*id, &segment_entries)?;
         entries.extend(segment_entries.into_iter().filter(&mut keep));
     }
 
@@ -758,7 +793,7 @@ fn read_entries_from_dir_filtered(
 /// Shared between the recovery read path ([`read_entries_from_dir_with_cipher`])
 /// and the LSN seeding scan ([`max_lsn_in_dir`]). An unreadable directory
 /// yields an empty list, matching the historical behavior of the read path.
-fn sorted_segment_paths(wal_dir: &Path) -> Vec<(u64, std::path::PathBuf)> {
+pub(super) fn sorted_segment_paths(wal_dir: &Path) -> Vec<(u64, std::path::PathBuf)> {
     // ⚡ Bolt Optimization: Pre-allocate space for WAL segment paths to prevent
     // small heap reallocations when reading directories.
     let mut segments = Vec::with_capacity(16);
@@ -883,6 +918,45 @@ fn segment_key_version(path: &Path) -> Option<u32> {
         Ok((_, key_version)) => key_version,
         Err(_) => None,
     }
+}
+
+/// The first complete frame of each encrypted segment in `wal_dir`, oldest
+/// segment first. The frames are still encrypted. A segment that is plaintext,
+/// has no complete frame, or cannot be read gives nothing.
+///
+/// This reads one frame per segment, when the iterator gets to it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn first_encrypted_frames(wal_dir: &Path) -> impl Iterator<Item = Vec<u8>> {
+    sorted_segment_paths(wal_dir)
+        .into_iter()
+        .filter_map(|(_, path)| {
+            let file = File::open(path).ok()?;
+            // An empty file cannot be mapped on every platform.
+            if file.metadata().ok()?.len() == 0 {
+                return None;
+            }
+            let bytes = read_segment_bytes(&file).ok()?;
+            let buffer = &bytes[..];
+            if buffer.len() < WAL_HEADER_SIZE || buffer[0..4] != WAL_MAGIC {
+                return None;
+            }
+            let version = buffer[4];
+            if !is_supported_segment_version(version) || !is_encrypted_version(version) {
+                return None;
+            }
+            let (offset, _) = decode_header_layout(version, buffer).ok()?;
+            complete_frame_at(buffer, offset).map(<[u8]>::to_vec)
+        })
+}
+
+/// The length-prefixed encrypted frame at `offset`, if the buffer holds all of
+/// it. `None` at a zero length, which marks the end of the data.
+fn complete_frame_at(buffer: &[u8], offset: usize) -> Option<&[u8]> {
+    let len = peek_u32(buffer, offset)? as usize;
+    if len == 0 {
+        return None;
+    }
+    slice_at(buffer, offset.checked_add(4)?, len)
 }
 
 /// Best-effort maximum-LSN scan of a single segment (see [`max_lsn_in_dir`]).
@@ -1523,6 +1597,7 @@ fn parse_encrypted_entries(
     tolerate_torn_tail: bool,
 ) -> Result<()> {
     let entry_version = payload_version(container_version);
+    let mut decrypted_any = false;
     while *offset < buffer.len() {
         // Byte offset of this frame's length prefix, for torn-tail warnings.
         let frame_start = *offset;
@@ -1592,14 +1667,34 @@ fn parse_encrypted_entries(
         // segment.
         let decrypted =
             match crate::encryption::wal_encryption::decrypt_wal_payload(encrypted_entry, cipher) {
-                Ok(d) => d,
+                Ok(d) => {
+                    decrypted_any = true;
+                    d
+                }
                 Err(e) => {
                     let err = Error::Storage(StorageError::Encryption(format!(
                         "Failed to decrypt WAL entry in segment {path:?}: {e}"
                     )));
-                    if tolerate_torn_tail
-                        && !encrypted_valid_frame_follows(buffer, *offset, cipher, entry_version)
+                    // No frame of the segment decrypts, and there is more than
+                    // one. A torn write does not look like this: a page that did
+                    // not reach the disk reads as zeros, and a zero length ends
+                    // the frames. A commit has three frames or more, so with the
+                    // wrong key or cipher this stops the replay before it drops
+                    // commits (Issue #4272).
+                    let valid_frame_follows =
+                        encrypted_valid_frame_follows(buffer, *offset, cipher, entry_version);
+                    if !decrypted_any
+                        && !valid_frame_follows
+                        && complete_frame_at(buffer, *offset).is_some()
                     {
+                        return Err(Error::Storage(StorageError::Encryption(format!(
+                            "No entry in WAL segment {path:?} decrypts with {} and the key in use. \
+                             The segment was written with another key or cipher. Open the \
+                             database with the key and the `encryption.algorithm` that wrote it",
+                            cipher.algorithm_name()
+                        ))));
+                    }
+                    if tolerate_torn_tail && !valid_frame_follows {
                         log_torn_tail_warning(path, frame_start, &err);
                         break;
                     }

@@ -65,15 +65,18 @@ struct Recorded {
     db: Option<AletheiaDB>,
     dir: TempDir,
     cold: bool,
+    /// `PersistenceConfig::incremental_saves` for the next open.
+    incremental: bool,
     marks: Vec<Timestamp>,
 }
 
 impl Recorded {
-    fn new(cold: bool) -> Self {
+    fn new(cold: bool, incremental: bool) -> Self {
         let mut recorded = Self {
             db: None,
             dir: tempfile::tempdir().unwrap(),
             cold,
+            incremental,
             marks: vec![],
         };
         recorded.reopen();
@@ -82,11 +85,13 @@ impl Recorded {
 
     fn reopen(&mut self) {
         self.db = None;
-        self.db = Some(open(if self.cold {
+        let mut config = if self.cold {
             cold_config(self.dir.path())
         } else {
             durable_config_for_data_dir(self.dir.path())
-        }));
+        };
+        config.persistence.incremental_saves = self.incremental;
+        self.db = Some(open(config));
     }
 
     fn crash(&mut self) {
@@ -288,6 +293,9 @@ enum Op {
     Persist,
     Reopen,
     Crash,
+    /// Turns incremental saves on or off from the next open, for the second
+    /// database only.
+    SwitchSaves,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -315,9 +323,18 @@ fn pick<T: Copy>(from: &[T], index: usize) -> Option<T> {
     (!from.is_empty()).then(|| from[index % from.len()])
 }
 
+/// Like [`op`], for a database that also changes how it saves.
+fn op_or_switch() -> impl Strategy<Value = Op> {
+    prop_oneof![12 => op(), 1 => Just(Op::SwitchSaves)]
+}
+
 fn run(ops: &[Op]) {
-    let mut hot = Recorded::new(false);
-    let mut cold = Recorded::new(true);
+    run_against(ops, Recorded::new(true, false));
+}
+
+/// Compare `cold` with a database that has no cold storage and full saves.
+fn run_against(ops: &[Op], mut cold: Recorded) {
+    let mut hot = Recorded::new(false, false);
     let (mut nodes, mut edges) = (vec![], vec![]);
     for (i, op) in ops.iter().enumerate() {
         let revision = rev(i as i64);
@@ -405,8 +422,10 @@ fn run(ops: &[Op]) {
                 both!(|db: &AletheiaDB| db.retract_edge(edge, day(valid)).map(|_| ()));
             }
             Op::Flush { keep } => {
-                let options = HistoryFlushOptions::new().keep_per_entity(keep);
-                cold.db().flush_history_with(&options).unwrap();
+                if cold.cold {
+                    let options = HistoryFlushOptions::new().keep_per_entity(keep);
+                    cold.db().flush_history_with(&options).unwrap();
+                }
             }
             // On both, because a restart gives back the ids of refused writes.
             Op::Persist => [&hot, &cold]
@@ -420,6 +439,7 @@ fn run(ops: &[Op]) {
                 hot.crash();
                 cold.crash();
             }
+            Op::SwitchSaves => cold.incremental = !cold.incremental,
         }
     }
     let expected = hot.answers(&nodes, &edges);
@@ -431,11 +451,16 @@ fn run(ops: &[Op]) {
         assert_eq!(expected.len(), answers.len(), "{when}, after {ops:?}");
     };
     compare(&cold, "as it is");
-    cold.db().flush_history().unwrap();
+    let flush = |cold: &Recorded| {
+        if cold.cold {
+            cold.db().flush_history().unwrap();
+        }
+    };
+    flush(&cold);
     compare(&cold, "after a flush");
     cold.crash();
     compare(&cold, "after a flush and a crash");
-    cold.db().flush_history().unwrap();
+    flush(&cold);
     cold.reopen();
     compare(&cold, "after a flush and a reopen");
 }
@@ -450,6 +475,15 @@ proptest! {
     #[test]
     fn a_flush_changes_no_answer(ops in prop::collection::vec(op(), 5..30)) {
         run(&ops);
+    }
+
+    #[test]
+    fn incremental_saves_change_no_answer(
+        ops in prop::collection::vec(op_or_switch(), 5..40),
+        cold: bool,
+        incremental: bool,
+    ) {
+        run_against(&ops, Recorded::new(cold, incremental));
     }
 }
 
@@ -917,4 +951,59 @@ fn a_replica_flushes_while_it_follows_its_primary() {
     let replica = open(cold_config(dir.path()));
     follow(&replica);
     caught_up(&replica, 70);
+}
+
+/// A small change of an embedding is stored as a change of its base version. A
+/// flush can move the base to disk. A save then reads it from there.
+#[test]
+fn a_save_after_a_flush_keeps_small_embedding_changes() {
+    keeps_small_embedding_changes(false);
+}
+
+#[test]
+fn an_incremental_save_keeps_small_embedding_changes() {
+    keeps_small_embedding_changes(true);
+}
+
+fn keeps_small_embedding_changes(incremental: bool) {
+    let dir = TempDir::new().unwrap();
+    let config = || {
+        let mut config = cold_config(dir.path());
+        config.persistence.incremental_saves = incremental;
+        config
+    };
+    let db = open(config());
+    let vector = |step: usize| {
+        let mut vector = vec![0.5f32; 64];
+        vector[0] = step as f32;
+        vector
+    };
+    let properties = |step: usize| {
+        PropertyMapBuilder::new()
+            .insert_vector("embedding", &vector(step))
+            .build()
+    };
+    let node = db.create_node("Doc", properties(0)).unwrap();
+    for step in 1..5 {
+        db.write(|tx| tx.update_node(node, properties(step)))
+            .unwrap();
+    }
+    assert!(db.flush_history().unwrap().versions_moved() > 0);
+    db.persist_indexes().unwrap();
+    db.simulate_crash();
+
+    let db = open(config());
+    let history = db.get_node_history(node).unwrap();
+    let read: Vec<_> = history
+        .versions
+        .iter()
+        .map(|v| {
+            v.properties
+                .get("embedding")
+                .and_then(|v| v.as_vector())
+                .unwrap()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(read, (0..5).map(vector).collect::<Vec<_>>());
 }

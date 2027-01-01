@@ -89,13 +89,18 @@ pub struct WalConfig {
     /// Default: "aletheiadb/wal"
     pub wal_dir: std::path::PathBuf,
 
-    /// Number of WAL segments to keep for recovery.
-    /// Default: 10
+    /// The fewest old WAL segments to keep. The log keeps more until an index
+    /// save holds their data. Without index persistence it keeps all of them.
+    ///
+    /// Recovery does not need them. A replica that was disconnected does, and
+    /// so does a job that copies the log for point-in-time restore: raise this
+    /// value for either.
+    /// Default: 2 (10 up to version 0.6)
     pub segments_to_retain: usize,
 
     /// Durability mode controlling when data is synced to disk.
     /// This determines the tradeoff between durability guarantees and performance.
-    /// Default: GroupCommit (10ms delay, 200 batch size)
+    /// Default: [`DurabilityMode::group_commit_default`](crate::storage::wal::DurabilityMode::group_commit_default)
     pub durability_mode: crate::storage::wal::DurabilityMode,
 
     /// Recovery policy for a crash-torn trailing entry (Issue #3433).
@@ -157,6 +162,9 @@ pub struct WalConfig {
     pub acquire_timeout_ms: u64,
 }
 
+/// The default of [`WalConfig::segments_to_retain`]: 128 MB of log.
+pub(crate) const DEFAULT_SEGMENTS_TO_RETAIN: usize = 2;
+
 impl Default for WalConfig {
     fn default() -> Self {
         Self {
@@ -166,7 +174,7 @@ impl Default for WalConfig {
             segment_size: 64 * 1024 * 1024, // 64MB
             flush_interval_ms: 10,
             wal_dir: std::path::PathBuf::from("aletheiadb/wal"),
-            segments_to_retain: 10,
+            segments_to_retain: DEFAULT_SEGMENTS_TO_RETAIN,
             durability_mode: crate::storage::wal::DurabilityMode::group_commit_default(),
             tolerate_torn_tail: true,
             max_append_block_ms: crate::storage::wal::concurrent::DEFAULT_MAX_APPEND_BLOCK_MS,
@@ -344,7 +352,8 @@ impl WalConfigBuilder {
         self
     }
 
-    /// Set the number of WAL segments to retain.
+    /// Set the fewest old WAL segments to keep. See
+    /// [`WalConfig::segments_to_retain`].
     ///
     /// # Errors
     ///
@@ -444,14 +453,15 @@ pub struct HistoricalConfig {
     /// Ensures reconstruction cost is bounded.
     pub max_delta_chain: u32,
 
-    /// Enable cold storage (Redb-based tiered storage) for unlimited historical depth.
+    /// Enable cold storage (old versions on disk) for unlimited historical depth.
     /// Old versions then move to disk in the background (see
     /// [`auto_flush`](Self::auto_flush)) or with `AletheiaDB::flush_history`. The
     /// newest version of each node and edge always stays in memory.
     /// Default: false
     pub enable_cold_storage: bool,
 
-    /// Path to the cold storage Redb file.
+    /// Path of the cold storage. The versions are in the directory with `.sorted`
+    /// added to this name. A Redb file at the path is copied there one time.
     /// Required if `enable_cold_storage` is true.
     /// Default: None
     pub cold_storage_path: Option<std::path::PathBuf>,
@@ -666,7 +676,7 @@ impl HistoricalConfigBuilder {
         Ok(self)
     }
 
-    /// Enable cold storage (Redb-based tiered storage).
+    /// Enable cold storage (old versions on disk).
     ///
     /// Old versions then move to disk in the background, see
     /// [`HistoricalConfig::auto_flush`].
@@ -674,7 +684,7 @@ impl HistoricalConfigBuilder {
     /// # Note
     ///
     /// You must also call [`cold_storage_path`](Self::cold_storage_path) to specify
-    /// where the Redb file should be stored, or the build fails.
+    /// where the old versions should be stored, or the build fails.
     ///
     /// # Example
     ///
@@ -691,7 +701,7 @@ impl HistoricalConfigBuilder {
         self
     }
 
-    /// Set the path to the cold storage Redb file.
+    /// Set the [path of the cold storage](HistoricalConfig::cold_storage_path).
     ///
     /// This is required if [`enable_cold_storage`](Self::enable_cold_storage) is true.
     ///
@@ -1536,10 +1546,7 @@ pub fn durable_config_for_data_dir(data_dir: impl Into<std::path::PathBuf>) -> A
         .wal(
             WalConfigBuilder::new()
                 .wal_dir(data_dir.join("wal"))
-                .durability_mode(DurabilityMode::GroupCommit {
-                    max_delay_ms: 10,
-                    max_batch_size: 200,
-                })
+                .durability_mode(DurabilityMode::group_commit_default())
                 .build(),
         )
         .persistence(PersistenceConfig {

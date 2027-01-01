@@ -3,18 +3,29 @@
 # NEW, informational workflow scoped to `clients/typescript/**`. It does NOT
 # modify or gate any existing job; it runs the SDK's own install/lint/typecheck/
 # test/build pipeline on Node LTS. Tests use record-replay fetch fixtures (no
-# live server binary), so no Rust build is required here.
+# live server binary). The first-use-docs job is the exception: it builds the
+# daemon and runs the README and the examples against it.
 name: ts-sdk
 
 on:
   push:
     paths:
       - 'clients/typescript/**'
+      - 'crates/aletheia-server/src/**'
+      - 'scripts/onramp/clean_room_typescript.py'
       - '.github/workflows/ts-sdk.yml'
+      # The server side of the response types (live-response-types).
+      - 'crates/aletheia-server/src/**'
+      - 'src/mcp/**'
   pull_request:
     paths:
       - 'clients/typescript/**'
+      - 'crates/aletheia-server/src/**'
+      - 'scripts/onramp/clean_room_typescript.py'
       - '.github/workflows/ts-sdk.yml'
+      # The server side of the response types (live-response-types).
+      - 'crates/aletheia-server/src/**'
+      - 'src/mcp/**'
 
 permissions:
   contents: read
@@ -62,6 +73,39 @@ jobs:
       - name: Entry-point smoke (ESM + CJS import cleanly)
         run: npm run smoke
 
+  # Calls a real daemon: the fixtures cannot show that a declared response type
+  # differs from what the server sends (Issue #4288).
+  live-response-types:
+    name: response types against a real server
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install
+        run: npm ci
+
+      - name: Build the daemon and run the live tests
+        run: npm run test:live
+
   # The published package still supports Node >= 18 at runtime (no deps in
   # dist/), but the dev toolchain (vitest 4, eslint 9) needs Node >= 20. Build
   # on 20, then import the artifacts on 18 so the runtime claim stays tested.
@@ -88,3 +132,44 @@ jobs:
 
       - name: Entry-point smoke on Node 18
         run: node --version && npm run smoke
+
+  # Onramp clean-room: starts the server with the README's own commands, installs
+  # the packed SDK in an empty project, and runs the README's blocks and the
+  # examples as written. The fixture tests cannot see a wrong port, a route that
+  # the server does not have, or a query it refuses.
+  first-use-docs:
+    name: README and examples against a real server
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache cargo build
+        uses: actions/cache@v6
+        with:
+          path: target
+          key: ${{ runner.os }}-v1-cargo-build-ts-sdk-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run the README and the examples
+        run: cargo xtask quickstart typescript --work "${RUNNER_TEMP}/onramp-typescript"

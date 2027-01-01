@@ -18,13 +18,13 @@
 
 use std::sync::Arc;
 
-use aletheiadb::AletheiaDB;
 use aletheiadb::auth::{AuthMode, AuthStore, Role};
 use aletheiadb::core::PropertyMapBuilder;
 use aletheiadb::http::{
     AppState, AuthState, QueryLimitsConfig, RowOverflowPolicy, ServerConfig, build_test_client,
     build_test_client_with_auth,
 };
+use aletheiadb::{AletheiaDB, WriteOps};
 use autumn_web::test::TestClient;
 use serde_json::{Value, json};
 
@@ -165,6 +165,167 @@ async fn row_cap_reject_returns_413_with_details() {
     assert_eq!(body["error"]["details"]["dimension"], "result_rows");
     assert_eq!(body["error"]["details"]["limit"], 2);
     assert_eq!(body["error"]["details"]["consumed"], 5);
+}
+
+// ---------------------------------------------------------------------------
+// Row cap on query strings (Issue #4262)
+// ---------------------------------------------------------------------------
+
+const ALL_PEOPLE: &str = "MATCH (n:Person) RETURN n";
+
+/// Create `count` nodes in one transaction.
+fn seed_many(db: &AletheiaDB, count: usize) {
+    db.write(|tx| {
+        for _ in 0..count {
+            tx.create_node("Person", PropertyMapBuilder::new().build())?;
+        }
+        Ok::<_, aletheiadb::Error>(())
+    })
+    .expect("seed nodes");
+}
+
+fn execute(query: &str, limits: Value) -> Value {
+    json!({ "operation": "execute_query", "query": query, "limits": limits })
+}
+
+fn bulk_execute(queries: &[&str], limits: Value) -> Value {
+    let queries: Vec<_> = queries.iter().map(|q| json!({ "query": q })).collect();
+    json!({ "operation": "bulk_execute_query", "queries": queries, "limits": limits })
+}
+
+fn len(rows: &Value) -> usize {
+    rows.as_array().expect("a list").len()
+}
+
+/// One row over the default cap: the drop is flagged, and an override above
+/// the default brings the row back.
+#[tokio::test]
+async fn execute_query_flags_rows_past_the_default_cap_and_honors_a_higher_override() {
+    let (client, db) = client_with_limits(QueryLimitsConfig::default());
+    seed_many(&db, 10_001);
+
+    let (status, body) = post_query(&client, &execute(ALL_PEOPLE, json!({}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(len(&body["data"]), 10_000);
+    assert_eq!(body["truncated"], true);
+
+    let raised = json!({ "max_result_rows": 50_000 });
+    let (status, body) = post_query(&client, &execute(ALL_PEOPLE, raised.clone())).await;
+    assert_eq!(status, 200);
+    assert_eq!(len(&body["data"]), 10_001);
+    assert!(body.get("truncated").is_none());
+
+    let (status, body) = post_query(&client, &bulk_execute(&[ALL_PEOPLE], json!({}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(len(&body["data"][0]["rows"]), 10_000);
+    assert_eq!(body["data"][0]["truncated"], true);
+    assert_eq!(body["truncated"], true);
+
+    let (status, body) = post_query(&client, &bulk_execute(&[ALL_PEOPLE], raised)).await;
+    assert_eq!(status, 200);
+    assert_eq!(len(&body["data"][0]["rows"]), 10_001);
+    assert!(body.get("truncated").is_none());
+}
+
+/// A result of exactly the cap is complete, so it has no flag.
+#[tokio::test]
+async fn execute_query_with_exactly_the_cap_is_not_flagged() {
+    let (client, db) = client_with_limits(row_cap(3, RowOverflowPolicy::Truncate));
+    seed_people(&db, 3);
+
+    let (status, body) = post_query(&client, &execute(ALL_PEOPLE, json!({}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(len(&body["data"]), 3);
+    assert!(body.get("truncated").is_none(), "{body}");
+}
+
+/// The reject policy sees the overflow. The read stops one row past the cap, so
+/// `consumed` is `limit + 1`.
+#[tokio::test]
+async fn execute_query_over_the_cap_is_413_under_reject() {
+    let (client, db) = client_with_limits(row_cap(2, RowOverflowPolicy::Reject));
+    seed_people(&db, 5);
+
+    for request in [
+        execute(ALL_PEOPLE, json!({})),
+        bulk_execute(&["MATCH (n:Nobody) RETURN n", ALL_PEOPLE], json!({})),
+    ] {
+        let (status, body) = post_query(&client, &request).await;
+        assert_eq!(status, 413, "{body}");
+        assert_eq!(body["error"]["details"]["dimension"], "result_rows");
+        assert_eq!(body["error"]["details"]["limit"], 2);
+        assert_eq!(body["error"]["details"]["consumed"], 3);
+    }
+}
+
+/// The cap applies to the rows of each statement. No statement is dropped, and
+/// only a cut one has a flag.
+#[tokio::test]
+async fn bulk_execute_query_caps_each_statement() {
+    let (client, db) = client_with_limits(row_cap(2, RowOverflowPolicy::Truncate));
+    seed_people(&db, 5);
+
+    let two = "MATCH (n:Person) RETURN n LIMIT 2";
+    let request = bulk_execute(&[two, ALL_PEOPLE, two], json!({}));
+    let (status, body) = post_query(&client, &request).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["truncated"], true);
+    assert_eq!(len(&body["data"]), 3);
+    for (index, truncated) in [Value::Null, json!(true), Value::Null].iter().enumerate() {
+        assert_eq!(len(&body["data"][index]["rows"]), 2);
+        assert_eq!(&body["data"][index]["truncated"], truncated, "{body}");
+    }
+}
+
+/// The read-only guard takes a variable named `set` for a write. The statement
+/// is still a read, so a cut result has the flag.
+#[tokio::test]
+async fn a_read_that_looks_like_a_write_is_flagged_when_cut() {
+    let (client, db) = client_with_limits(row_cap(2, RowOverflowPolicy::Truncate));
+    seed_people(&db, 5);
+
+    let query = "MATCH (set:Person) RETURN set";
+    let (status, body) = post_query(&client, &execute(query, json!({}))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(len(&body["data"]), 2);
+    assert_eq!(body["truncated"], true);
+}
+
+/// With the limits disabled, neither the row cap nor the batch budget applies.
+#[tokio::test]
+async fn disabled_limits_return_every_row_of_a_query() {
+    let (client, db) = client_with_limits(QueryLimitsConfig::disabled());
+    seed_many(&db, 10_001);
+
+    let (status, body) = post_query(&client, &execute(ALL_PEOPLE, json!({}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(len(&body["data"]), 10_001);
+
+    let request = bulk_execute(&[ALL_PEOPLE, ALL_PEOPLE], json!({}));
+    let (status, body) = post_query(&client, &request).await;
+    assert_eq!(status, 200, "{}", body["error"]);
+    assert_eq!(len(&body["data"][1]["rows"]), 10_001);
+    assert!(body.get("truncated").is_none());
+}
+
+/// A row cap above the 20,000-row batch budget raises the budget to the cap.
+#[tokio::test]
+async fn a_row_cap_above_the_batch_budget_raises_it() {
+    let (client, db) = client_with_limits(QueryLimitsConfig::default());
+    seed_many(&db, 20_001);
+
+    let limits = json!({ "max_result_rows": 20_001 });
+    let request = bulk_execute(&[ALL_PEOPLE], limits.clone());
+    let (status, body) = post_query(&client, &request).await;
+    assert_eq!(status, 200, "{}", body["error"]);
+    assert_eq!(len(&body["data"][0]["rows"]), 20_001);
+
+    let one_more = "MATCH (n:Person) RETURN n LIMIT 1";
+    let request = bulk_execute(&[ALL_PEOPLE, one_more], limits);
+    let (status, body) = post_query(&client, &request).await;
+    assert_eq!(status, 400);
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("20002 > 20001"), "{message}");
 }
 
 // ---------------------------------------------------------------------------

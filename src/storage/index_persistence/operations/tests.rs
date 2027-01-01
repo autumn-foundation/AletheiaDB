@@ -54,7 +54,7 @@ fn test_persist_vector_indexes_with_tracker() {
     let tracker = Arc::new(PersistenceTracker::new());
 
     // Simulate mutation
-    tracker.record_vector_mutation();
+    tracker.record_mutation(IndexPart::Vector);
 
     // Even if persistence fails (e.g. IO error), we want to see if we attempted it
     let _ = persist_vector_indexes(&current, &manager, Some(&tracker), 100);
@@ -726,7 +726,6 @@ fn test_temporal_persist_keeps_each_string_in_its_table() {
     let temp_dir = tempfile::tempdir().unwrap();
     let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
     let tracker = Arc::new(PersistenceTracker::new());
-    let temporal_indexes = Arc::new(TemporalIndexes::new());
     let historical = Arc::new(RwLock::new(HistoricalStorage::new()));
 
     let unique_value = format!(
@@ -758,7 +757,7 @@ fn test_temporal_persist_keeps_each_string_in_its_table() {
         .add_node_version(node_id, version_id, now, now, label, properties, false)
         .expect("failed to add node version");
 
-    persist_temporal_index(&historical, &temporal_indexes, &manager, &tracker, 0)
+    persist_temporal_index(&historical, &manager, &tracker, 0)
         .expect("failed to persist temporal index");
 
     let interner_data =
@@ -905,12 +904,11 @@ fn test_persist_temporal_index_materializes_sparse_vector_deltas() {
     let temp_dir = tempfile::tempdir().unwrap();
     let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
     let tracker = Arc::new(PersistenceTracker::new());
-    let temporal_indexes = Arc::new(TemporalIndexes::new());
 
     let (historical, node_id, edge_id, updated_vec) = sparse_delta_history();
 
     // The save must succeed (pre-fix: hard error demanding materialization).
-    persist_temporal_index(&historical, &temporal_indexes, &manager, &tracker, 0)
+    persist_temporal_index(&historical, &manager, &tracker, 0)
         .expect("persist_temporal_index must materialize sparse deltas, not fail");
 
     // Live in-memory state keeps its sparse deltas untouched.
@@ -963,11 +961,12 @@ fn test_persist_temporal_index_from_snapshot_materializes_sparse_vector_deltas()
     let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
     let tracker = Arc::new(PersistenceTracker::new());
     let (historical, node_id, edge_id, updated_vec) = sparse_delta_history();
-    let snapshot = historical
-        .read()
-        .create_snapshot(crate::storage::wal::LSN(0));
+    let copy = HistoryCopy {
+        snapshot: historical.read().create_snapshot(LSN(0)),
+        mark: Some(tracker.start_save(IndexPart::Temporal)),
+    };
 
-    persist_temporal_index_from_snapshot(&snapshot, &manager, &tracker, 0)
+    persist_temporal_index_from_snapshot(&copy, &manager, Some(&tracker), 0)
         .expect("snapshot persist must materialize sparse deltas, not fail");
 
     let temporal_data = load_temporal_index(&manager.temporal_path().join("versions.idx"))
@@ -997,7 +996,11 @@ fn an_index_save_follows_the_save_rules_for_sparse_vector_deltas() {
     let tracker = Arc::new(PersistenceTracker::new());
     crate::storage::snapshot::test_sparse_chains::assert_save_rules(
         |snapshot| {
-            persist_temporal_index_from_snapshot(snapshot, &manager, &tracker, 0)?;
+            let copy = HistoryCopy {
+                snapshot: snapshot.clone(),
+                mark: None,
+            };
+            persist_temporal_index_from_snapshot(&copy, &manager, Some(&tracker), 0)?;
             Ok(load_temporal_index(&manager.temporal_path().join("versions.idx")).unwrap())
         },
         |error| {
@@ -1531,9 +1534,12 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
                 .build(),
         )
         .expect("failed to create graph test node");
-    let current_snapshot = current.create_snapshot(LSN(0));
+    let copy = GraphCopy {
+        snapshot: current.create_snapshot(LSN(0)),
+        mark: Some(tracker.start_save(IndexPart::Graph)),
+    };
 
-    persist_graph_index_from_snapshot(&current_snapshot, &manager, Some(&tracker), 0)
+    persist_graph_index_from_snapshot(&copy, &manager, Some(&tracker), 0)
         .expect("persist_graph_index_from_snapshot must succeed with an encrypted manager");
 
     // ── Temporal snapshot path (persist_temporal_index_from_snapshot) ───────
@@ -1563,9 +1569,12 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
             false,
         )
         .expect("failed to add node version");
-    let historical_snapshot = historical.read().create_snapshot(LSN(0));
+    let copy = HistoryCopy {
+        snapshot: historical.read().create_snapshot(LSN(0)),
+        mark: Some(tracker.start_save(IndexPart::Temporal)),
+    };
 
-    persist_temporal_index_from_snapshot(&historical_snapshot, &manager, &tracker, 0)
+    persist_temporal_index_from_snapshot(&copy, &manager, Some(&tracker), 0)
         .expect("persist_temporal_index_from_snapshot must succeed with an encrypted manager");
 
     // ── On-disk assertion: both snapshot-persisted files are AEIX-encrypted ──
