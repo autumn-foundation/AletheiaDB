@@ -161,21 +161,21 @@
 <a href=#161 id=161 data-nosnippet>161</a>
 <a href=#162 id=162 data-nosnippet>162</a><span class="doccomment">/// The stretches of fact lifetimes that fall in one period, as ages.
 <a href=#163 id=163 data-nosnippet>163</a></span><span class="attr">#[derive(Debug, Default)]
-<a href=#164 id=164 data-nosnippet>164</a></span><span class="kw">struct </span>Side {
+<a href=#164 id=164 data-nosnippet>164</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>Side {
 <a href=#165 id=165 data-nosnippet>165</a>    <span class="doccomment">/// Age at which each fact came under watch.
-<a href=#166 id=166 data-nosnippet>166</a>    </span>entries: Vec&lt;i64&gt;,
+<a href=#166 id=166 data-nosnippet>166</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) entries: Vec&lt;i64&gt;,
 <a href=#167 id=167 data-nosnippet>167</a>    <span class="doccomment">/// Age at which each stopped being watched, whether or not it changed.
-<a href=#168 id=168 data-nosnippet>168</a>    </span>exits: Vec&lt;i64&gt;,
+<a href=#168 id=168 data-nosnippet>168</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) exits: Vec&lt;i64&gt;,
 <a href=#169 id=169 data-nosnippet>169</a>    <span class="doccomment">/// The exits that were changes.
-<a href=#170 id=170 data-nosnippet>170</a>    </span>changes: Vec&lt;i64&gt;,
+<a href=#170 id=170 data-nosnippet>170</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) changes: Vec&lt;i64&gt;,
 <a href=#171 id=171 data-nosnippet>171</a>    <span class="doccomment">/// Valid time of each change.
-<a href=#172 id=172 data-nosnippet>172</a>    </span>changed_at: Vec&lt;i64&gt;,
-<a href=#173 id=173 data-nosnippet>173</a>    watched: Duration,
+<a href=#172 id=172 data-nosnippet>172</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) changed_at: Vec&lt;i64&gt;,
+<a href=#173 id=173 data-nosnippet>173</a>    <span class="kw">pub</span>(<span class="kw">super</span>) watched: Duration,
 <a href=#174 id=174 data-nosnippet>174</a>}
 <a href=#175 id=175 data-nosnippet>175</a>
 <a href=#176 id=176 data-nosnippet>176</a><span class="kw">impl </span>Side {
 <a href=#177 id=177 data-nosnippet>177</a>    <span class="doccomment">/// Add the part of a lifespan that falls in the period `(from, to]`.
-<a href=#178 id=178 data-nosnippet>178</a>    </span><span class="kw">fn </span>add(<span class="kw-2">&amp;mut </span><span class="self">self</span>, lifespan: <span class="kw-2">&amp;</span>Lifespan, from: i64, to: i64) {
+<a href=#178 id=178 data-nosnippet>178</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>add(<span class="kw-2">&amp;mut </span><span class="self">self</span>, lifespan: <span class="kw-2">&amp;</span>Lifespan, from: i64, to: i64) {
 <a href=#179 id=179 data-nosnippet>179</a>        <span class="kw">let </span>since = lifespan.since.wallclock();
 <a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">let </span>end = since.saturating_add(lifespan.observed.duration_micros);
 <a href=#181 id=181 data-nosnippet>181</a>        <span class="comment">// What nobody had recorded yet could not be seen to change: the value
@@ -196,7 +196,7 @@
 <a href=#196 id=196 data-nosnippet>196</a>        }
 <a href=#197 id=197 data-nosnippet>197</a>    }
 <a href=#198 id=198 data-nosnippet>198</a>
-<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">fn </span>sort(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>sort(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
 <a href=#200 id=200 data-nosnippet>200</a>        <span class="self">self</span>.entries.sort_unstable();
 <a href=#201 id=201 data-nosnippet>201</a>        <span class="self">self</span>.exits.sort_unstable();
 <a href=#202 id=202 data-nosnippet>202</a>        <span class="self">self</span>.changes.sort_unstable();
@@ -204,12 +204,12 @@
 <a href=#204 id=204 data-nosnippet>204</a>    }
 <a href=#205 id=205 data-nosnippet>205</a>
 <a href=#206 id=206 data-nosnippet>206</a>    <span class="doccomment">/// Facts under watch just before `age`.
-<a href=#207 id=207 data-nosnippet>207</a>    </span><span class="kw">fn </span>at_risk(<span class="kw-2">&amp;</span><span class="self">self</span>, age: i64) -&gt; usize {
+<a href=#207 id=207 data-nosnippet>207</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>at_risk(<span class="kw-2">&amp;</span><span class="self">self</span>, age: i64) -&gt; usize {
 <a href=#208 id=208 data-nosnippet>208</a>        <span class="comment">// An exit is later than its entry, so this takes away only facts counted.
 <a href=#209 id=209 data-nosnippet>209</a>        </span><span class="self">self</span>.entries.partition_point(|<span class="kw-2">&amp;</span>e| e &lt; age) - <span class="self">self</span>.exits.partition_point(|<span class="kw-2">&amp;</span>e| e &lt; age)
 <a href=#210 id=210 data-nosnippet>210</a>    }
 <a href=#211 id=211 data-nosnippet>211</a>
-<a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">fn </span>changes_at(<span class="kw-2">&amp;</span><span class="self">self</span>, age: i64) -&gt; usize {
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>changes_at(<span class="kw-2">&amp;</span><span class="self">self</span>, age: i64) -&gt; usize {
 <a href=#213 id=213 data-nosnippet>213</a>        <span class="self">self</span>.changes.partition_point(|<span class="kw-2">&amp;</span>c| c &lt;= age) - <span class="self">self</span>.changes.partition_point(|<span class="kw-2">&amp;</span>c| c &lt; age)
 <a href=#214 id=214 data-nosnippet>214</a>    }
 <a href=#215 id=215 data-nosnippet>215</a>
