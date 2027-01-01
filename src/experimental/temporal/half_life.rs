@@ -166,12 +166,14 @@ pub mod loose_ends;
 pub mod nowcast;
 pub mod recheck;
 pub mod shift;
+pub mod surprise;
 
 pub use knock_ons::{KnockOn, KnockOnPair, KnockOnQuery, KnockOns};
 pub use loose_ends::{Companion, LooseEnd, LooseEnds, LooseEndsQuery};
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
 pub use shift::{ShiftPeriod, ShiftVerdict, VolatilityShift, VolatilityShiftQuery};
+pub use surprise::{Surprise, SurpriseQuery, Surprises};
 
 /// The minimum number of **observations** (events *plus* right-censored) a
 /// cohort must have before a half-life is estimated at all. Below this floor the
@@ -1252,6 +1254,37 @@ impl AletheiaDB {
                 comparer.add(history, is_erased)
             })?;
         Ok(comparer.finish())
+    }
+
+    /// List the values that changed sooner than values of their kind do, out of
+    /// the changes recorded after [`SurpriseQuery::since`].
+    ///
+    /// An employer that is replaced after three days may be news, and may be a
+    /// mistake in either write. How long a value of each property usually lasts is
+    /// learned from what was on record at `since`, so nothing that is judged helps
+    /// to judge itself. See [`surprise`](mod@surprise) for the rules and their
+    /// limits.
+    ///
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every entity in the cohort. For a label or edge type it reads
+    /// every property on its own, so it costs several times a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a `since` after the time of the analysis, a
+    ///   `max_chance` outside `(0, 1)`, a zero `limit`, `min_events` or
+    ///   `max_entities`, or an empty cohort name.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn surprising_changes(&self, query: &SurpriseQuery) -> Result<Surprises> {
+        validate_scan(&query.cohort, &query.options)?;
+        let mut judge = surprise::Judge::new(query, known_until(&query.options))?;
+        (judge.sampled, judge.entities_skipped) = self.each_history(
+            &query.cohort,
+            &query.options,
+            |entity, history, is_erased| judge.add(entity, history, is_erased),
+        )?;
+        Ok(judge.finish())
     }
 
     /// List the properties that should have changed by now because another one

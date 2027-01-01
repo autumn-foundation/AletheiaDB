@@ -404,8 +404,7 @@ pub(crate) fn wire_temporal_indexes(db: &AletheiaDB) {
     // Populate both indexes from the versions already in historical storage
     // (loaded from index persistence + WAL replay). Without this, point-in-time
     // reads and AS OF traversals silently miss those versions. The adjacency
-    // rebuild keeps the entries, from an index loaded from disk, of versions that
-    // are only in the cold tier.
+    // rebuild replaces the index that was loaded from disk.
     hist.rebuild_temporal_index_from_versions();
     hist.rebuild_temporal_adjacency_from_versions();
 }

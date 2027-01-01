@@ -11,7 +11,7 @@ pub(crate) mod iterators;
 mod page;
 #[cfg(not(target_arch = "wasm32"))]
 mod parallel;
-mod pattern_end;
+pub(crate) mod pattern_end;
 mod profiling;
 mod results;
 

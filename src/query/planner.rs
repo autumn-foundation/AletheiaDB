@@ -61,6 +61,9 @@ pub mod physical;
 pub mod rules;
 pub mod stats;
 
+#[cfg(feature = "cypher")]
+pub(crate) use index_range::MIN_SELECTIVITY;
+
 use std::sync::Arc;
 
 #[cfg(feature = "observability")]

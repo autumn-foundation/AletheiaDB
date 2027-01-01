@@ -846,38 +846,21 @@ fn test_segment_rotation_with_background_thread() {
 
 #[test]
 fn test_async_batched_mode_returns_immediately() {
-    // Baseline: measure synchronous latency (10 writes to avoid excessive CI time)
-    let sync_db = create_db_with_mode(DurabilityMode::Synchronous);
-    let sync_start = Instant::now();
-    for i in 0..10 {
-        sync_db
-            .write(|tx| {
-                tx.create_node(
-                    "SyncRecord",
-                    PropertyMapBuilder::new().insert("index", i as i64).build(),
-                )
-            })
-            .expect("sync write failed");
-    }
-    let sync_elapsed = sync_start.elapsed();
-
-    // Test: async batched should be much faster
-    let db = create_db_with_mode(DurabilityMode::AsyncBatched {
-        max_delay_ms: 10,
+    // One flush takes at least this long to come: the batch never fills. A write
+    // that waited for its flush would take that long, so the test needs no
+    // comparison with fsync, which can be faster than one pause of a busy runner.
+    let max_delay = Duration::from_secs(10);
+    let mode = DurabilityMode::AsyncBatched {
+        max_delay_ms: 10_000,
         max_batch_size: 100,
-    });
-
+    };
+    let db = create_db_with_mode(mode);
     let options = WriteOptions {
-        durability_mode: Some(DurabilityMode::AsyncBatched {
-            max_delay_ms: 10,
-            max_batch_size: 100,
-        }),
+        durability_mode: Some(mode),
     };
 
     let async_start = Instant::now();
     let mut node_ids = Vec::new();
-
-    // Write same number of nodes - should return much faster than sync
     for i in 0..10 {
         let node_id = db
             .write_with_options(options.clone(), |tx| {
@@ -889,15 +872,11 @@ fn test_async_batched_mode_returns_immediately() {
             .expect("async batched write failed");
         node_ids.push(node_id);
     }
-
     let async_elapsed = async_start.elapsed();
-
-    // AsyncBatched should be at least 2x faster than sync (ratio-based, CI-resilient)
-    // Even on heavily loaded systems, async (no fsync wait) should outperform sync (10 fsyncs)
-    let max_async_time = sync_elapsed / 2;
     assert!(
-        async_elapsed < max_async_time,
-        "AsyncBatched writes not significantly faster than sync: async={async_elapsed:?}, sync={sync_elapsed:?}, threshold={max_async_time:?}"
+        async_elapsed < max_delay / 2,
+        "AsyncBatched writes waited for a flush: {async_elapsed:?} for 10 writes, \
+         with a flush every {max_delay:?}"
     );
 
     // All nodes should be immediately visible (data in memory/WAL buffer)

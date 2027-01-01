@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bitcode::{Decode, Encode};
 use parking_lot::{Mutex, RwLock};
 
+use super::cache::BlockCache;
 use super::disk::Disk;
 use super::file::{FileReader, FileWriter, file_name, file_number};
 use super::frame::{Place, Sealer, Section, unseal};
@@ -41,6 +42,7 @@ pub(super) struct Manifest {
 pub(crate) struct View {
     /// Oldest first.
     files: Arc<[Arc<FileReader>]>,
+    cache: Arc<BlockCache>,
     lsn: u64,
     /// Whether [`SortedStore::remove`] ran.
     closed: bool,
@@ -69,7 +71,7 @@ impl View {
     /// The value of `key`, or `None` if it was never written or is deleted.
     pub(crate) fn get(&self, key: Key) -> Result<Option<Vec<u8>>> {
         for file in self.files.iter().rev() {
-            if let Some(newest) = file.get(key)? {
+            if let Some(newest) = file.get(key, &self.cache)? {
                 return Ok(newest);
             }
         }
@@ -112,6 +114,8 @@ pub(crate) struct SortedStore {
     /// so a change here does not stop its readers.
     keyring: RwLock<Option<IndexKeyring>>,
     view: RwLock<View>,
+    /// For the reads of every view.
+    cache: Arc<BlockCache>,
     next_number: AtomicU64,
     merging: Mutex<()>,
     committing: Mutex<()>,
@@ -152,15 +156,18 @@ impl SortedStore {
                 disk.remove(&file_name(*number))?;
             }
         }
+        let cache = Arc::new(BlockCache::new());
         let next = on_disk.iter().max().map_or(1, |last| last + 1);
         Ok(Self {
             disk,
             keyring: RwLock::new(keyring),
             view: RwLock::new(View {
                 files: files.into(),
+                cache: Arc::clone(&cache),
                 lsn: manifest.lsn,
                 closed: false,
             }),
+            cache,
             next_number: AtomicU64::new(next),
             merging: Mutex::new(()),
             committing: Mutex::new(()),
@@ -228,9 +235,11 @@ impl SortedStore {
         let _committing = self.committing.lock();
         *self.view.write() = View {
             files: Arc::new([]),
+            cache: Arc::clone(&self.cache),
             lsn: 0,
             closed: true,
         };
+        self.cache.clear();
     }
 
     /// Write everything again under the keys of `keyring`, or as plaintext, and
@@ -263,6 +272,7 @@ impl SortedStore {
         self.commit(files, old.lsn, file.as_ref(), keyring.as_ref())?;
         *self.keyring.write() = keyring;
         if !done {
+            self.cache.clear();
             for file in old.files.iter() {
                 // The next open deletes a file that stays behind.
                 let _ = self.disk.remove(&file_name(file.number()));
@@ -380,6 +390,7 @@ impl SortedStore {
         publish_manifest(&*self.disk)?;
         *self.view.write() = View {
             files,
+            cache: Arc::clone(&self.cache),
             lsn,
             closed: false,
         };

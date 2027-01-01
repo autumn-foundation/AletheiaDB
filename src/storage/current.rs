@@ -3771,6 +3771,8 @@ impl Default for CurrentStorage {
     }
 }
 
+mod scoped_search;
+
 #[cfg(test)]
 mod tests;
 

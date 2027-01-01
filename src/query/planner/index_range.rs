@@ -24,7 +24,7 @@ const COUNT_CAP: usize = 100_000;
 /// The scan of an equality without an index reads the property in place, but
 /// an index scan loads each node. So an index replaces it only if it keeps less
 /// than one node in this many.
-pub(super) const MIN_SELECTIVITY: usize = 4;
+pub(crate) const MIN_SELECTIVITY: usize = 4;
 
 /// A range that an ordered index answers.
 #[derive(Debug)]

@@ -150,6 +150,11 @@ pub(super) struct Lifespan {
     pub(super) recorded: Timestamp,
     /// How long it lasted, or has lasted so far.
     pub(super) observed: Observation,
+    /// Index of the version that last stated it.
+    pub(super) stated_by: usize,
+    /// Index of the version that says what took its place. `None` if it still
+    /// stands, or ended only because the entity is gone.
+    pub(super) changed_by: Option<usize>,
 }
 
 /// What one entity's history says about a cohort.
@@ -236,10 +241,12 @@ fn lifespans(
     let until = gone_from.unwrap_or(i64::MAX);
     let mut ended = Vec::new();
     let mut running: Option<(Standing, Timestamp)> = None;
-    let lifespan = |(run, recorded): (Standing, Timestamp), observed| Lifespan {
+    let lifespan = |(run, recorded): (Standing, Timestamp), observed, changed_by| Lifespan {
         since: run.since,
         recorded,
         observed,
+        stated_by: run.confirmed_by,
+        changed_by,
     };
     for (&from, &(first, index)) in &timeline {
         if from.wallclock() > now || from.wallclock() >= until {
@@ -252,7 +259,11 @@ fn lifespans(
                 continue;
             }
             let lasted = from.wallclock() - run.since.wallclock();
-            ended.push(lifespan((*run, *recorded), Observation::event(lasted)));
+            ended.push(lifespan(
+                (*run, *recorded),
+                Observation::event(lasted),
+                Some(index),
+            ));
         }
         running = tracked.stated(version).then_some((
             Standing {
@@ -269,7 +280,7 @@ fn lifespans(
         } else {
             Observation::censored(now - since)
         };
-        ended.push(lifespan(run, observed));
+        ended.push(lifespan(run, observed, None));
     }
     let standing = running.filter(|_| gone_from.is_none()).map(|run| run.0);
     (ended, standing)
