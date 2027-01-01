@@ -4448,7 +4448,7 @@ mod query_tool_tests {
 
     // --- #558 MCP surface: Cypher aggregate/computed rows must render their
     // named column values (not `entity: null`). See the aggregation limitation
-    // note in CLAUDE.md that this closes at the MCP layer.
+    // note in AGENTS.md that this closes at the MCP layer.
 
     #[cfg(feature = "cypher")]
     #[test]
@@ -9766,7 +9766,7 @@ mod completeness_tests {
     fn test_traverse_bounded_peek_past_dangling_edges() {
         let server = create_test_server();
         // start -> n1 -> n2 -> n3 -> n4, then n2..n4 are deleted via the
-        // low-level (non-cascade) API, which per CLAUDE.md's "Orphaned
+        // low-level (non-cascade) API, which per AGENTS.md's "Orphaned
         // Edges" section leaves their connecting edges dangling in storage.
         let ids = seed_chain(&server, 4);
         for &dangling_id in &ids[2..=4] {

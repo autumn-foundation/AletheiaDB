@@ -45,7 +45,7 @@
 //! (deregister); in the persistence path it is taken while `historical`/
 //! `snapshot_lock` are held. Because it is never held across another
 //! acquisition, it cannot participate in a deadlock cycle and needs no fixed
-//! position in the CLAUDE.md lock order beyond "leaf, acquired last".
+//! position in the AGENTS.md lock order beyond "leaf, acquired last".
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,7 +67,7 @@ pub(crate) struct InFlightLsns {
     /// (LSN allocation is monotonic and a commit registers exactly once), so a
     /// plain ordered set suffices and gives O(log n) min via `iter().next()`.
     ///
-    /// NOTE: raw `u64` rather than the `LSN` newtype (CLAUDE.md prefers the
+    /// NOTE: raw `u64` rather than the `LSN` newtype (AGENTS.md prefers the
     /// newtype) because every call site — the commit path and `persist_indexes`
     /// — works in raw `u64` LSN values; wrapping here would ripple `LSN`
     /// wrap/unwrap into several call sites for no safety gain in this leaf type.

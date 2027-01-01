@@ -28,7 +28,7 @@
 //!
 //! Hooks are invoked from `add_node_version` / `add_edge_version`, which run
 //! while the caller holds the `historical` write lock (see the lock-order
-//! contract in `CLAUDE.md`). The hardening here never *increases* how long that
+//! contract in `AGENTS.md`). The hardening here never *increases* how long that
 //! lock is held relative to the previous behavior:
 //!
 //! * **No timeout configured (default):** the hook runs inline under the lock,

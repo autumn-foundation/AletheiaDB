@@ -4865,7 +4865,7 @@ impl AletheiaMcpServer {
         // Only consulted on the temporal path: the current-state path never
         // gated edge-following on node existence (an edge left dangling by a
         // non-cascade delete_node is documented, pre-existing behavior --
-        // see CLAUDE.md's "Orphaned Edges" section -- and stays unchanged).
+        // see AGENTS.md's "Orphaned Edges" section -- and stays unchanged).
         let mut node_exists_cache: std::collections::HashMap<u64, bool> =
             std::collections::HashMap::new();
         // Offset pagination + completeness: `produced` counts every resolved

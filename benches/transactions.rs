@@ -480,7 +480,7 @@ fn bench_read_during_rebuild(c: &mut Criterion) {
 /// used a Mutex causing read contention. With RwLock, concurrent readers can proceed
 /// without serialization.
 ///
-/// Performance target from CLAUDE.md: <1µs single-hop traversal includes visibility checks.
+/// Performance target from AGENTS.md: <1µs single-hop traversal includes visibility checks.
 fn bench_concurrent_visibility_checks(c: &mut Criterion) {
     let mut group = c.benchmark_group("concurrent_visibility");
 

@@ -50,7 +50,7 @@ pub struct IndexPersistenceManager {
     /// then observes `Some`, and returns the existing rejection `Err`. A private
     /// LEAF taken only at the top of install; the hot persist/load paths never
     /// touch it, and the install body acquires no other AletheiaDB primitive
-    /// while holding it (CLAUDE.md lock order).
+    /// while holding it (AGENTS.md lock order).
     #[cfg(not(target_arch = "wasm32"))]
     install_lock: Mutex<()>,
     /// The string table of this directory, in file order (Issue #4021). Every

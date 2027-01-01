@@ -89,7 +89,7 @@ mod_module_files = "warn"
 # the ratchet below until their findings are fixed.
 # Contradicts `unreachable_pub`.
 redundant_pub_crate = "allow"
-# Moves lock-guard drops; the lock order in CLAUDE.md depends on where guards drop.
+# Moves lock-guard drops; the lock order in AGENTS.md depends on where guards drop.
 significant_drop_tightening = "allow"
 
 # Ratchet (ADR-0071 D3): the lints above that still have findings, measured
