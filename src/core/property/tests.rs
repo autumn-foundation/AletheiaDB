@@ -2211,6 +2211,45 @@ mod sentry_tests {
         );
     }
 
+    /// What the writer takes, the reader must take. A log entry that only the
+    /// writer takes stops every later open of the database.
+    #[test]
+    fn serialize_refuses_what_deserialize_refuses() {
+        fn assert_refused(result: crate::core::error::Result<Vec<u8>>, limit: usize) {
+            match result {
+                Err(crate::core::error::Error::Storage(StorageError::CapacityExceeded {
+                    current,
+                    limit: reported,
+                    ..
+                })) => assert_eq!((current, reported), (limit + 1, limit)),
+                other => panic!(
+                    "expected CapacityExceeded, got {:?}",
+                    other.map(|b| b.len())
+                ),
+            }
+        }
+
+        let map = |count: usize| {
+            (0..count).fold(PropertyMapBuilder::new(), |map, i| {
+                map.insert(&format!("{i:x}"), PropertyValue::Null)
+            })
+        };
+        let largest = map(MAX_PROPERTY_MAP_CAPACITY).build();
+        let bytes = largest.serialize().unwrap();
+        assert_eq!(PropertyMap::deserialize(&bytes).unwrap().0, largest);
+        assert_refused(
+            map(MAX_PROPERTY_MAP_CAPACITY + 1).build().serialize(),
+            MAX_PROPERTY_MAP_CAPACITY,
+        );
+
+        let array = |count| PropertyValue::array(vec![PropertyValue::Null; count]);
+        assert!(array(MAX_ARRAY_ELEMENTS).serialize().is_ok());
+        assert_refused(
+            array(MAX_ARRAY_ELEMENTS + 1).serialize(),
+            MAX_ARRAY_ELEMENTS,
+        );
+    }
+
     #[test]
     fn test_contains_vector_nested() {
         // Document that contains_vector does NOT check nested arrays

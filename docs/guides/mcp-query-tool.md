@@ -250,6 +250,10 @@ has `failed_op_index`. For `property_value`, `details` is
 The converter also refuses arrays that nest 100 levels or more, an array with
 more than 10,000,000 elements, and a vector with more than 100,000 dimensions.
 
+A node or an edge can have 100,000 properties at most, counted after the merge of
+an update. A write over that is refused with `FAILED_PRECONDITION`, on every
+surface, and stores nothing.
+
 To keep nested data, flatten it (`"meta_lang": "en"`) or store it as a JSON
 string. The HTTP API (`POST /query`) uses the same converter and returns the
 same error with HTTP status 400.

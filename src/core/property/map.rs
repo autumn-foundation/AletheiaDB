@@ -187,7 +187,13 @@ impl PropertyMap {
     ///
     /// Returns `StorageError::InconsistentState` if any PropertyKey cannot be
     /// resolved from the interner, indicating data corruption.
+    ///
+    /// Returns `StorageError::CapacityExceeded` if the map has more than
+    /// [`MAX_PROPERTY_MAP_CAPACITY`] entries, because [`Self::deserialize`]
+    /// refuses such a map.
     pub fn serialize_into(&self, buffer: &mut Vec<u8>) -> Result<()> {
+        self.check_entry_count()?;
+
         // Reserve space for the entire map to avoid reallocations
         buffer.reserve(self.cached_size);
 
@@ -221,6 +227,20 @@ impl PropertyMap {
 
             // Serialize value
             value.serialize_into(buffer)?;
+        }
+        Ok(())
+    }
+
+    /// Refuse a map that [`Self::deserialize`] would refuse for its size. The log
+    /// must not take it: one such entry stops every later open.
+    pub(crate) fn check_entry_count(&self) -> Result<()> {
+        if self.len() > MAX_PROPERTY_MAP_CAPACITY {
+            return Err(StorageError::CapacityExceeded {
+                resource: "properties of one node or edge".to_string(),
+                current: self.len(),
+                limit: MAX_PROPERTY_MAP_CAPACITY,
+            }
+            .into());
         }
         Ok(())
     }

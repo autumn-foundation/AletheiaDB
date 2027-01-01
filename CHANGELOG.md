@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write that gives a node or an edge more than 100,000 properties is refused
+  with `FAILED_PRECONDITION`. Before, the commit succeeded, but the log reader
+  refuses such an entry, so the database did not open again. The same applies to
+  an array with more than 10,000,000 elements.
 - The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
   systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
   glibc 2.43. The Docker image, the crate and the Python wheels do not have this

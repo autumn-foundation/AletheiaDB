@@ -1332,9 +1332,17 @@ impl ConcurrentWal {
 }
 
 /// The serialized size estimate of `operation`, or `CapacityExceeded` when
-/// it is over [`super::entry::MAX_WAL_ENTRY_SIZE`]. Security check: it limits
-/// entry size to prevent DoS.
+/// it is over [`super::entry::MAX_WAL_ENTRY_SIZE`] or has more properties than
+/// the log reader takes. Security check: it limits entry size to prevent DoS,
+/// and it runs before an LSN is allocated, so a refused entry leaves no hole.
 fn checked_entry_capacity(operation: &WalOperation) -> Result<usize> {
+    if let WalOperation::CreateNode { properties, .. }
+    | WalOperation::CreateEdge { properties, .. }
+    | WalOperation::UpdateNode { properties, .. }
+    | WalOperation::UpdateEdge { properties, .. } = operation
+    {
+        properties.check_entry_count()?;
+    }
     let estimated = super::estimate_entry_capacity(operation);
     if estimated > super::entry::MAX_WAL_ENTRY_SIZE {
         return Err(Error::Storage(StorageError::CapacityExceeded {
