@@ -43,6 +43,12 @@ pub(crate) trait ColdRecord: EntityVersion + Sync + Sized {
 
     /// The version without its content.
     fn to_link(&self) -> Self;
+
+    /// `true` if `stored` is the encoded link of this version.
+    fn link_is(&self, stored: &[u8]) -> Result<bool> {
+        // The encoding has every field of a link.
+        Ok(Self::decode(stored)?.encode() == self.to_link().encode())
+    }
 }
 
 fn no_data() -> VersionData {
@@ -117,28 +123,8 @@ impl RedbColdStorage {
         self.visit_links(on_edge)
     }
 
-    /// `true` if the stored link of `version` is the one that its record gives.
-    ///
-    /// An open fills the temporal indexes from the links and does not read the
-    /// records, so a link that differs changes what a read finds.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the link cannot be read or decoded.
-    pub(crate) fn node_link_matches(&self, version: &NodeVersion) -> Result<bool> {
-        self.link_matches(version)
-    }
-
-    /// Edge form of [`node_link_matches`](Self::node_link_matches).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the link cannot be read or decoded.
-    pub(crate) fn edge_link_matches(&self, version: &EdgeVersion) -> Result<bool> {
-        self.link_matches(version)
-    }
-
-    fn link_matches<V: ColdRecord>(&self, version: &V) -> Result<bool> {
+    /// See [`ColdStore::node_link_matches`](crate::storage::cold_store::ColdStore::node_link_matches).
+    pub(super) fn link_matches<V: ColdRecord>(&self, version: &V) -> Result<bool> {
         let read_txn = self
             .db
             .begin_read()
@@ -152,9 +138,7 @@ impl RedbColdStorage {
         let Some(stored) = stored else {
             return Ok(false);
         };
-        let link = V::decode(&self.decrypt_if_needed(stored.value())?)?;
-        // The encoding has every field of a link.
-        Ok(link.encode() == version.to_link().encode())
+        version.link_is(&self.decrypt_if_needed(stored.value())?)
     }
 
     fn visit_links<V: ColdRecord>(&self, mut visit: impl FnMut(V)) -> Result<()> {

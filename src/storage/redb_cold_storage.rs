@@ -78,7 +78,7 @@ mod store;
 
 pub use keyring::ColdKeyring;
 use keyring::{parse_cold_wrapper, wrap_cold_value};
-pub(super) use links::ColdRecord;
+pub(crate) use links::ColdRecord;
 use links::{EDGE_LINKS_TABLE, NODE_LINKS_TABLE};
 
 // Table definitions with static lifetimes
