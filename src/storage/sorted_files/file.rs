@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::bloom::Bloom;
+use super::cache::BlockCache;
 use super::disk::{Disk, Sink, Source};
 use super::frame::{HEAD_LEN, Place, Sealer, Section, key_version, unseal};
 use super::record::{Key, Record, Value};
@@ -330,7 +331,7 @@ impl FileReader {
     }
 
     /// The record of `key` in this file: `Some(None)` is a deletion marker.
-    pub(crate) fn get(&self, key: Key) -> Result<Option<Value>> {
+    pub(crate) fn get(&self, key: Key, cache: &BlockCache) -> Result<Option<Value>> {
         if !self.bloom.may_hold(&key) {
             return Ok(None);
         }
@@ -338,7 +339,7 @@ impl FileReader {
         let Some(block) = self.index.get(at) else {
             return Ok(None);
         };
-        let mut bytes = Cursor::new(self.section(Section::Records, block.offset, block.len)?);
+        let mut bytes = Cursor::new(self.block(block, cache)?);
         while let Some(head) = bytes.next_head(&self.path)? {
             if head.key == key {
                 return Ok(Some(bytes.value(&head)));
@@ -350,7 +351,18 @@ impl FileReader {
         Ok(None)
     }
 
-    /// The records from `from` on, in key order.
+    /// The records of `block`, from `cache` if it has them.
+    fn block(&self, block: &Block, cache: &BlockCache) -> Result<Arc<Vec<u8>>> {
+        if let Some(bytes) = cache.get(self.number, block.offset) {
+            return Ok(bytes);
+        }
+        let bytes = Arc::new(self.section(Section::Records, block.offset, block.len)?);
+        cache.insert(self.number, block.offset, Arc::clone(&bytes));
+        Ok(bytes)
+    }
+
+    /// The records from `from` on, in key order. Does not use the cache: a scan
+    /// opens each block one time, and would push out the blocks that reads use.
     pub(crate) fn scan(self: &Arc<Self>, from: Key) -> FileScan {
         FileScan {
             next_block: self.index.partition_point(|block| block.last < from),
@@ -374,7 +386,7 @@ fn parse_block(entry: &[u8; INDEX_ENTRY]) -> Option<Block> {
 
 /// Reads the records of one opened block.
 struct Cursor {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     at: usize,
 }
 
@@ -385,8 +397,11 @@ struct Head {
 }
 
 impl Cursor {
-    fn new(bytes: Vec<u8>) -> Self {
-        Self { bytes, at: 0 }
+    fn new(bytes: impl Into<Arc<Vec<u8>>>) -> Self {
+        Self {
+            bytes: bytes.into(),
+            at: 0,
+        }
     }
 
     fn next_head(&mut self, path: &Path) -> Result<Option<Head>> {

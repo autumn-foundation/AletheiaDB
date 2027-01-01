@@ -375,7 +375,10 @@ fn a_marker_still_hides_an_older_file_after_a_small_merge() {
     assert_eq!(store.view().get(four).unwrap(), None);
     // The merge with the oldest file then drops the marker.
     assert!(store.merge_all(&|| true).unwrap());
-    assert_eq!(store.view().files[0].get(four).unwrap(), None);
+    assert_eq!(
+        store.view().files[0].get(four, &BlockCache::new()).unwrap(),
+        None
+    );
     assert_eq!(store.view().files[0].records(), 10);
 }
 
@@ -473,4 +476,26 @@ fn a_closed_store_refuses_saves_and_keeps_its_files() {
     assert!(!store.merge(&|| true).unwrap());
     drop(store);
     assert_eq!(contents(&open(&disk).unwrap().view()).len(), 3);
+}
+
+#[test]
+fn a_key_change_and_a_close_drop_the_opened_blocks() {
+    let disk = SimDisk::default();
+    let store = open(&disk).unwrap();
+    save_nodes(&store, 0..10, 1);
+    let key = Key::current(Kind::Node, 3);
+    let read = |store: &SortedStore| {
+        let found = store.view().get(key).unwrap();
+        assert!(!store.cache.is_empty());
+        found
+    };
+    let before = read(&store);
+    assert!(before.is_some());
+
+    store.change_keys(Some(ring_of_both())).unwrap();
+    assert!(store.cache.is_empty());
+    assert_eq!(read(&store), before);
+
+    store.close();
+    assert!(store.cache.is_empty());
 }

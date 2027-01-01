@@ -10,11 +10,13 @@
 //!
 //! - [`record`]: keys and their order.
 //! - [`file`](mod@file): the format of one file.
+//! - [`cache`]: blocks that reads opened a short time ago.
 //! - [`merge`]: which files to merge, and what a merge may drop.
 //! - [`store`]: the manifest, commits and reads.
 //! - [`disk`]: the file operations, so tests can cut the power at each one.
 
 pub(crate) mod bloom;
+pub(crate) mod cache;
 pub(crate) mod disk;
 pub(crate) mod file;
 pub(crate) mod frame;
