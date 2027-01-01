@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::super::record::Kind;
 use super::super::sim_disk::SimDisk;
 use super::*;
@@ -48,11 +50,12 @@ fn a_file_gives_back_its_records() {
 
     let all: Result<Vec<_>> = file.scan(Key::current(Kind::Node, 0)).collect();
     assert_eq!(all.unwrap(), records);
+    let cache = BlockCache::new();
     for record in &records {
-        let found = file.get(record.key).unwrap();
+        let found = file.get(record.key, &cache).unwrap();
         assert_eq!(found.as_ref(), Some(&record.value));
         let absent = Key::current(Kind::Node, record.key.entity + 1);
-        assert_eq!(file.get(absent).unwrap(), None);
+        assert_eq!(file.get(absent, &cache).unwrap(), None);
     }
 }
 
@@ -134,4 +137,58 @@ fn only_our_own_names_are_files() {
     for name in ["MANIFEST", "ff.sorted", "00000000000000FF.sorted", "x"] {
         assert_eq!(file_number(name), None, "{name}");
     }
+}
+
+/// Counts the reads of a source.
+struct Counted {
+    source: Arc<dyn Source>,
+    reads: AtomicUsize,
+}
+
+impl Source for Counted {
+    fn len(&self) -> io::Result<u64> {
+        self.source.len()
+    }
+
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.source.read_exact_at(buf, offset)
+    }
+}
+
+#[test]
+fn reads_of_neighbours_open_each_block_once() {
+    let disk = SimDisk::default();
+    let records = sample();
+    write(&disk, &records).unwrap();
+    let mut file = FileReader::open(&disk, 1, None).unwrap();
+    let counted = Arc::new(Counted {
+        source: Arc::clone(&file.source),
+        reads: AtomicUsize::new(0),
+    });
+    file.source = Arc::clone(&counted) as Arc<dyn Source>;
+
+    let cache = BlockCache::new();
+    for record in &records {
+        assert_eq!(
+            file.get(record.key, &cache).unwrap().as_ref(),
+            Some(&record.value)
+        );
+    }
+    assert_eq!(counted.reads.load(Ordering::Relaxed), file.index.len());
+}
+
+#[test]
+fn a_damaged_block_fails_each_read() {
+    let disk = SimDisk::default();
+    let records = sample();
+    write(&disk, &records).unwrap();
+    disk.damage(&file_name(1), |bytes| bytes[HEADER_LEN + HEAD_LEN] ^= 1);
+    let file = open(&disk).unwrap();
+    let cache = BlockCache::new();
+    for _ in 0..2 {
+        let read = file.get(records[0].key, &cache);
+        assert!(matches!(read, Err(IndexPersistenceError::Corrupted { .. })));
+    }
+    assert!(cache.is_empty());
 }

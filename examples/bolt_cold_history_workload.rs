@@ -27,7 +27,8 @@
 //!
 //! Env vars: `BOLT_SYMBOLS` (default 600), `BOLT_REVISIONS` (default 20),
 //! `BOLT_STOP` (default 3; 0 stops after the writes, 1 after the flush, 2 after
-//! the reads).
+//! the reads), `BOLT_SCATTER=1` (read the symbols and calls in an order in which
+//! neighbours are far apart).
 //!
 //! The last line has a digest of everything that the reads returned. Compare it
 //! between two builds to prove that no answer changed.
@@ -43,6 +44,24 @@
 //! | read | DHAT bytes | 29,478,027,404 | 20,336,653 |
 //! | reopen | callgrind `Ir` | 644,567,695 | 539,176,497 |
 //! | reopen | DHAT bytes | 23,987,801,545 | 73,614,795 |
+//!
+//! Recorded again on trunk `6190d91`, after the cold tier moved from Redb to
+//! sorted files (ADR-0094). The digest is the same, and `b0972a0bef0e9d95` with
+//! `BOLT_SYMBOLS=6000`.
+//!
+//! "After" keeps the blocks that reads opened last
+//! (`src/storage/sorted_files/cache.rs`).
+//!
+//! | Phase | Counter | Before | After |
+//! |-------|---------|-------:|------:|
+//! | flush | callgrind `Ir` | 523,506,905 | 509,165,391 |
+//! | read | callgrind `Ir` | 749,408,192 | 191,169,683 |
+//! | read | DHAT bytes | 69,779,919 | 20,535,666 |
+//! | reopen | callgrind `Ir` | 944,403,101 | 481,070,276 |
+//! | reopen | DHAT bytes | 103,558,167 | 63,203,770 |
+//! | read, 6,000 symbols | callgrind `Ir` | 15,339,788,377 | 4,290,445,345 |
+//! | the same, `BOLT_SCATTER=1` | callgrind `Ir` | 15,254,783,081 | 12,704,088,720 |
+//! | reopen, 6,000 symbols | callgrind `Ir` | 9,226,677,525 | 4,773,559,512 |
 
 use aletheiadb::config::durable_config_for_data_dir;
 use aletheiadb::core::graph::{Edge, Node};
@@ -174,10 +193,25 @@ fn write_history(db: &AletheiaDB, symbols: usize, revisions: usize) -> Repositor
         });
         commits.push(time::now());
     }
+    if env_usize("BOLT_SCATTER", 0) == 1 {
+        scatter(&mut symbol_ids);
+        scatter(&mut calls);
+    }
     Repository {
         symbols: symbol_ids,
         calls,
         commits,
+    }
+}
+
+/// Reorder `ids` so that neighbours are far apart, the same way in each run.
+fn scatter<T>(ids: &mut [T]) {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for last in (1..ids.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        ids.swap(last, (state % (last as u64 + 1)) as usize);
     }
 }
 
@@ -196,6 +230,13 @@ impl Answers {
             format!("{:?}", properties.get(key)).hash(&mut self.hasher);
         }
     }
+}
+
+fn size_of_files(dir: &Path) -> u64 {
+    let files = std::fs::read_dir(dir).expect("the cold tier");
+    files
+        .map(|file| file.and_then(|file| file.metadata()).expect("file").len())
+        .sum()
 }
 
 #[inline(never)]
@@ -258,7 +299,7 @@ fn main() {
     }
 
     let moved = flush_phase(&db);
-    let disk = std::fs::metadata(dir.path().join("cold.redb")).map_or(0, |m| m.len());
+    let disk = size_of_files(&dir.path().join("cold.redb.sorted"));
     let cold = db.stats().cold_storage.details.expect("cold storage is on");
     println!(
         "moved={moved} disk={disk} compression_ratio={:.3}",

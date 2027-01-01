@@ -79,14 +79,15 @@ AQL, Cypher, SQL and the Rust query builder use the same planner.
   `n.email = 'a@x.org' OR n.email = 'b@x.org'`.
 - **Top N.** `ORDER BY n.age LIMIT 10` reads the index in order and stops after
   10 rows that pass the filter. It needs one property sort key and a `LIMIT`.
-- **Cypher patterns with several variables.** The first node of the pattern can
-  start from an index: an equality, a range or a list of values.
+- **Cypher patterns with several variables.** The pattern can start from an index
+  too: an equality, a range or a list of values. An equality with a number, such
+  as `n.age = 30`, needs an ordered index there.
 - **A later node of a pattern.** In
   `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'`, an index on
   `(Company, name)` leads to the company, and its incoming edges lead to the
   people. The query then starts at those people, not at each `Person`. This works
-  for an equality, a range, a list of values and a node id, over any number of
-  hops, in AQL and the query builder.
+  for an equality, a range and a list of values, over any number of hops, in AQL,
+  Cypher and the query builder. In AQL a node id works too.
 
 A large range scan runs on several cores, as a label scan does. An index-order
 scan runs on one core, because it stops early.
@@ -108,7 +109,6 @@ These queries still read the whole label:
 - `AS OF` and `BETWEEN` queries. An index holds the current state only.
 - `NOT`, `<>`, `CONTAINS`, `ENDS WITH`, and an `OR` over two properties.
 - `ORDER BY` with no `LIMIT`, or with two or more keys.
-- A Cypher pattern with several variables whose `WHERE` names only a later node.
 
 There are no indexes on edges, and none on two properties together.
 

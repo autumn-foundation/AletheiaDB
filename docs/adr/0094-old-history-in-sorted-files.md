@@ -77,3 +77,7 @@ The records of this test compress well, so other data gains less disk space.
 - `RedbConfig` has no effect on a database. It is for code that builds a
   `RedbColdStorage`.
 - The directory is part of the data. The index files do not have what it holds.
+- A read opens a whole block of about 4 KB for one version. Versions that were
+  written together are next to each other, so each store keeps the blocks that
+  reads opened last, up to 1 MiB (`src/storage/sorted_files/cache.rs`). A key change
+  drops them. Scans and merges do not use them.

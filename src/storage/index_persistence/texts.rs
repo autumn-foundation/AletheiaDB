@@ -15,11 +15,14 @@
 //!
 //! [`PersistedPropertyValue::String`]: super::formats::PersistedPropertyValue::String
 
+use std::collections::hash_map::{Entry, RandomState};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, BuildHasherDefault};
 use std::sync::Arc;
 
 use crate::core::GLOBAL_INTERNER;
 use crate::core::error::{Error, StorageError};
+use crate::core::hasher::IdentityHasher;
 
 use super::error::{IndexPersistenceError, Result};
 
@@ -66,12 +69,19 @@ pub(crate) fn share_texts(texts: &mut [Arc<str>], known: &[Arc<str>]) {
 }
 
 /// The distinct texts of one index file, while it is made.
+///
+/// A save asks for the id of every string property, so the table hashes each text
+/// once: `ids` has the hash as its key, and does not read a text again to grow.
 #[derive(Debug, Default)]
 pub(crate) struct TextTable {
     texts: Vec<Arc<str>>,
-    /// The first id of each text. Behind `texts` until the first `id_of`.
-    ids: HashMap<Arc<str>, u32>,
-    /// How many of `texts` are in `ids`.
+    /// The first id of each text, by the hash of the text. A text whose hash
+    /// another text has is at the next free hash.
+    ids: HashMap<u64, u32, BuildHasherDefault<IdentityHasher>>,
+    /// Makes the keys of `ids`. It has a random seed, so that stored texts cannot
+    /// be chosen to have equal hashes.
+    hasher: RandomState,
+    /// How many of `texts` are in `ids`. `id_of` adds the rest.
     indexed: usize,
 }
 
@@ -80,8 +90,7 @@ impl TextTable {
     pub(crate) fn from_file(texts: Vec<Arc<str>>) -> Self {
         Self {
             texts,
-            ids: HashMap::new(),
-            indexed: 0,
+            ..Self::default()
         }
     }
 
@@ -104,17 +113,50 @@ impl TextTable {
 
     /// The id of `text`, which gets a place in the table if it has none.
     pub(crate) fn id_of(&mut self, text: &Arc<str>) -> Result<u32> {
+        // An incremental save makes a table for each record, and many records have
+        // one text. Hash it only when there is a second text to compare it with.
+        if self.texts.is_empty() {
+            self.texts.push(Arc::clone(text));
+            return text_id(0);
+        }
         while let Some(known) = self.texts.get(self.indexed) {
-            let id = text_id(self.indexed)?;
-            self.ids.entry(Arc::clone(known)).or_insert(id);
+            let hash = self.hasher.hash_one(known);
+            first_id(&mut self.ids, &self.texts, hash, known, self.indexed)?;
             self.indexed += 1;
         }
-        if let Some(id) = self.ids.get(text) {
-            return Ok(*id);
+        let hash = self.hasher.hash_one(text);
+        self.id_with_hash(hash, text)
+    }
+
+    /// The id of `text`, whose hash is `hash`. All of `texts` must be in `ids`.
+    fn id_with_hash(&mut self, hash: u64, text: &Arc<str>) -> Result<u32> {
+        let next = self.texts.len();
+        let id = first_id(&mut self.ids, &self.texts, hash, text, next)?;
+        if text_position(id) == Some(next) {
+            self.texts.push(Arc::clone(text));
+            self.indexed = self.texts.len();
         }
-        let id = text_id(self.texts.len())?;
-        self.texts.push(Arc::clone(text));
         Ok(id)
+    }
+}
+
+/// The id that `ids` has for `text`. If it has none, `text` gets the id of
+/// `position`.
+fn first_id(
+    ids: &mut HashMap<u64, u32, BuildHasherDefault<IdentityHasher>>,
+    texts: &[Arc<str>],
+    mut hash: u64,
+    text: &Arc<str>,
+    position: usize,
+) -> Result<u32> {
+    loop {
+        match ids.entry(hash) {
+            Entry::Vacant(free) => return Ok(*free.insert(text_id(position)?)),
+            Entry::Occupied(taken) if text_of(texts, *taken.get()) == Some(text) => {
+                return Ok(*taken.get());
+            }
+            Entry::Occupied(_) => hash = hash.wrapping_add(1),
+        }
     }
 }
 

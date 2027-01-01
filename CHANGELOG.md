@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A full index save runs about 12% fewer instructions on a database whose
+  properties have much text. It hashed each text up to three times to store it
+  once. The files do not change.
+- **A similarity search in a small namespace, or for a rare label, no longer reads
+  the whole vector index.** `find_similar` with a `namespace`, `hybrid_query` with
+  a `filter_label`, and the `find_similar_*scoped` functions asked the index for
+  more and more nodes until enough of them were in the scope. When the scope is
+  small they now score its nodes one by one. The cost follows the size of the
+  namespace, not of the store, and the hits are exact. Scores can differ in the
+  last digits (under 1e-6). Quantized indexes, and metrics other than cosine,
+  Euclidean and dot product, work as before.
+- **Reads of old history from disk do less work.** The cold tier and the
+  incremental index files keep the 4 KB blocks that reads opened last, up to 1 MiB
+  for each store. A read of a version near the last one does not check, decrypt
+  and decompress the same block again. A checkout of an old revision executes
+  72% to 74% fewer instructions.
 ### Added
 
 - Surprising changes (experimental, `semantic-temporal`):
@@ -183,8 +201,8 @@ Known issues:
   `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'` read every
   `Person` before. It now reads the index on `(Company, name)` and the incoming
   edges of that company. `EXPLAIN` shows the scan as `PatternEndScan`. The rows
-  and their order do not change. This applies to AQL and the query builder, not
-  yet to Cypher patterns with several variables. See
+  and their order do not change. This applies to AQL, Cypher (also to a pattern
+  with several variables, which has no `EXPLAIN`) and the query builder. See
   `docs/guides/property-indexes.md`.
 - **Writes stay fast as the database and its hubs grow** (Issue #4290). The
   delete of a node with its edges read the whole edge list of the node for each

@@ -17,6 +17,8 @@ mod aql_where_node_scope;
 mod audit_text_forgery;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
+mod cypher_pattern_end_index;
+#[cfg(feature = "cypher")]
 mod cypher_vector_paging;
 mod encrypted_open_key;
 mod history_flush;
@@ -38,6 +40,7 @@ mod release_compat;
 mod replica_changefeed;
 mod replica_restart_constraints;
 mod scoped_label_listing;
+mod scoped_similarity;
 mod scoped_traverse_deleted_edge;
 mod single_writer_lock;
 mod sql_edges_time_travel;
