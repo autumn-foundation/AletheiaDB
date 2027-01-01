@@ -50,7 +50,7 @@
 <a href=#50 id=50 data-nosnippet>50</a>    /// then observes `Some`, and returns the existing rejection `Err`. A private
 <a href=#51 id=51 data-nosnippet>51</a>    /// LEAF taken only at the top of install; the hot persist/load paths never
 <a href=#52 id=52 data-nosnippet>52</a>    /// touch it, and the install body acquires no other AletheiaDB primitive
-<a href=#53 id=53 data-nosnippet>53</a>    /// while holding it (CLAUDE.md lock order).
+<a href=#53 id=53 data-nosnippet>53</a>    /// while holding it (AGENTS.md lock order).
 <a href=#54 id=54 data-nosnippet>54</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
 <a href=#55 id=55 data-nosnippet>55</a>    </span>install_lock: Mutex&lt;()&gt;,
 <a href=#56 id=56 data-nosnippet>56</a>    <span class="doccomment">/// The string table of this directory, in file order (Issue #4021). Every

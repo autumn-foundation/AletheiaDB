@@ -31,7 +31,7 @@
 <a href=#31 id=31 data-nosnippet>31</a>//! runs the hooks — so it acquires **no new** synchronization primitive, never
 <a href=#32 id=32 data-nosnippet>32</a>//! calls back into `wal` / `current_timestamp` / the adjacency indexes, and can
 <a href=#33 id=33 data-nosnippet>33</a>//! only ever *reduce* the work done under the lock (a `Skip` decision avoids the
-<a href=#34 id=34 data-nosnippet>34</a>//! hook run altogether). The lock-order contract in `CLAUDE.md` and the #3525
+<a href=#34 id=34 data-nosnippet>34</a>//! hook run altogether). The lock-order contract in `AGENTS.md` and the #3525
 <a href=#35 id=35 data-nosnippet>35</a>//! bounded-hook-execution guarantees are therefore fully preserved.
 <a href=#36 id=36 data-nosnippet>36</a>
 <a href=#37 id=37 data-nosnippet>37</a></span><span class="kw">use </span><span class="kw">crate</span>::core::version::FastHashMap;

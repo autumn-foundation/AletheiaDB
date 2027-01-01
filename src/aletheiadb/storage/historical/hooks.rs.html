@@ -28,7 +28,7 @@
 <a href=#28 id=28 data-nosnippet>28</a>//!
 <a href=#29 id=29 data-nosnippet>29</a>//! Hooks are invoked from `add_node_version` / `add_edge_version`, which run
 <a href=#30 id=30 data-nosnippet>30</a>//! while the caller holds the `historical` write lock (see the lock-order
-<a href=#31 id=31 data-nosnippet>31</a>//! contract in `CLAUDE.md`). The hardening here never *increases* how long that
+<a href=#31 id=31 data-nosnippet>31</a>//! contract in `AGENTS.md`). The hardening here never *increases* how long that
 <a href=#32 id=32 data-nosnippet>32</a>//! lock is held relative to the previous behavior:
 <a href=#33 id=33 data-nosnippet>33</a>//!
 <a href=#34 id=34 data-nosnippet>34</a>//! * **No timeout configured (default):** the hook runs inline under the lock,

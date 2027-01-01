@@ -1831,7 +1831,7 @@
 <a href=#1831 id=1831 data-nosnippet>1831</a>    /// delta buffer into a frozen CSR in between.
 <a href=#1832 id=1832 data-nosnippet>1832</a>    ///
 <a href=#1833 id=1833 data-nosnippet>1833</a>    /// Locks are taken outgoing-then-incoming, matching the adjacency lock
-<a href=#1834 id=1834 data-nosnippet>1834</a>    /// order in CLAUDE.md.
+<a href=#1834 id=1834 data-nosnippet>1834</a>    /// order in AGENTS.md.
 <a href=#1835 id=1835 data-nosnippet>1835</a>    </span><span class="kw">pub fn </span>export_csr_pair(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; ExportedCsrPair {
 <a href=#1836 id=1836 data-nosnippet>1836</a>        <span class="kw">let </span>_outgoing = <span class="self">self</span>.outgoing.lock_compaction();
 <a href=#1837 id=1837 data-nosnippet>1837</a>        <span class="kw">let </span>_incoming = <span class="self">self</span>.incoming.lock_compaction();
