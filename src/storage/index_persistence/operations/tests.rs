@@ -966,7 +966,7 @@ fn test_persist_temporal_index_from_snapshot_materializes_sparse_vector_deltas()
         mark: Some(tracker.start_save(IndexPart::Temporal)),
     };
 
-    persist_temporal_index_from_snapshot(&copy, &historical, &manager, Some(&tracker), 0)
+    persist_temporal_index_from_snapshot(&copy, &manager, Some(&tracker), 0)
         .expect("snapshot persist must materialize sparse deltas, not fail");
 
     let temporal_data = load_temporal_index(&manager.temporal_path().join("versions.idx"))
@@ -988,57 +988,26 @@ fn test_persist_temporal_index_from_snapshot_materializes_sparse_vector_deltas()
     );
 }
 
-/// A sparse delta whose base version is not in the snapshot (for example,
-/// migrated to cold storage) fails the persist rather than writing an entry
-/// that cannot be reconstructed.
+/// A checkpoint and an index save have the same rules for sparse vector deltas.
 #[test]
-fn test_reconstruct_base_from_snapshot_refuses_a_chain_that_leaves_the_snapshot() {
-    let (historical, node_id, edge_id, _) = sparse_delta_history();
-    let hist = historical.read();
-    let node_head = hist.get_current_node_version(node_id).unwrap();
-    let node = hist.get_node_version(node_head).unwrap();
-    let edge_head = hist.get_current_edge_version(edge_id).unwrap();
-    let edge = hist.get_edge_version(edge_head).unwrap();
-
-    let err = reconstruct_node_base_from_snapshot(&std::collections::HashMap::new(), node)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("is not in the persistence snapshot"), "{err}");
-    let err = reconstruct_edge_base_from_snapshot(&std::collections::HashMap::new(), edge)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("is not in the persistence snapshot"), "{err}");
-}
-
-/// A chain that ends without an anchor has no base state to apply the delta
-/// to, so reconstruction fails instead of guessing.
-#[test]
-fn test_reconstruct_base_from_snapshot_refuses_a_chain_without_an_anchor() {
-    let (historical, node_id, edge_id, _) = sparse_delta_history();
-    let hist = historical.read();
-    let node_head = hist.get_current_node_version(node_id).unwrap();
-    let node = hist.get_node_version(node_head).unwrap();
-    let edge_head = hist.get_current_edge_version(edge_id).unwrap();
-    let edge = hist.get_edge_version(edge_head).unwrap();
-
-    // Stand a delta with no predecessor in for the anchor the head points at.
-    let mut orphan_node = node.clone();
-    orphan_node.prev_version = None;
-    let node_map =
-        std::collections::HashMap::from([(node.prev_version.unwrap(), Arc::new(orphan_node))]);
-    let err = reconstruct_node_base_from_snapshot(&node_map, node)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("no anchor in chain"), "{err}");
-
-    let mut orphan_edge = edge.clone();
-    orphan_edge.prev_version = None;
-    let edge_map =
-        std::collections::HashMap::from([(edge.prev_version.unwrap(), Arc::new(orphan_edge))]);
-    let err = reconstruct_edge_base_from_snapshot(&edge_map, edge)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("no anchor in chain"), "{err}");
+fn an_index_save_follows_the_save_rules_for_sparse_vector_deltas() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(IndexPersistenceManager::new(dir.path()));
+    let tracker = Arc::new(PersistenceTracker::new());
+    crate::storage::snapshot::test_sparse_chains::assert_save_rules(
+        |snapshot| {
+            let copy = HistoryCopy {
+                snapshot: snapshot.clone(),
+                mark: None,
+            };
+            persist_temporal_index_from_snapshot(&copy, &manager, Some(&tracker), 0)?;
+            Ok(load_temporal_index(&manager.temporal_path().join("versions.idx")).unwrap())
+        },
+        |error| {
+            let expected = |e: &StorageError| matches!(e, StorageError::PersistenceError(_));
+            matches!(error, crate::core::error::Error::Storage(e) if expected(e))
+        },
+    );
 }
 
 // ============================================================================
@@ -1605,7 +1574,7 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
         mark: Some(tracker.start_save(IndexPart::Temporal)),
     };
 
-    persist_temporal_index_from_snapshot(&copy, &historical, &manager, Some(&tracker), 0)
+    persist_temporal_index_from_snapshot(&copy, &manager, Some(&tracker), 0)
         .expect("persist_temporal_index_from_snapshot must succeed with an encrypted manager");
 
     // ── On-disk assertion: both snapshot-persisted files are AEIX-encrypted ──

@@ -452,13 +452,7 @@ impl BackgroundSaver {
             if let Some(copy) = copy.history {
                 saved |= temporal.attempt("temporal index", || {
                     persist_temporal_adjacency_index(&self.historical, manager)?;
-                    persist_temporal_index_from_snapshot(
-                        &copy,
-                        &self.historical,
-                        manager,
-                        Some(tracker),
-                        lsn,
-                    )
+                    persist_temporal_index_from_snapshot(&copy, manager, Some(tracker), lsn)
                 }) == Some(true);
             }
         }

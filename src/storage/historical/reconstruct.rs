@@ -8,7 +8,7 @@ use super::*;
 use crate::core::error::Error;
 
 /// The fields of a node or edge version that the walk reads.
-pub(super) trait ChainVersion {
+pub(crate) trait ChainVersion {
     fn chain_data(&self) -> &VersionData;
     fn chain_prev(&self) -> Option<VersionId>;
     /// The entity ID for error messages.

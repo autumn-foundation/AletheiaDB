@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A backup no longer fails after a small change to a vector.** An update that
+  changed fewer than half of the elements of a vector made every later `backup`
+  fail with "VectorDelta::Sparse found".
 - The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
   systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
   glibc 2.43. The Docker image, the crate and the Python wheels do not have this

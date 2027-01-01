@@ -769,120 +769,7 @@ pub(crate) fn persist_temporal_index(
             snapshot: guard.create_snapshot(LSN(current_lsn)),
         }
     };
-    persist_temporal_index_from_snapshot(&copy, historical, manager, Some(tracker), current_lsn)
-}
-
-/// Reconstruct the full property state of the version PRECEDING `version`,
-/// using only versions captured in `by_id` (lost-write persist race fix —
-/// coherent snapshot). Mirrors the checkpoint path's helper of the same intent.
-///
-/// Walks `prev_version` links back to the nearest anchor within the snapshot,
-/// then re-applies the intervening deltas oldest-first. Fails (rather than
-/// persisting a silently-lossy entry) if the chain leaves the snapshot or
-/// carries no anchor. Only invoked for the rare sparse-vector-delta case.
-fn reconstruct_node_base_from_snapshot(
-    by_id: &std::collections::HashMap<VersionId, Arc<crate::core::version::NodeVersion>>,
-    version: &crate::core::version::NodeVersion,
-) -> Result<crate::core::property::PropertyMap> {
-    use crate::core::version::VersionData;
-    let err = |reason: String| StorageError::PersistenceError(reason);
-
-    let mut chain: Vec<&Arc<crate::core::version::NodeVersion>> = Vec::new();
-    let mut cur = version.prev_version;
-    while let Some(vid) = cur {
-        if chain.len() >= crate::storage::historical::MAX_RECONSTRUCTION_DEPTH {
-            return Err(err(format!(
-                "Version chain for node {} exceeds max reconstruction depth while \
-                 materializing sparse vector deltas",
-                version.node_id
-            ))
-            .into());
-        }
-        let v = by_id.get(&vid).ok_or_else(|| {
-            err(format!(
-                "Cannot materialize sparse vector delta for node version {}: base version \
-                 {} is not in the persistence snapshot (cold-migrated?)",
-                version.id, vid
-            ))
-        })?;
-        chain.push(v);
-        if v.is_anchor() {
-            break;
-        }
-        cur = v.prev_version;
-    }
-
-    let anchor_props = match chain.last().map(|v| &v.data) {
-        Some(VersionData::Anchor { properties, .. }) => properties.clone(),
-        _ => {
-            return Err(err(format!(
-                "Cannot materialize sparse vector delta for node version {}: no anchor in chain",
-                version.id
-            ))
-            .into());
-        }
-    };
-
-    let mut props = anchor_props;
-    for v in chain.iter().rev().skip(1) {
-        if let VersionData::Delta { delta } = &v.data {
-            delta.apply_in_place(&mut props);
-        }
-    }
-    Ok(props)
-}
-
-/// Edge mirror of [`reconstruct_node_base_from_snapshot`].
-fn reconstruct_edge_base_from_snapshot(
-    by_id: &std::collections::HashMap<VersionId, Arc<crate::core::version::EdgeVersion>>,
-    version: &crate::core::version::EdgeVersion,
-) -> Result<crate::core::property::PropertyMap> {
-    use crate::core::version::VersionData;
-    let err = |reason: String| StorageError::PersistenceError(reason);
-
-    let mut chain: Vec<&Arc<crate::core::version::EdgeVersion>> = Vec::new();
-    let mut cur = version.prev_version;
-    while let Some(vid) = cur {
-        if chain.len() >= crate::storage::historical::MAX_RECONSTRUCTION_DEPTH {
-            return Err(err(format!(
-                "Version chain for edge {} exceeds max reconstruction depth while \
-                 materializing sparse vector deltas",
-                version.edge_id
-            ))
-            .into());
-        }
-        let v = by_id.get(&vid).ok_or_else(|| {
-            err(format!(
-                "Cannot materialize sparse vector delta for edge version {}: base version \
-                 {} is not in the persistence snapshot (cold-migrated?)",
-                version.id, vid
-            ))
-        })?;
-        chain.push(v);
-        if v.is_anchor() {
-            break;
-        }
-        cur = v.prev_version;
-    }
-
-    let anchor_props = match chain.last().map(|v| &v.data) {
-        Some(VersionData::Anchor { properties, .. }) => properties.clone(),
-        _ => {
-            return Err(err(format!(
-                "Cannot materialize sparse vector delta for edge version {}: no anchor in chain",
-                version.id
-            ))
-            .into());
-        }
-    };
-
-    let mut props = anchor_props;
-    for v in chain.iter().rev().skip(1) {
-        if let VersionData::Delta { delta } = &v.data {
-            delta.apply_in_place(&mut props);
-        }
-    }
-    Ok(props)
+    persist_temporal_index_from_snapshot(&copy, manager, Some(tracker), current_lsn)
 }
 
 /// Persist the temporal index from a pre-captured [`HistoricalStorageSnapshot`]
@@ -896,118 +783,47 @@ fn reconstruct_edge_base_from_snapshot(
 /// set at the same manifest LSN.
 pub(crate) fn persist_temporal_index_from_snapshot(
     &HistoryCopy { ref snapshot, mark }: &HistoryCopy,
-    historical: &RwLock<HistoricalStorage>,
     manager: &Arc<IndexPersistenceManager>,
     tracker: Option<&Arc<PersistenceTracker>>,
     current_lsn: u64,
 ) -> Result<()> {
     use crate::storage::index_persistence::temporal::{
-        convert_edge_version_in, convert_node_version_in, materialize_version_data_for_persistence,
-        needs_sparse_vector_materialization, new_temporal_index_data,
+        convert_edge_version_in, convert_node_version_in, new_temporal_index_data,
         save_temporal_index_with_keyring,
     };
-
-    // Build id->version maps only when a sparse-vector delta is actually present
-    // (the common case pays only the detection scan), so their base state can be
-    // reconstructed within the snapshot.
-    let node_by_id: std::collections::HashMap<VersionId, Arc<crate::core::version::NodeVersion>> =
-        if snapshot
-            .iter_node_versions()
-            .any(|v| needs_sparse_vector_materialization(&v.data))
-        {
-            snapshot.iter_node_versions().map(|v| (v.id, v)).collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-    let edge_by_id: std::collections::HashMap<VersionId, Arc<crate::core::version::EdgeVersion>> =
-        if snapshot
-            .iter_edge_versions()
-            .any(|v| needs_sparse_vector_materialization(&v.data))
-        {
-            snapshot.iter_edge_versions().map(|v| (v.id, v)).collect()
-        } else {
-            std::collections::HashMap::new()
-        };
+    use crate::storage::index_persistence::vector_deltas::with_full_vectors;
 
     let mut texts = TextTable::default();
     let mut node_versions = Vec::with_capacity(snapshot.node_version_count());
     for version_arc in snapshot.iter_node_versions() {
         let version = &*version_arc;
-        let entry = if needs_sparse_vector_materialization(&version.data) {
-            // Part of the chain can be in the cold tier, and then the
-            // copy does not have it.
-            let base = match reconstruct_node_base_from_snapshot(&node_by_id, version) {
-                Ok(base) => base,
-                Err(e) => version
-                    .prev_version
-                    .and_then(|prev| {
-                        let guard = historical.read();
-                        guard.reconstruct_node_properties(prev).ok()
-                    })
-                    .ok_or(e)?,
-            };
-            let mut persisted = version.clone();
-            persisted.data = materialize_version_data_for_persistence(&version.data, &base)
-                .map_err(|e| {
-                    StorageError::PersistenceError(format!(
-                        "Failed to materialize node version {}: {}",
-                        version.id.as_u64(),
-                        e
-                    ))
-                })?;
-            convert_node_version_in(&persisted, &mut texts)
-        } else {
-            convert_node_version_in(version, &mut texts)
-        }
-        // Preserve a structured interner-capacity signal: the background worker
-        // must classify it as deterministic (suspend), not transient. Every
-        // other conversion failure keeps the contextual wrap.
-        .map_err(|e| {
-            e.into_persist_storage_error(&format!(
-                "Failed to convert node version {}",
-                version.id.as_u64()
-            ))
-        })?;
+        let entry = with_full_vectors(version, |id| snapshot.find_node_version(id))
+            .and_then(|v| convert_node_version_in(&v, &mut texts))
+            // Preserve a structured interner-capacity signal: the background worker
+            // must classify it as deterministic (suspend), not transient. Every
+            // other conversion failure keeps the contextual wrap.
+            .map_err(|e| {
+                e.into_persist_storage_error(&format!(
+                    "Failed to convert node version {}",
+                    version.id.as_u64()
+                ))
+            })?;
         node_versions.push(entry);
     }
 
     let mut edge_versions = Vec::with_capacity(snapshot.edge_version_count());
     for version_arc in snapshot.iter_edge_versions() {
         let version = &*version_arc;
-        let entry = if needs_sparse_vector_materialization(&version.data) {
-            // Part of the chain can be in the cold tier, and then the
-            // copy does not have it.
-            let base = match reconstruct_edge_base_from_snapshot(&edge_by_id, version) {
-                Ok(base) => base,
-                Err(e) => version
-                    .prev_version
-                    .and_then(|prev| {
-                        let guard = historical.read();
-                        guard.reconstruct_edge_properties(prev).ok()
-                    })
-                    .ok_or(e)?,
-            };
-            let mut persisted = version.clone();
-            persisted.data = materialize_version_data_for_persistence(&version.data, &base)
-                .map_err(|e| {
-                    StorageError::PersistenceError(format!(
-                        "Failed to materialize edge version {}: {}",
-                        version.id.as_u64(),
-                        e
-                    ))
-                })?;
-            convert_edge_version_in(&persisted, &mut texts)
-        } else {
-            convert_edge_version_in(version, &mut texts)
-        }
-        // Preserve a structured interner-capacity signal (configurable interner
-        // cap), same rationale as the node-version path above.
-        .map_err(|e| {
-            e.into_persist_storage_error(&format!(
-                "Failed to convert edge version {}",
-                version.id.as_u64()
-            ))
-        })?;
+        let entry = with_full_vectors(version, |id| snapshot.find_edge_version(id))
+            .and_then(|v| convert_edge_version_in(&v, &mut texts))
+            // Preserve a structured interner-capacity signal (configurable interner
+            // cap), same rationale as the node-version path above.
+            .map_err(|e| {
+                e.into_persist_storage_error(&format!(
+                    "Failed to convert edge version {}",
+                    version.id.as_u64()
+                ))
+            })?;
         edge_versions.push(entry);
     }
 

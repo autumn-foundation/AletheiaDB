@@ -720,7 +720,7 @@ impl IndexPersistenceManager {
                         None,
                         || Ok(()),
                     )?;
-                self.write_full(&copy, historical, lsn)?;
+                self.write_full(&copy, lsn)?;
                 self.finish_leaving()?;
                 self.save_manifest(&IndexManifest::new(lsn))
                     .map_err(|e| storage_error("Failed to save manifest", &e))?;
@@ -831,17 +831,12 @@ impl IndexPersistenceManager {
         }
     }
 
-    fn write_full(
-        self: &Arc<Self>,
-        copy: &StateCopy,
-        historical: &RwLock<HistoricalStorage>,
-        lsn: u64,
-    ) -> crate::core::error::Result<()> {
+    fn write_full(self: &Arc<Self>, copy: &StateCopy, lsn: u64) -> crate::core::error::Result<()> {
         if let Some(graph) = &copy.graph {
             persist_graph_index_from_snapshot(graph, self, None, lsn)?;
         }
         if let Some(history) = &copy.history {
-            persist_temporal_index_from_snapshot(history, historical, self, None, lsn)?;
+            persist_temporal_index_from_snapshot(history, self, None, lsn)?;
         }
         Ok(())
     }

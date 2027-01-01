@@ -275,7 +275,6 @@ impl AletheiaDB {
                 if let Some(history) = &copy.history {
                     persist_temporal_index_from_snapshot(
                         history,
-                        &self.historical,
                         manager,
                         Some(tracker),
                         manifest_lsn,

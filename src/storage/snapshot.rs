@@ -33,10 +33,20 @@
 //! }
 //! ```
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::error::Result;
 use crate::core::graph::{Edge, Node};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::id::VersionId;
 use crate::core::version::{EdgeVersion, NodeVersion};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::tiered_storage::TieredStorage;
 use crate::storage::wal::LSN;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 
 /// Snapshot of CurrentStorage at a specific LSN.
 ///
@@ -195,6 +205,21 @@ pub struct HistoricalStorageSnapshot {
     node_versions: Vec<Arc<NodeVersion>>,
     /// Arc references to edge versions
     edge_versions: Vec<Arc<EdgeVersion>>,
+    /// The versions by id, made at the first lookup.
+    #[cfg(not(target_arch = "wasm32"))]
+    by_id: VersionsById,
+    /// The disk tier, which has the versions that left memory before the
+    /// snapshot (ADR-0089).
+    #[cfg(not(target_arch = "wasm32"))]
+    cold: Option<Arc<TieredStorage>>,
+}
+
+/// See [`HistoricalStorageSnapshot::find_node_version`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Default)]
+struct VersionsById {
+    nodes: OnceLock<HashMap<VersionId, Arc<NodeVersion>>>,
+    edges: OnceLock<HashMap<VersionId, Arc<EdgeVersion>>>,
 }
 
 impl HistoricalStorageSnapshot {
@@ -208,7 +233,55 @@ impl HistoricalStorageSnapshot {
             lsn,
             node_versions,
             edge_versions,
+            #[cfg(not(target_arch = "wasm32"))]
+            by_id: VersionsById::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            cold: None,
         }
+    }
+
+    /// The snapshot, with `cold` as the place of the versions that were not in
+    /// memory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_cold_tier(mut self, cold: Option<Arc<TieredStorage>>) -> Self {
+        self.cold = cold;
+        self
+    }
+
+    /// The node version `id`, from the snapshot or else from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cold tier cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn find_node_version(&self, id: VersionId) -> Result<Option<Arc<NodeVersion>>> {
+        let versions = self.node_versions.iter();
+        let by_id = self
+            .by_id
+            .nodes
+            .get_or_init(|| versions.map(|v| (v.id, Arc::clone(v))).collect());
+        if let Some(version) = by_id.get(&id) {
+            return Ok(Some(Arc::clone(version)));
+        }
+        self.cold
+            .as_ref()
+            .map_or(Ok(None), |cold| cold.get_node_version_cold(id))
+    }
+
+    /// Edge form of [`find_node_version`](Self::find_node_version).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn find_edge_version(&self, id: VersionId) -> Result<Option<Arc<EdgeVersion>>> {
+        let versions = self.edge_versions.iter();
+        let by_id = self
+            .by_id
+            .edges
+            .get_or_init(|| versions.map(|v| (v.id, Arc::clone(v))).collect());
+        if let Some(version) = by_id.get(&id) {
+            return Ok(Some(Arc::clone(version)));
+        }
+        self.cold
+            .as_ref()
+            .map_or(Ok(None), |cold| cold.get_edge_version_cold(id))
     }
 
     /// Get LSN at which snapshot was taken
@@ -315,5 +388,7 @@ impl ExactSizeIterator for HistoricalEdgeVersionIterator {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod test_sparse_chains;
 #[cfg(test)]
 mod tests;

@@ -317,6 +317,14 @@ pub struct TieredStorage {
     directory_seeded: Mutex<bool>,
 }
 
+impl std::fmt::Debug for TieredStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TieredStorage")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The [`ChangeCursor`] identifying a node version in the cold-change directory (Issue #3677).
 fn node_cursor(version: &NodeVersion) -> ChangeCursor {
     ChangeCursor::for_version(
