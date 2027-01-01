@@ -55,6 +55,10 @@
 //!   change. A number does not anchor on the equality index, because `=`
 //!   compares `Int` and `Float` by value and that index does not. An ordered
 //!   index anchors numbers, ranges and `STARTS WITH` too.
+//! * **`LIMIT` stops the match.** With a `LIMIT` and no `ORDER BY` or
+//!   `DISTINCT`, the matcher stops when it has `SKIP + LIMIT` rows
+//!   (`first_rows`). They are the first rows of the full match, in the same
+//!   order.
 //! * **Parameters.** An unbound `$param` in a pattern or in `WHERE` always
 //!   causes an error, before the match starts.
 //!
@@ -101,6 +105,8 @@ use super::converter::CypherParameterValue;
 use super::error::CypherError;
 use super::order_by;
 
+mod first_rows;
+
 /// An ordered set of `variable -> entity` bindings for one candidate row.
 ///
 // TODO(perf #549-followup): carry entity *ids* instead of cloned entities
@@ -129,6 +135,32 @@ type SortKey = Vec<Option<PropertyValue>>;
 struct PartialBinding {
     vars: Binding,
     used_edges: HashSet<EdgeId, IdHashBuilder>,
+}
+
+/// The completed bindings of a match, and how many of them the caller needs.
+struct Matches {
+    rows: Vec<PartialBinding>,
+    /// The walk stops when `rows` has this many bindings.
+    goal: usize,
+}
+
+impl Matches {
+    /// Collect every binding.
+    const fn all() -> Self {
+        Self::first(usize::MAX)
+    }
+
+    /// Collect the first `goal` bindings.
+    const fn first(goal: usize) -> Self {
+        Self {
+            rows: Vec::new(),
+            goal,
+        }
+    }
+
+    const fn is_full(&self) -> bool {
+        self.rows.len() >= self.goal
+    }
 }
 
 /// Kleene three-valued truth for `WHERE` predicate evaluation.
@@ -303,18 +335,32 @@ pub(crate) fn evaluate_limited(
         limits.deadline,
     )?;
     eval.resolve_return_keys(return_clause);
-    let env = eval.match_env(pattern)?;
 
     let entity_order = return_star_var_order(pattern);
     let skip = return_clause.skip.unwrap_or(0);
     let limit = return_clause.limit.unwrap_or(usize::MAX);
+    let infallible = return_is_infallible(return_clause, pattern, params);
+
+    // ---- Without a sort and without `DISTINCT`, only the first rows of the
+    // match are returned, so stop there. An error in a later row must not stay
+    // hidden, so this needs a `WHERE` and a `RETURN` that cannot fail.
+    let stop_early = return_clause.limit.is_some()
+        && return_clause.order_by.is_empty()
+        && !return_clause.distinct
+        && infallible
+        && !matches!(eval.filter, WhereFilter::Post(_));
+    let env = if stop_early {
+        eval.match_first_rows(pattern, skip.saturating_add(limit))?
+    } else {
+        eval.match_env(pattern)?
+    };
 
     // ---- Late projection: ORDER BY -> SKIP -> LIMIT on the bindings, then
     // project only the rows that are returned. `ORDER BY` reads the binding,
     // not the projected row, so the order is the same. This is used only if
     // projection can never fail: then projecting fewer rows cannot hide an
     // error. `DISTINCT` needs every projected row, so it projects first.
-    if !return_clause.distinct && return_is_infallible(return_clause, pattern, params) {
+    if !return_clause.distinct && infallible {
         let mut bindings: Vec<Binding> = env.into_iter().map(|b| b.vars).collect();
         if !return_clause.order_by.is_empty() {
             eval.order_rows(
@@ -641,17 +687,13 @@ impl<'a> MultiEval<'a> {
 
     /// Push a completed binding, refusing the match once the bindings
     /// collected so far pass the cap.
-    fn push_binding(
-        &self,
-        out: &mut Vec<PartialBinding>,
-        binding: PartialBinding,
-    ) -> Result<(), CypherError> {
-        if out.len() >= self.binding_cap {
+    fn push_binding(&self, out: &mut Matches, binding: PartialBinding) -> Result<(), CypherError> {
+        if out.rows.len() >= self.binding_cap {
             return Err(CypherError::UnsupportedFeature(
                 self.kind.cap_message(self.binding_cap),
             ));
         }
-        out.push(binding);
+        out.rows.push(binding);
         Ok(())
     }
 }
@@ -664,12 +706,8 @@ impl MultiEval<'_> {
     /// binding is added, so a single pattern cannot grow past it. The matcher
     /// removes the branches that fail a pushed conjunct before they count.
     fn match_env(&self, pattern: &[CypherPattern]) -> Result<Vec<PartialBinding>, CypherError> {
-        if let WhereFilter::Push(push) = &self.filter {
-            for conjunct in &push.constant {
-                if self.eval_predicate(conjunct, &Binding::new())? != Tri::True {
-                    return Ok(Vec::new());
-                }
-            }
+        if !self.constant_conjuncts_hold()? {
+            return Ok(Vec::new());
         }
 
         // First-node candidates (FIX #6). The scan does not use the base binding,
@@ -701,11 +739,11 @@ impl MultiEval<'_> {
         // each relationship occurs only one time in the clause (FIX #1).
         let mut env: Vec<PartialBinding> = vec![PartialBinding::default()];
         for (p, first_memo) in pattern.iter().zip(first_memos.iter()) {
-            let mut next: Vec<PartialBinding> = Vec::new();
+            let mut next = Matches::all();
             for base in &env {
                 self.match_pattern_extends(p, base, first_memo, &mut next)?;
             }
-            env = next;
+            env = next.rows;
         }
 
         // Post-filter (three-valued, FIX #2): keep a row only if it is `Tri::True`.
@@ -720,6 +758,19 @@ impl MultiEval<'_> {
             env = filtered;
         }
         Ok(env)
+    }
+
+    /// Whether the pushed conjuncts that read no variable are all true. If one
+    /// is not, no row can match.
+    fn constant_conjuncts_hold(&self) -> Result<bool, CypherError> {
+        if let WhereFilter::Push(push) = &self.filter {
+            for conjunct in &push.constant {
+                if self.eval_predicate(conjunct, &Binding::new())? != Tri::True {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Whether `vars` passes each pushed conjunct that `new_vars` completes.
@@ -805,7 +856,7 @@ impl MultiEval<'_> {
         pattern: &CypherPattern,
         base: &PartialBinding,
         first_memo: &[Node],
-        out: &mut Vec<PartialBinding>,
+        out: &mut Matches,
     ) -> Result<(), CypherError> {
         let Some(CypherPatternElement::Node(first)) = pattern.elements.first() else {
             return Err(CypherError::SemanticError(
@@ -834,6 +885,9 @@ impl MultiEval<'_> {
         };
 
         for node in candidates {
+            if out.is_full() {
+                break;
+            }
             let mut vars = base.vars.clone();
             if let Some(var) = &first.variable
                 && lookup(&vars, var).is_none()
@@ -861,7 +915,7 @@ impl MultiEval<'_> {
         idx: usize,
         mut binding: PartialBinding,
         current: NodeId,
-        out: &mut Vec<PartialBinding>,
+        out: &mut Matches,
     ) -> Result<(), CypherError> {
         self.tick()?;
         if idx >= elements.len() {
@@ -881,7 +935,7 @@ impl MultiEval<'_> {
         idx: usize,
         binding: &mut PartialBinding,
         current: NodeId,
-        out: &mut Vec<PartialBinding>,
+        out: &mut Matches,
     ) -> Result<(), CypherError> {
         self.tick()?;
         if idx >= elements.len() {
@@ -904,7 +958,7 @@ impl MultiEval<'_> {
         idx: usize,
         binding: &mut PartialBinding,
         current: NodeId,
-        out: &mut Vec<PartialBinding>,
+        out: &mut Matches,
     ) -> Result<(), CypherError> {
         let CypherPatternElement::Relationship(rel) = &elements[idx] else {
             return Err(CypherError::SemanticError(
@@ -918,6 +972,9 @@ impl MultiEval<'_> {
         };
 
         for (edge, far_id) in self.adjacent(current, rel)? {
+            if out.is_full() {
+                break;
+            }
             // Relationship-uniqueness (FIX #1): an edge may be traversed at most
             // once per MATCH clause. Skip an edge this branch has already used
             // (named or anonymous relationship element alike).
@@ -1022,23 +1079,8 @@ impl MultiEval<'_> {
     /// bucket: the result holds the same nodes. Its order differs; the caller
     /// sorts by id. Without an anchor, this is [`Self::scan_node_candidates`].
     fn first_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
-        let bucket = self
-            .index_anchors(patt)
-            .iter()
-            .map(|a| {
-                self.db
-                    .current
-                    .find_nodes_by_property(a.label, a.key, &a.value)
-            })
-            .chain(self.value_list_candidates(patt))
-            .min_by_key(Vec::len);
-        let ids = match (
-            self.range_anchor(patt, bucket.as_ref().map(Vec::len)),
-            bucket,
-        ) {
-            (Some((index, range)), _) => index.ids_in(&range),
-            (None, Some(bucket)) => bucket,
-            (None, None) => return self.scan_node_candidates(patt),
+        let Some(ids) = self.indexed_first_nodes(patt) else {
+            return self.scan_node_candidates(patt);
         };
         let own = self.own_conjuncts(patt);
         let mut out = Vec::with_capacity(ids.len());
@@ -1052,6 +1094,25 @@ impl MultiEval<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The ids in the smallest index anchor of a pattern's first node, in no
+    /// order, or `None` if no index answers a condition on the node.
+    fn indexed_first_nodes(&self, patt: &CypherNodePattern) -> Option<Vec<NodeId>> {
+        let bucket = self
+            .index_anchors(patt)
+            .iter()
+            .map(|a| {
+                self.db
+                    .current
+                    .find_nodes_by_property(a.label, a.key, &a.value)
+            })
+            .chain(self.value_list_candidates(patt))
+            .min_by_key(Vec::len);
+        match self.range_anchor(patt, bucket.as_ref().map(Vec::len)) {
+            Some((index, range)) => Some(index.ids_in(&range)),
+            None => bucket,
+        }
     }
 
     /// The ordered index and value range that give the fewest candidates for a

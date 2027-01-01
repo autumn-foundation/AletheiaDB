@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A Cypher `MATCH` that reads two or more variables stops when its `LIMIT` is
+  full, if it has no `ORDER BY` and no `DISTINCT`. Before, it matched the whole
+  graph first. The rows and their order are the same.
+
 ### Fixed
 
+- `MATCH (a)-[r]->(b) RETURN a, r, b LIMIT 25` has an answer on a graph with more
+  than 50,000 matches. It failed with "multi-pattern result exceeds 50000
+  intermediate bindings".
 - The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
   systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
   glibc 2.43. The Docker image, the crate and the Python wheels do not have this

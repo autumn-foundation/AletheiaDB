@@ -101,3 +101,100 @@ another 15.7%. Projecting the rows that are returned is 0.7%.
   rows).
 - Guard: `limit_returns_a_slice_of_the_full_match`
   (`src/cypher/multi_pattern/tests.rs`), a property test on random graphs.
+
+## Change
+
+`src/cypher/multi_pattern/first_rows.rs` runs the same nested loop depth first,
+and stops at row `SKIP + LIMIT`:
+
+- it reads the ids of the first node in order, and reads, checks and copies a
+  node only when the match gets to it. A scan takes the 256 smallest ids, and
+  reads the rest only if it needs them. An index anchor is used as before;
+- it completes the rows of one first node, through all comma patterns, before it
+  reads the next node;
+- the edge walk stops between two edges when the page is full (`Matches`).
+
+`evaluate_limited` uses it only if all of these are true. If not, the full match
+runs as before:
+
+- there is a `LIMIT`, and no `ORDER BY` and no `DISTINCT`, which need every row;
+- `WHERE` is pushed down and `RETURN` cannot fail. So the match never stops
+  before a row whose error the caller must see.
+
+No index, no on-disk format, no lock.
+
+## After
+
+### Instructions (callgrind, same harness and fixture)
+
+| Nodes | before | after | delta |
+|---:|---:|---:|---:|
+| 1,000 | 418,965,920 | 11,923,274 | -97.2% |
+| 5,000 | 2,201,319,613 | 19,762,961 | -99.1% |
+| 20,000 | 9,037,256,289 | 51,412,686 | -99.4% |
+
+| 5,000 nodes | before | after | delta |
+|---|---:|---:|---:|
+| q0 | 228,865,575 | 3,245,299 | -98.6% |
+| q1 | 304,158,519 | 3,224,137 | -98.9% |
+| q2 | 82,969,250 | 6,507,401 | -92.2% |
+| q3 | 970,256,855 | 3,681,820 | -99.6% |
+| q4 | 616,623,421 | 3,648,196 | -99.4% |
+| q5 | 423,961 | 368,207 | -13.2% |
+| q6 (worst case) | 127,914,185 | 130,786,177 | +2.2% |
+| q7 (worst case) | 492,131,806 | 497,048,306 | +1.0% |
+
+### Rows bound
+
+The old match bound every matching row. The new one binds the rows that the page
+needs (`LEDGER_MODE=matches`, one probe):
+
+| | 5,000 nodes | 20,000 nodes | needed |
+|---|---:|---:|---:|
+| q0 | 15,446 | 63,387 | 25 |
+| q1 | 18,179 | 74,533 | 25 |
+| q2 | 252 | 982 | 10 |
+| q3 | 57,473 | 239,365 | 40 |
+| q4 | 6,365 | 26,478 | 10 |
+| q5 | 4 | 4 | 10 |
+
+### Statements that the default cap refuses
+
+None, at any of the three sizes. At 20,000 nodes it was 4 of 6.
+
+### Equivalence
+
+- All four digests above are the same after the change, and `verify` finds 0
+  mismatched. The `limit` set compares the rows in order. It includes each
+  direction, self-loops, a Cartesian product, null tests, an unknown label,
+  deleted, retracted and namespaced nodes, `LIMIT 0`, and a `SKIP` past the end.
+- `limit_returns_a_slice_of_the_full_match`, committed with the baseline, passes.
+- One difference is intended: a statement that the cap refused can now have an
+  answer (`a_limit_stops_the_match_before_the_binding_cap`). The cap still refuses
+  a statement that needs more rows than it allows.
+
+## What is left
+
+- The cost still grows a little with the graph: the first read of a scan walks
+  all ids of the label to find the 256 smallest.
+- `adjacent` copies every edge of a node before the walk reads the first one, so
+  a page that starts at a large hub pays for all of its edges.
+- An MCP or HTTP query without a `LIMIT` in its text still matches the whole
+  graph, and then returns one page.
+- `DISTINCT ... LIMIT` could stop early too.
+
+## Reproduce
+
+```text
+cargo build --profile bench --features cypher --example ledger_cypher_multivar_workload
+B=target/release/examples/ledger_cypher_multivar_workload
+export LEDGER_SET=limit
+for n in 1000 5000 20000; do
+  LEDGER_NODES=$n LEDGER_QUERY_ITERS=4 valgrind --tool=callgrind \
+      --toggle-collect='*run_queries*' --callgrind-out-file=/tmp/l$n.cg $B
+done
+LEDGER_MODE=verify $B
+LEDGER_MODE=matches $B
+LEDGER_NODES=20000 LEDGER_QUERY_ITERS=1 LEDGER_BINDING_CAP=50000 $B
+LEDGER_SET= LEDGER_MODE=dump $B
+```
