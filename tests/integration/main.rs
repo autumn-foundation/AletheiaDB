@@ -53,5 +53,6 @@ mod wal_retention;
 mod warden_chain_unsealed_state;
 #[cfg(feature = "audit-export")]
 mod warden_crypto_shred_writes;
+mod warden_oversized_property_map;
 mod warden_read_interning;
 mod warden_window_limits;

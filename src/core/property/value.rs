@@ -545,6 +545,8 @@ impl PropertyValue {
     ///
     /// # Errors
     /// Returns `StorageError::CorruptedData` if recursion depth exceeds limits.
+    /// Returns `StorageError::CapacityExceeded` if an array has more than
+    /// [`MAX_ARRAY_ELEMENTS`] elements, because [`Self::deserialize`] refuses it.
     pub fn serialize_into(&self, buffer: &mut Vec<u8>) -> Result<()> {
         self.serialize_recursive(buffer, 0)
     }
@@ -591,6 +593,14 @@ impl PropertyValue {
                 Ok(())
             }
             PropertyValue::Array(arr) => {
+                if arr.len() > MAX_ARRAY_ELEMENTS {
+                    return Err(StorageError::CapacityExceeded {
+                        resource: "elements of one array property".to_string(),
+                        current: arr.len(),
+                        limit: MAX_ARRAY_ELEMENTS,
+                    }
+                    .into());
+                }
                 buffer.push(TAG_ARRAY);
                 buffer.extend_from_slice(&(arr.len() as u32).to_le_bytes());
                 for item in arr.iter() {
