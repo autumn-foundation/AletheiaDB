@@ -344,6 +344,34 @@ impl HistoricalStorage {
         !matches!(self.linked_edge_version(version_id), Ok(None))
     }
 
+    /// `true` if `version` is hot, or if the cold tier's link of it says what
+    /// its record says. An open trusts the links (ADR-0089), so a verification
+    /// must not. A link that cannot be read does not match.
+    pub(crate) fn node_link_matches(&self, version: &NodeVersion) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tiered) = &self.tiered_storage
+            && !self.node_versions.contains_key(&version.id)
+        {
+            let link = tiered.cold_storage().node_link_matches(version);
+            return link.unwrap_or(false);
+        }
+        let _ = version;
+        true
+    }
+
+    /// Edge form of [`node_link_matches`](Self::node_link_matches).
+    pub(crate) fn edge_link_matches(&self, version: &EdgeVersion) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tiered) = &self.tiered_storage
+            && !self.edge_versions.contains_key(&version.id)
+        {
+            let link = tiered.cold_storage().edge_link_matches(version);
+            return link.unwrap_or(false);
+        }
+        let _ = version;
+        true
+    }
+
     /// Number of versions in the cold tier.
     pub(crate) fn cold_version_count(&self) -> usize {
         #[cfg(not(target_arch = "wasm32"))]

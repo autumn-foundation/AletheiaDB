@@ -238,6 +238,7 @@ impl TemporalAdjacencyIndex {
     }
 
     /// Every entry, each once, as `(source, entry)` (the outgoing side).
+    #[cfg(test)]
     pub(crate) fn entries_by_source(&self) -> Vec<(NodeId, TemporalAdjacencyEntry)> {
         self.outgoing
             .iter()

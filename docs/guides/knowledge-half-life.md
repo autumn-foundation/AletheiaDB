@@ -33,6 +33,9 @@ These read-only products fall out of that one measurement:
 - **Volatility shifts** (`volatility_shift`) — whether facts change faster, or
   slower, since a date. See
   [below](#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
+- **Surprising changes** (`surprising_changes`) — which values changed since a
+  moment, and sooner than values of their kind do. See
+  [below](#surprising-changes-what-changed-that-i-should-not-just-believe).
 - **Loose ends** (`loose_ends`) — which facts stayed as they were when a fact that
   usually changes with them did. See
   [below](#loose-ends-which-facts-should-have-changed-with-this-one).
@@ -129,7 +132,7 @@ let scope = NamespaceScope::list(vec![
 let options = HalfLifeOptions::new().with_scope(scope);
 ```
 
-The options go into every query, so one line covers all eight reads. The answer is the
+The options go into every query, so one line covers all nine reads. The answer is the
 one of a database that holds nothing else:
 
 - Records out of scope are not listed, and **nothing is learned from them**. If another
@@ -258,6 +261,43 @@ if shift.verdict == ShiftVerdict::Faster {
 It costs as much as a cold `knowledge_half_life`. The
 rules and limits are in the [design plan](../plans/2026-12-27-volatility-shift.md).
 
+## Surprising changes: what changed that I should not just believe?
+
+An agent comes back after a week and 300 facts are different. Most changes are what one
+would expect. But Ann's employer changed three days after the last time, and employers
+last for years. Either that is real news, or one of the two writes is wrong. Surprising
+changes finds those:
+
+```rust
+use aletheiadb::experimental::temporal::half_life::{Cohort, SurpriseQuery};
+
+let query = SurpriseQuery::new(Cohort::NodeLabel("Person".into()), last_session);
+let news = db.surprising_changes(&query)?;
+println!("{} of {} changes are surprising", news.surprising, news.changes);
+for s in &news.items {
+    // s.property: "employer"; s.lasted: 3 days; s.chance: 0.004
+    // s.stated_by, s.changed_by: the two writes to look at
+}
+```
+
+- Each property is judged by its own past. `chance` is how likely a value of that
+  property is to be replaced so soon, or sooner. A mood that changes daily is never
+  listed for changing today.
+- Only what was on record at `since` is used to judge, so a bulk edit that replaces
+  everything early cannot make itself look normal.
+- **Some ordinary changes are listed too**, about `max_chance` of them (5% by default).
+  If `surprising` is not clearly more than that share of `changes`, nothing unusual
+  happened.
+- `unjudged` counts the changes at an age that too few earlier values (`min_events`, 20 by
+  default) were watched to. In a young store that is most of them.
+- A correction is not a change, if it is written with the `valid_from` of the value it
+  corrects. Nor is a value that went because its node or edge was deleted.
+- It says which changes came early, not which are wrong. To see who made the two writes,
+  read their provenance.
+
+It reads each property on its own, like loose ends. The rules and limits are in the
+[design plan](../plans/2027-01-01-surprising-changes.md).
+
 ## Loose ends: which facts should have changed with this one?
 
 Alice's employer changes. Her work email stays on record, and no age-based read calls
@@ -347,6 +387,7 @@ for one node. The rules, costs and limits are in the
   `src/experimental/temporal/half_life/recheck.rs`,
   `src/experimental/temporal/half_life/nowcast.rs`,
   `src/experimental/temporal/half_life/shift.rs`,
+  `src/experimental/temporal/half_life/surprise.rs`,
   `src/experimental/temporal/half_life/loose_ends.rs`,
   `src/experimental/temporal/half_life/knock_ons.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)

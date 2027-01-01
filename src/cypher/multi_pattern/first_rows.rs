@@ -15,21 +15,34 @@ use super::{
 };
 use crate::core::interning::GLOBAL_INTERNER;
 
-/// How many node ids the first read of a scan takes. A read of a page walks
-/// all ids of the label, so the second read takes all that are left.
+/// How many first nodes the match tries before it reads the rest of the ids.
+///
+/// Most pages fill from these. If one does not, the rows are rare, and then the
+/// walk back from the index of a later node pays. A scan walks all ids of the
+/// label for each read, so there are two reads, not many.
 const FIRST_PAGE: usize = 256;
 
 /// The nodes that can be the first node of a pattern, in order of id. A node is
 /// read and checked when the matcher asks for it.
 struct FirstNodes<'q> {
+    pattern: &'q CypherPattern,
     patt: &'q CypherNodePattern,
     own: Vec<&'q CypherExpr>,
     /// Ids that are not read yet, in order of id.
     ids: std::vec::IntoIter<NodeId>,
-    /// Where the next page of ids starts. `None` if there are no more pages.
-    after: Option<NodeId>,
+    /// The ids after the first page. `None` if they are read, or if there are
+    /// none.
+    rest: Option<Rest>,
     /// The nodes that passed the checks. Each base binding reads them again.
     nodes: Vec<Node>,
+}
+
+/// The ids of first nodes that follow the first page.
+struct Rest {
+    /// The last id of the first page.
+    after: NodeId,
+    /// The ids, in order, if an index gave them. `None` for a scan.
+    anchored: Option<Vec<NodeId>>,
 }
 
 impl MultiEval<'_> {
@@ -73,7 +86,7 @@ impl MultiEval<'_> {
             // The base binding has the first node, or the pattern is malformed.
             _ => return self.extend_pattern(pattern, &[], later, later_sources, base, out),
         };
-        let source = source.get_or_insert_with(|| self.first_nodes(first));
+        let source = source.get_or_insert_with(|| self.first_nodes(pattern, first));
         let mut index = 0;
         while !out.is_full()
             && let Some(node) = self.first_node(source, index)?
@@ -110,27 +123,56 @@ impl MultiEval<'_> {
         Ok(())
     }
 
-    /// The candidates for the first node `patt`: from an index if there is one,
-    /// or from the ids of its label, or from all ids.
-    fn first_nodes<'q>(&'q self, patt: &'q CypherNodePattern) -> FirstNodes<'q> {
-        let (ids, after) = match self.indexed_first_nodes(patt) {
+    /// The candidates for `patt`, the first node of `pattern`: from an index on
+    /// it if there is one, or from the ids of its label, or from all ids.
+    fn first_nodes<'q>(
+        &'q self,
+        pattern: &'q CypherPattern,
+        patt: &'q CypherNodePattern,
+    ) -> FirstNodes<'q> {
+        let (ids, anchored) = match self.indexed_first_nodes(patt) {
             Some(mut ids) => {
                 ids.sort_unstable();
-                (ids, None)
+                let rest = ids.split_off(ids.len().min(FIRST_PAGE));
+                (ids, Some(rest))
             }
-            None => {
-                let ids = self.scan_page(patt, None, FIRST_PAGE);
-                let after = ids.last().copied().filter(|_| ids.len() == FIRST_PAGE);
-                (ids, after)
-            }
+            None => (self.scan_page(patt, None, FIRST_PAGE), None),
         };
+        let rest = ids
+            .last()
+            .filter(|_| ids.len() == FIRST_PAGE)
+            .map(|&after| Rest { after, anchored });
         FirstNodes {
+            pattern,
             patt,
             own: self.own_conjuncts(patt),
             ids: ids.into_iter(),
-            after,
+            rest,
             nodes: Vec::new(),
         }
+    }
+
+    /// The ids of `rest`, in order. If the index of a later node leads to far
+    /// fewer first nodes, only those ([`Self::start_from_a_later_node`]): the
+    /// others start no match.
+    fn rest_of_first_nodes(
+        &self,
+        pattern: &CypherPattern,
+        patt: &CypherNodePattern,
+        rest: Rest,
+    ) -> Result<Vec<NodeId>, CypherError> {
+        let first_rows = rest
+            .anchored
+            .as_ref()
+            .map_or_else(|| self.scanned_rows(patt), Vec::len);
+        if let Some(mut ids) = self.start_from_a_later_node(pattern, first_rows)? {
+            ids.retain(|&id| id > rest.after);
+            ids.sort_unstable();
+            return Ok(ids);
+        }
+        Ok(rest
+            .anchored
+            .unwrap_or_else(|| self.scan_page(patt, Some(rest.after), usize::MAX)))
     }
 
     /// The `limit` smallest ids above `after` of the nodes that have the first
@@ -161,11 +203,11 @@ impl MultiEval<'_> {
     ) -> Result<Option<&'s Node>, CypherError> {
         while source.nodes.len() <= index {
             let Some(id) = source.ids.next() else {
-                let Some(after) = source.after.take() else {
+                let Some(rest) = source.rest.take() else {
                     return Ok(None);
                 };
                 source.ids = self
-                    .scan_page(source.patt, Some(after), usize::MAX)
+                    .rest_of_first_nodes(source.pattern, source.patt, rest)?
                     .into_iter();
                 continue;
             };
@@ -190,3 +232,6 @@ fn is_bound(patt: &CypherNodePattern, base: &PartialBinding) -> bool {
         .as_deref()
         .is_some_and(|var| lookup(&base.vars, var).is_some())
 }
+
+#[cfg(test)]
+mod tests;

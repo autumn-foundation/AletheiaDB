@@ -55,6 +55,9 @@
 //!   change. A number does not anchor on the equality index, because `=`
 //!   compares `Int` and `Float` by value and that index does not. An ordered
 //!   index anchors numbers, ranges and `STARTS WITH` too.
+//! * **Index anchors on a later node.** When such an index gives far fewer nodes
+//!   for a later node than there are first nodes, the matcher walks the edges
+//!   back from them and tries only the first nodes it finds (`later_node`).
 //! * **`LIMIT` stops the match.** With a `LIMIT` and no `ORDER BY` or
 //!   `DISTINCT`, the matcher stops when it has `SKIP + LIMIT` rows
 //!   (`first_rows`). They are the first rows of the full match, in the same
@@ -82,7 +85,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::core::error::Result as CoreResult;
 use crate::core::graph::{Edge, Node};
@@ -106,6 +109,7 @@ use super::error::CypherError;
 use super::order_by;
 
 mod first_rows;
+mod later_node;
 
 /// An ordered set of `variable -> entity` bindings for one candidate row.
 ///
@@ -672,17 +676,25 @@ impl<'a> MultiEval<'a> {
         if (step < PRECISE_DEADLINE_STEPS || step.is_multiple_of(DEADLINE_POLL_STRIDE))
             && Instant::now() >= deadline
         {
-            self.db
-                .limit_counters
-                .record_termination(LimitDimension::WallClockTimeout);
-            return Err(CypherError::ResourceExhausted {
-                dimension: LimitDimension::WallClockTimeout.as_str(),
-                limit: deadline.saturating_duration_since(self.started).as_millis() as u64,
-                consumed: self.started.elapsed().as_millis() as u64,
-                retriable: true,
-            });
+            return Err(self.deadline_breach());
         }
         Ok(())
+    }
+
+    /// Record that the deadline stopped the match, and give the error for it.
+    fn deadline_breach(&self) -> CypherError {
+        self.db
+            .limit_counters
+            .record_termination(LimitDimension::WallClockTimeout);
+        let limit = self.deadline.map_or(Duration::ZERO, |deadline| {
+            deadline.saturating_duration_since(self.started)
+        });
+        CypherError::ResourceExhausted {
+            dimension: LimitDimension::WallClockTimeout.as_str(),
+            limit: limit.as_millis() as u64,
+            consumed: self.started.elapsed().as_millis() as u64,
+            retriable: true,
+        }
     }
 
     /// Push a completed binding, refusing the match once the bindings
@@ -723,7 +735,7 @@ impl MultiEval<'_> {
                         .as_deref()
                         .is_some_and(|v| bound_vars.contains(v)) =>
                 {
-                    let mut memo = self.first_node_candidates(first)?;
+                    let mut memo = self.first_node_candidates(p, first)?;
                     // The pushed conjuncts already pruned the memo, so the
                     // sort moves only the kept nodes.
                     memo.sort_unstable_by_key(|n| n.id);
@@ -1067,9 +1079,9 @@ impl MultiEval<'_> {
         Ok(())
     }
 
-    /// The candidates for a pattern's first node: every node that satisfies
-    /// the node element's labels and inline properties and each pushed
-    /// conjunct that reads only the node.
+    /// The candidates for `patt`, the first node of `pattern`: every node that
+    /// can start a match and satisfies the node element's labels and inline
+    /// properties and each pushed conjunct that reads only the node.
     ///
     /// When an equality or a list of values on the node has an index (see
     /// [`Self::index_anchors`] and [`Self::value_list_candidates`]), the
@@ -1078,8 +1090,21 @@ impl MultiEval<'_> {
     /// node the scan keeps has the anchor's label and value, so it is in the
     /// bucket: the result holds the same nodes. Its order differs; the caller
     /// sorts by id. Without an anchor, this is [`Self::scan_node_candidates`].
-    fn first_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
-        let Some(ids) = self.indexed_first_nodes(patt) else {
+    ///
+    /// When the index of a later node leads to far fewer nodes, the candidates
+    /// come from there ([`Self::start_from_a_later_node`]). The nodes that this
+    /// leaves out start no match.
+    fn first_node_candidates(
+        &self,
+        pattern: &CypherPattern,
+        patt: &CypherNodePattern,
+    ) -> Result<Vec<Node>, CypherError> {
+        let anchored = self.indexed_first_nodes(patt);
+        let first_rows = anchored
+            .as_ref()
+            .map_or_else(|| self.scanned_rows(patt), Vec::len);
+        let from_later = self.start_from_a_later_node(pattern, first_rows)?;
+        let Some(ids) = from_later.or(anchored) else {
             return self.scan_node_candidates(patt);
         };
         let own = self.own_conjuncts(patt);
@@ -1232,10 +1257,22 @@ impl MultiEval<'_> {
     /// for the conjuncts that read only the pattern's first node and that a
     /// property index answers.
     fn value_list_candidates(&self, patt: &CypherNodePattern) -> Vec<Vec<NodeId>> {
+        let current = &self.db.current;
+        self.indexed_value_lists(patt)
+            .into_iter()
+            .filter_map(|(label, key, values)| current.find_nodes_by_query_in(label, key, &values))
+            .collect()
+    }
+
+    /// The `(label, key, values)` reads behind [`Self::value_list_candidates`].
+    fn indexed_value_lists<'s>(
+        &'s self,
+        patt: &'s CypherNodePattern,
+    ) -> Vec<(&'s str, &'s str, Vec<PropertyValue>)> {
         let (WhereFilter::Push(push), Some(var)) = (&self.filter, patt.variable.as_deref()) else {
             return Vec::new();
         };
-        let mut candidates = Vec::new();
+        let mut lists = Vec::new();
         for (conjunct, reads) in &push.bound {
             if reads.as_slice() != [var] {
                 continue;
@@ -1253,11 +1290,11 @@ impl MultiEval<'_> {
             let Some(key) = key else { continue };
             for label in &patt.labels {
                 if self.db.current.has_property_index(label, key) {
-                    candidates.extend(self.db.current.find_nodes_by_query_in(label, key, &values));
+                    lists.push((label.as_str(), key, values.clone()));
                 }
             }
         }
-        candidates
+        lists
     }
 
     /// Add the values for which `expr` can be true to `values`, if `expr` is an
