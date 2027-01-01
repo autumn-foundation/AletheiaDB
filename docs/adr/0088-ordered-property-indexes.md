@@ -85,5 +85,9 @@ have. So the scan has a budget of edges, a quarter of the first nodes, or less
 under a small `LIMIT`. When the budget is used up, it reads the label instead, and
 the work of the walk is lost. The budget bounds that loss.
 
-Not covered: the matcher of Cypher patterns with several variables, and
-`OPTIONAL MATCH`.
+The matcher of Cypher patterns with several variables has no plan. It does the
+same itself (`src/cypher/multi_pattern/later_node.rs`, 2026-12-30), with the same
+walk and the same budget, and then matches the whole pattern from the first nodes
+it found.
+
+Not covered: `OPTIONAL MATCH`.

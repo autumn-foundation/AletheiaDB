@@ -176,8 +176,8 @@ Known issues:
   `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'` read every
   `Person` before. It now reads the index on `(Company, name)` and the incoming
   edges of that company. `EXPLAIN` shows the scan as `PatternEndScan`. The rows
-  and their order do not change. This applies to AQL and the query builder, not
-  yet to Cypher patterns with several variables. See
+  and their order do not change. This applies to AQL, Cypher (also to a pattern
+  with several variables, which has no `EXPLAIN`) and the query builder. See
   `docs/guides/property-indexes.md`.
 - **Writes stay fast as the database and its hubs grow** (Issue #4290). The
   delete of a node with its edges read the whole edge list of the node for each
