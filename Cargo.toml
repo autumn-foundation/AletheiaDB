@@ -740,6 +740,12 @@ required-features = ["mcp-server"]
 name = "bolt_mcp_list_nodes_workload"
 required-features = ["mcp-server"]
 
+# Ledger harness: similarity search in one agent's namespace or for one label,
+# through `find_similar`, `hybrid_query` and the scoped Rust API.
+[[example]]
+name = "ledger_scoped_search_workload"
+required-features = ["mcp-server"]
+
 # Bolt profiling workload for the MCP "what changed?" session: `list_changes`,
 # `get_node_history`, `diff_node_versions` and `get_node_at_time`.
 [[example]]

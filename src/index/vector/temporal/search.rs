@@ -71,7 +71,7 @@ pub(crate) fn index_score(metric: DistanceMetric, query: &[f32], v: &[f32]) -> f
 }
 
 /// Sort by score (best first), then by node id. Keep the first `k`.
-fn top_k(mut hits: Vec<(NodeId, f32)>, k: usize) -> Vec<(NodeId, f32)> {
+pub(crate) fn top_k(mut hits: Vec<(NodeId, f32)>, k: usize) -> Vec<(NodeId, f32)> {
     hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     hits.truncate(k);
     hits
