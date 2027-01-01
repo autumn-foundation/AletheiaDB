@@ -1535,3 +1535,161 @@ fn distinct_keeps_different_values_and_entities_apart() {
     assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT n, m.k"), 5);
     assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT m.k"), 1);
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+    /// `SKIP s LIMIT n` without an `ORDER BY` returns rows `s..s + n` of the
+    /// same statement without `SKIP` and `LIMIT`, in the same order (Ledger,
+    /// stop the match at the `LIMIT`).
+    ///
+    /// The statements cover each place where the match can stop: between first
+    /// nodes, between the edges of one node, on a second hop, and in a later
+    /// comma pattern. Some nodes have another label, and some are deleted.
+    #[test]
+    fn limit_returns_a_slice_of_the_full_match(
+        ks in proptest::collection::vec(proptest::option::of(0i64..4), 1..10),
+        edges in proptest::collection::vec((0usize..10, 0usize..10), 0..30),
+        others in 0usize..4,
+        deleted in proptest::option::of(0usize..10),
+        statement in proptest::sample::select(vec![
+            "MATCH (a:P)-[:R]->(b) RETURN a, b.name",
+            "MATCH (a)-[r]-(b) RETURN a, r, b",
+            "MATCH (a:P)<-[:R]-(b) WHERE b.k > 1 RETURN a.name, b",
+            "MATCH (a:P)-[:R]->(b)-[:R]->(c) WHERE a.k < 3 RETURN a, b, c",
+            "MATCH (a:P)-[:R]->(b), (b)-[:R]->(c) RETURN a, c",
+            "MATCH (a:P), (b:Q) RETURN a, b",
+            "MATCH (a {k: 1}), (b:P) WHERE b.k = a.k RETURN a, b",
+            "MATCH (a:P), (b:P)-[:R]->(a) RETURN a.name, b.name",
+            "MATCH (a:P)-[:R]->(a), (b) RETURN a, b",
+            "MATCH (a:P)-[:R]->(b) RETURN DISTINCT b.k, a.k",
+            "MATCH (a:Nope), (b) RETURN a, b",
+            "MATCH (a:P), (b) WHERE 1 = 2 RETURN a, b",
+            // `a.t` turns the pushdown off, and is null, so no row passes.
+            "MATCH (a:P)-[:R]->(b) WHERE b.k >= 0 AND a.t RETURN a, b",
+        ]),
+        skip in proptest::option::of(0usize..8),
+        limit in 0usize..10,
+    ) {
+        use crate::core::property::PropertyMap;
+        let (db, _hold) = order_graph(&ks, &edges);
+        for _ in 0..others {
+            db.create_node("Q", PropertyMap::new()).expect("node");
+        }
+        if let Some(id) = deleted.and_then(|i| db.current.get_node_ids_by_label("P").get(i).copied()) {
+            db.delete_node_with_valid_time(id, None).expect("delete");
+        }
+        let expected: Vec<String> = rendered_rows(&db, statement)
+            .into_iter()
+            .skip(skip.unwrap_or(0))
+            .take(limit)
+            .collect();
+        let skip = skip.map(|s| format!(" SKIP {s}")).unwrap_or_default();
+        let limited = rendered_rows(&db, &format!("{statement}{skip} LIMIT {limit}"));
+        proptest::prop_assert_eq!(limited, expected);
+    }
+}
+
+/// A database whose binding cap is `cap`, with a star of `leaves` edges out
+/// of each of `hubs` nodes.
+fn capped_stars(cap: usize, hubs: usize, leaves: usize) -> (AletheiaDB, tempfile::TempDir) {
+    use crate::config::{AletheiaDBConfig, HistoricalConfigBuilder};
+    use crate::core::property::PropertyMap;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = AletheiaDBConfig::builder()
+        .historical(
+            HistoricalConfigBuilder::new()
+                .max_schema_as_of_entities(cap)
+                .build(),
+        )
+        .build();
+    config.wal.wal_dir = dir.path().join("wal");
+    let db = AletheiaDB::with_unified_config(config).expect("db");
+    for _ in 0..hubs {
+        let hub = db.create_node("Hub", PropertyMap::new()).expect("node");
+        for _ in 0..leaves {
+            let leaf = db.create_node("Leaf", PropertyMap::new()).expect("node");
+            db.create_edge(hub, leaf, "R", PropertyMap::new())
+                .expect("edge");
+        }
+    }
+    (db, dir)
+}
+
+/// The cap counts the bindings that the match holds. A `LIMIT` stops the match
+/// before the cap, so the query has an answer on a graph of any size.
+#[test]
+fn a_limit_stops_the_match_before_the_binding_cap() {
+    let (db, _dir) = capped_stars(5, 3, 4);
+    for (query, rows) in [
+        ("MATCH (h:Hub)-[:R]->(l) RETURN h, l LIMIT 2", 2),
+        ("MATCH (h:Hub)-[:R]->(l) RETURN h, l SKIP 2 LIMIT 3", 3),
+        ("MATCH (h:Hub)-[:R]->(l) RETURN h, l LIMIT 0", 0),
+        ("MATCH (h:Hub), (l:Leaf) RETURN h, l LIMIT 5", 5),
+        ("MATCH (h:Hub), (h)-[:R]->(l) RETURN h, l LIMIT 5", 5),
+    ] {
+        assert_eq!(rendered_rows(&db, query).len(), rows, "{query}");
+    }
+}
+
+/// These statements need every row of the match, or a page larger than the
+/// cap, so the cap still refuses them.
+#[test]
+fn the_binding_cap_still_applies_when_the_limit_cannot_stop_the_match() {
+    let (db, _dir) = capped_stars(5, 3, 4);
+    for query in [
+        "MATCH (h:Hub)-[:R]->(l) RETURN h, l",
+        "MATCH (h:Hub)-[:R]->(l) RETURN h, l LIMIT 6",
+        "MATCH (h:Hub)-[:R]->(l) RETURN h, l SKIP 5 LIMIT 1",
+        "MATCH (h:Hub)-[:R]->(l) RETURN h, l ORDER BY l.x LIMIT 1",
+        "MATCH (h:Hub)-[:R]->(l) RETURN DISTINCT h, l LIMIT 1",
+    ] {
+        match run_limited(&db, query, &QueryResourceLimits::unlimited()) {
+            Err(CypherError::UnsupportedFeature(message)) => {
+                assert!(
+                    message.contains("exceeds 5 intermediate bindings"),
+                    "{message}"
+                );
+            }
+            Err(other) => panic!("{query}: expected the cap error, got {other:?}"),
+            Ok(_) => panic!("{query}: expected the cap error, got rows"),
+        }
+    }
+}
+
+/// A scan reads its ids in two pages. The rows continue across the border, in
+/// order of id, and the scan ends at the last node.
+#[test]
+fn a_limited_scan_continues_past_its_first_page_of_ids() {
+    let (db, _dir) = capped_stars(100_000, 600, 1);
+    for (label, skip) in [
+        (":Hub", 0),
+        (":Hub", 250),
+        (":Hub", 590),
+        ("", 250),
+        ("", 595),
+    ] {
+        let statement = format!("MATCH (h{label})-[:R]->(l:Leaf) RETURN h, l");
+        let full = rendered_rows(&db, &statement);
+        assert_eq!(full.len(), 600);
+        let page = rendered_rows(&db, &format!("{statement} SKIP {skip} LIMIT 20"));
+        let end = (skip + 20).min(600);
+        assert_eq!(page, full[skip..end], "{label} {skip}");
+    }
+}
+
+/// The deadline also stops a limited scan that finds no first node.
+#[test]
+fn a_passed_deadline_stops_a_limited_scan() {
+    let (db, _dir) = capped_stars(100, 2, 2);
+    let limits = QueryResourceLimits {
+        deadline: Some(Instant::now() - std::time::Duration::from_millis(1)),
+        max_rows: None,
+        max_memory_bytes: None,
+    };
+    let query = "MATCH (h:Hub)-[:R]->(l) WHERE h.x = 1 RETURN h, l LIMIT 1";
+    assert!(matches!(
+        run_limited(&db, query, &limits),
+        Err(CypherError::ResourceExhausted { .. })
+    ));
+}

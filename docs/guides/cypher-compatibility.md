@@ -236,8 +236,11 @@ can be produced. The suite pins the exact variant and a message substring.
   `WITH`, `AS OF`, aggregates, and variable-length relationships. The number
   of intermediate bindings has a cap (`max_schema_as_of_entities`). The
   evaluator applies each top-level `WHERE ... AND ...` conjunct during the
-  match, so a selective `WHERE` keeps the bindings below the cap (#3831). An
-  unbound `$param` always causes an error.
+  match, so a selective `WHERE` keeps the bindings below the cap (#3831). A
+  `LIMIT` without `ORDER BY` or `DISTINCT` stops the match when it has
+  `SKIP + LIMIT` rows, so `MATCH (a)-[r]->(b) RETURN a, r, b LIMIT 25` stays
+  below the cap on a graph of any size. An unbound `$param` always causes an
+  error.
 
 > **Fixed (#3511):** `IS NULL` / `IS NOT NULL` on an *absent* property was
 > previously inverted vs openCypher (a missing property matched `IS NOT NULL`

@@ -161,7 +161,9 @@ plain query. The Cypher multi-variable `MATCH` evaluator
 (`src/cypher/multi_pattern.rs`), which materializes its bindings before it
 emits a row, polls the deadline as it walks the pattern and checks its
 `max_schema_as_of_entities` binding cap as each binding is added; its rows then
-pass through the same result guard.
+pass through the same result guard. A `LIMIT` without `ORDER BY` or `DISTINCT`
+stops the match when it has `SKIP + LIMIT` rows, so such a query reaches
+neither limit only because the graph is large.
 
 ## Structured errors (#3234)
 

@@ -54,15 +54,32 @@
 //!     target/release/examples/ledger_cypher_multivar_workload
 //! ```
 //!
+//! `LEDGER_SET=limit` runs another set of statements: a `LIMIT` without an
+//! `ORDER BY`, which is how an LLM caller looks at a graph that it does not
+//! know (`MATCH (a)-[r]->(b) RETURN a, r, b LIMIT 25`). See
+//! [`limit_statements`]. In this set:
+//!
+//! - `verify` checks that the rows are the first rows, in the same order, of
+//!   the same statement without `SKIP` and `LIMIT`;
+//! - `dump` keeps the order of the rows, because the set compacts the
+//!   adjacency index first, and then the order is stable;
+//! - `matches` prints how many rows each statement matches without its
+//!   `SKIP` and `LIMIT`;
+//! - `LEDGER_BINDING_CAP` is the cap on intermediate bindings. The default is
+//!   high, so that both builds do all the work. With `50000`, the default of
+//!   the product, `run` also prints how many statements the cap refused.
+//!
 //! Env vars: `LEDGER_NODES` (default 5000), `LEDGER_QUERY_ITERS` (default 20),
-//! `LEDGER_ONLY` (`0`..`5`: run one workload statement only).
+//! `LEDGER_ONLY` (`0`..`5`: run one workload statement only; in the `limit`
+//! set also `6` and `7`, two worst cases that are not in the workload).
 //! Baselines and results: `docs/performance/ledger/cypher-multivar-anchor.md`
 //! (first-node index) and `docs/performance/ledger/cypher-multivar-hops.md`
-//! (the edge walk).
+//! (the edge walk), and `docs/performance/ledger/cypher-multivar-limit.md`
+//! (the `limit` set).
 
 use std::collections::BTreeSet;
 
-use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
+use aletheiadb::config::{AletheiaDBConfig, HistoricalConfigBuilder, WalConfigBuilder};
 use aletheiadb::core::graph::Node;
 use aletheiadb::core::temporal::time;
 use aletheiadb::prelude::*;
@@ -130,7 +147,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
-fn build_fixture(node_count: usize) -> Fixture {
+fn build_fixture(node_count: usize, binding_cap: Option<usize>) -> Fixture {
     let dir = tempfile::Builder::new()
         .prefix("ledger-cymv-")
         .tempdir()
@@ -141,8 +158,15 @@ fn build_fixture(node_count: usize) -> Fixture {
             flush_interval_ms: 1_000,
         })
         .build();
-    let db = AletheiaDB::with_unified_config(AletheiaDBConfig::builder().wal(wal).build())
-        .expect("create db");
+    let mut config = AletheiaDBConfig::builder().wal(wal);
+    if let Some(cap) = binding_cap {
+        config = config.historical(
+            HistoricalConfigBuilder::new()
+                .max_schema_as_of_entities(cap)
+                .build(),
+        );
+    }
+    let db = AletheiaDB::with_unified_config(config.build()).expect("create db");
     db.create_namespace(AGENT_NS, None).expect("namespace");
     db.property_index("Person", "email")
         .enable()
@@ -261,6 +285,148 @@ fn statements(probe: usize, node_count: usize) -> [String; 6] {
     ]
 }
 
+/// A statement of the `limit` set: the part before `SKIP` and `LIMIT`, and
+/// the two numbers.
+struct LimitStatement {
+    base: String,
+    skip: usize,
+    limit: usize,
+}
+
+impl LimitStatement {
+    fn text(&self) -> String {
+        let skip = match self.skip {
+            0 => String::new(),
+            n => format!(" SKIP {n}"),
+        };
+        format!("{}{skip} LIMIT {}", self.base, self.limit)
+    }
+}
+
+/// How many of [`limit_statements`] are in the workload. The rest are worst
+/// cases, which run only with `LEDGER_ONLY`.
+const LIMIT_WORKLOAD: usize = 6;
+
+/// The `limit` set: an agent looks at a graph that it does not know.
+///
+/// 0. who knows whom;
+/// 1. any relationship, with both nodes;
+/// 2. a hop with a filter on each end;
+/// 3. page 2 of a two-hop path;
+/// 4. two comma patterns that share a node;
+/// 5. a hop from one person (the index already makes this one cheap);
+/// 6. worst case: no row passes the filter, so the limit never fills;
+/// 7. worst case: the limit is larger than the result.
+fn limit_statements(probe: usize) -> Vec<LimitStatement> {
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    let email = email_of(probe);
+    let page = |base: String, skip, limit| LimitStatement { base, skip, limit };
+    vec![
+        page(
+            "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name, b.name".to_owned(),
+            0,
+            25,
+        ),
+        page("MATCH (a)-[r]->(b) RETURN a, r, b".to_owned(), 0, 25),
+        page(
+            format!(
+                "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.status = 'active' AND b.city = '{city}' \
+                 RETURN a.name, b.name"
+            ),
+            0,
+            10,
+        ),
+        page(
+            "MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN a.name, b.name, c.name".to_owned(),
+            20,
+            20,
+        ),
+        page(
+            "MATCH (a:Person)-[:KNOWS]->(b), (b)-[:KNOWS]->(c:Company) RETURN a.name, c.name"
+                .to_owned(),
+            0,
+            10,
+        ),
+        page(
+            format!("MATCH (a:Person {{email: '{email}'}})-[:KNOWS]->(b) RETURN a.name, b.name"),
+            0,
+            10,
+        ),
+        page(
+            "MATCH (a:Person)-[:KNOWS]->(b) WHERE b.age > 1000 RETURN a.name, b.name".to_owned(),
+            0,
+            10,
+        ),
+        page(
+            "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name, b.name".to_owned(),
+            0,
+            1_000_000,
+        ),
+    ]
+}
+
+/// More shapes of the `limit` set for `verify` and `dump`: each direction, a
+/// node without a label, an unknown label, a self-loop, a Cartesian product,
+/// an inline property, `LIMIT 0`, and a page at and past the end.
+fn limit_edge_statements(probe: usize) -> Vec<LimitStatement> {
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    let k = probe % 12;
+    let mut out = limit_statements(probe);
+    for (base, skip, limit) in [
+        (
+            "MATCH (a:Company)<-[:KNOWS]-(b) RETURN a, b".to_owned(),
+            k,
+            7,
+        ),
+        (
+            "MATCH (a:Doc)-[r:KNOWS]-(b) RETURN a, r, b".to_owned(),
+            k,
+            9,
+        ),
+        (
+            "MATCH (a)-[:KNOWS]->(a) RETURN a.name, a.age".to_owned(),
+            k,
+            5,
+        ),
+        ("MATCH (a:Nope)-[:KNOWS]->(b) RETURN a, b".to_owned(), 0, 5),
+        (
+            "MATCH (a:Company), (b:Doc) RETURN a.name, b.name".to_owned(),
+            k * 9,
+            30,
+        ),
+        (
+            format!("MATCH (a {{city: '{city}'}})-[:KNOWS]->(b) RETURN a.name, b.age"),
+            k,
+            11,
+        ),
+        (
+            format!(
+                "MATCH (a:Doc)-[:KNOWS]->(b) WHERE b.age < {k} OR a.city IS NULL RETURN a, b.age"
+            ),
+            0,
+            12,
+        ),
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b) RETURN a, b".to_owned(),
+            k,
+            0,
+        ),
+        (
+            "MATCH (a:Doc)-[:KNOWS]->(b) RETURN a, b".to_owned(),
+            100_000,
+            5,
+        ),
+        (
+            "MATCH (a:Doc)-[:KNOWS]->(b) RETURN DISTINCT b.city, a.status".to_owned(),
+            1,
+            6,
+        ),
+    ] {
+        out.push(LimitStatement { base, skip, limit });
+    }
+    out
+}
+
 /// Edge-case statements for the equivalence digest.
 fn edge_statements(probe: usize, node_count: usize) -> Vec<String> {
     let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
@@ -338,26 +504,85 @@ fn edge_statements(probe: usize, node_count: usize) -> Vec<String> {
 #[derive(Debug, Default, Clone, Copy)]
 struct Work {
     rows: u64,
+    /// Statements that the cap on intermediate bindings refused.
+    refused: u64,
 }
 
 // Not inlined, so `--toggle-collect='*run_queries*'` always finds it.
 #[inline(never)]
-fn run_queries(db: &AletheiaDB, node_count: usize, iters: usize, only: Option<usize>) -> Work {
+fn run_queries(
+    db: &AletheiaDB,
+    node_count: usize,
+    iters: usize,
+    only: Option<usize>,
+    limit_set: bool,
+) -> Work {
     let mut work = Work::default();
     for i in 0..iters {
         let probe = (i * 37 + 3) % node_count;
-        for (k, q) in statements(probe, node_count).into_iter().enumerate() {
-            if only.is_some_and(|o| o != k) {
+        let (queries, in_workload): (Vec<String>, usize) = if limit_set {
+            let all = limit_statements(probe);
+            (
+                all.iter().map(LimitStatement::text).collect(),
+                LIMIT_WORKLOAD,
+            )
+        } else {
+            (statements(probe, node_count).into(), usize::MAX)
+        };
+        for (k, q) in queries.into_iter().enumerate() {
+            if only.map_or(k >= in_workload, |o| o != k) {
                 continue;
             }
-            let rows = db
-                .execute_cypher(&q)
-                .and_then(|r| r.collect_all())
-                .expect("execute_cypher");
-            work.rows += rows.len() as u64;
+            match db.execute_cypher(&q).and_then(|r| r.collect_all()) {
+                Ok(rows) => work.rows += rows.len() as u64,
+                Err(e) if limit_set && e.to_string().contains("intermediate bindings") => {
+                    work.refused += 1;
+                }
+                Err(e) => panic!("{q}: {e}"),
+            }
         }
     }
     work
+}
+
+/// The rows of `query`, rendered, in the order the engine returned them.
+fn lines_of(db: &AletheiaDB, query: &str) -> Vec<String> {
+    db.execute_cypher(query)
+        .and_then(|r| r.collect_all())
+        .unwrap_or_else(|e| panic!("{query}: {e}"))
+        .iter()
+        .map(row_line)
+        .collect()
+}
+
+/// `verify` and `dump` of the `limit` set.
+fn check_limit_set(fx: &Fixture, node_count: usize) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    let (mut checked, mut rows, mut mismatched) = (0_usize, 0_usize, 0_usize);
+    for probe in (0..node_count).step_by((node_count / 6).max(1)) {
+        for statement in limit_edge_statements(probe + 1) {
+            let text = statement.text();
+            let got = lines_of(&fx.db, &text);
+            let want: Vec<String> = lines_of(&fx.db, &statement.base)
+                .into_iter()
+                .skip(statement.skip)
+                .take(statement.limit)
+                .collect();
+            checked += 1;
+            rows += got.len();
+            if got != want {
+                mismatched += 1;
+                println!("MISMATCH {text}");
+            }
+            (&text, &got).hash(&mut h);
+        }
+    }
+    println!(
+        "limit set: statements={checked} rows={rows} mismatched={mismatched} digest={:016x} \
+         nodes={node_count}",
+        h.finish()
+    );
 }
 
 /// Sorted `key=value` pairs of a property map, independent of map order.
@@ -538,16 +763,34 @@ fn main() {
     let node_count = env_usize("LEDGER_NODES", 5_000);
     let iters = env_usize("LEDGER_QUERY_ITERS", 20);
     let mode = std::env::var("LEDGER_MODE").unwrap_or_else(|_| "run".to_owned());
-    let fx = build_fixture(node_count);
+    let limit_set = std::env::var("LEDGER_SET").is_ok_and(|s| s == "limit");
+    let binding_cap = limit_set.then(|| env_usize("LEDGER_BINDING_CAP", 100_000_000));
+    let fx = build_fixture(node_count, binding_cap);
+    if limit_set {
+        fx.db.compact_adjacency();
+    }
     match mode.as_str() {
+        "verify" | "dump" if limit_set => check_limit_set(&fx, node_count),
+        "matches" if limit_set => {
+            for (k, statement) in limit_statements(3).iter().enumerate() {
+                let rows = lines_of(&fx.db, &statement.base).len();
+                println!(
+                    "{k}: matches={rows} needed={}",
+                    statement.skip + statement.limit
+                );
+            }
+        }
         "verify" => verify(&fx, node_count),
         "dump" => dump(&fx, node_count),
         _ => {
             let only = std::env::var("LEDGER_ONLY")
                 .ok()
                 .and_then(|s| s.parse().ok());
-            let work = run_queries(&fx.db, node_count, iters, only);
-            println!("rows={} nodes={node_count} iters={iters}", work.rows);
+            let work = run_queries(&fx.db, node_count, iters, only, limit_set);
+            println!(
+                "rows={} refused={} nodes={node_count} iters={iters}",
+                work.rows, work.refused
+            );
         }
     }
 }
