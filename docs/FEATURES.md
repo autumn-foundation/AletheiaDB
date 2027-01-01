@@ -1117,6 +1117,13 @@ faster than it used to?". It compares facts of equal age before and after a date
 in valid time, and says whether the difference is larger than chance. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
 
+**Surprising changes (experimental, `semantic-temporal`):**
+`surprising_changes(&SurpriseQuery)` answers "what changed while I was away that I
+should not just believe?". It learns from the history up to a moment how long values of
+each property last, and lists the changes recorded since then that came much sooner,
+with the two writes to look at. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
+
 **Loose ends (experimental, `semantic-temporal`):**
 `loose_ends(&LooseEndsQuery)` answers "this fact changed, so which others should have
 changed with it?". It learns which properties of a label or edge type change together,
