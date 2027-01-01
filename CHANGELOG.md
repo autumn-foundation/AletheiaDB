@@ -129,6 +129,8 @@ Known issues:
 
 ### Changed
 
+- The `sharding-rpc` feature no longer needs the OpenSSL headers to build. It
+  pulled in `native-tls`, which no code used: its TLS is rustls (ADR-0073).
 - **Old history on disk is in sorted files, not in a Redb file**
   ([ADR-0094](docs/adr/0094-old-history-in-sorted-files.md)). They are in the
   directory with `.sorted` added to `cold_storage_path`. In our test with 1.6
