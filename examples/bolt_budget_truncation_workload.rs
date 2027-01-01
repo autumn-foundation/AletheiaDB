@@ -3,7 +3,7 @@
 //! allocation-count profiling.
 //!
 //! `list_nodes` is one of the twenty `BUDGETABLE_READ_TOOLS`
-//! (`CLAUDE.md`, "Token-budget-aware responses (Issue #3353)"): a caller may
+//! (`AGENTS.md`, "Token-budget-aware responses (Issue #3353)"): a caller may
 //! pass `max_response_tokens`/`max_response_bytes` and the response is
 //! guaranteed to fit, degrading along a fixed ladder (full -> elide bulky
 //! property values -> per-entity summaries -> counts-plus-handles) when it

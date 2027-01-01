@@ -99,23 +99,41 @@ impl QueryExecutor {
         let Some(ends) = self.indexed_ids(end) else {
             return Ok(None);
         };
-        let Some(edges_left) = max_edges.checked_sub(ends.len()) else {
-            return Ok(None);
-        };
-        let mut walk = BackwardWalk {
-            current: &self.current,
-            deadline: self.deadline_poll(),
-            edges_left,
-        };
-        let mut nodes = ends;
-        for hop in hops.iter().rev() {
-            match walk.cross(hop, nodes)? {
-                Some(reached) => nodes = reached,
-                None => return Ok(None),
-            }
-        }
-        Ok(Some(nodes))
+        nodes_that_reach(&self.current, self.deadline_poll(), hops, ends, max_edges)
     }
+}
+
+/// Every node that can reach a node of `ends` over `hops`, by ascending id.
+/// Nodes that cannot reach one can be in the list too.
+///
+/// `None` if this takes more than `max_edges` edges and end nodes.
+///
+/// # Errors
+///
+/// `ResourceExhausted` when `deadline` passes, and no other error.
+pub(crate) fn nodes_that_reach(
+    current: &CurrentStorage,
+    deadline: Option<DeadlinePoll>,
+    hops: &[PatternHop],
+    ends: Vec<NodeId>,
+    max_edges: usize,
+) -> Result<Option<Vec<NodeId>>> {
+    let Some(edges_left) = max_edges.checked_sub(ends.len()) else {
+        return Ok(None);
+    };
+    let mut walk = BackwardWalk {
+        current,
+        deadline,
+        edges_left,
+    };
+    let mut nodes = ends;
+    for hop in hops.iter().rev() {
+        match walk.cross(hop, nodes)? {
+            Some(reached) => nodes = reached,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(nodes))
 }
 
 /// A walk over the current edges, against the direction of the pattern.

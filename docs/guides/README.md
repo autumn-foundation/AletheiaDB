@@ -27,6 +27,7 @@ Also handy on day one:
 - [Tiered Storage Guide](tiered-storage-guide.md) — Hot/warm/cold architecture for unlimited history
 - [Index Persistence Guide](index-persistence-guide.md) — Fast cold starts with Zstd-compressed index snapshots
 - [Backup & Restore](backup-restore.md) — Portable single-file `.albk` snapshots of full bi-temporal state
+- [Node Deletion and Orphaned Edges](node-deletion.md) — What each delete and retract does with connected edges
 
 ### Querying
 - [Hybrid Query Guide](hybrid-query-guide.md) — Combine graph traversal + vector similarity + temporal in one query

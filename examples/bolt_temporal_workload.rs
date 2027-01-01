@@ -7,7 +7,7 @@
 //! `examples/bolt_workload.rs` exercises current-state reads only (`get_node`,
 //! `traverse`, `find_nodes_by_property`) and never builds up version history, so
 //! it never touches either of these -- the "<10ms reconstruction" and temporal
-//! index paths CLAUDE.md documents. This harness fills that gap: it exercises
+//! index paths AGENTS.md documents. This harness fills that gap: it exercises
 //! the public `AletheiaDB` API the way an LLM agent issuing "what did we know
 //! about X at time T" queries does (`get_node_at_time`), through the exact
 //! call shape the `get_node_at_time` MCP tool and `AS OF` Cypher/AQL both use.

@@ -17,6 +17,8 @@ mod aql_where_node_scope;
 mod audit_text_forgery;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
+mod cypher_pattern_end_index;
+#[cfg(feature = "cypher")]
 mod cypher_vector_paging;
 mod encrypted_open_key;
 mod history_flush;
@@ -51,6 +53,7 @@ mod torn_vector_index_save;
 mod version_id_seed_reopen;
 mod wal_config_reopen;
 mod wal_retention;
+mod warden_chain_derived_indexes;
 mod warden_chain_unsealed_state;
 #[cfg(feature = "audit-export")]
 mod warden_crypto_shred_writes;

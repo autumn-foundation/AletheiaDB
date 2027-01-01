@@ -2,7 +2,7 @@
 //! profiling of `AletheiaDB::open()`'s cold-start path (checkpoint load +
 //! WAL replay), driven entirely through the public `AletheiaDB` API — the
 //! "Recovery Flow: Startup → Load Checkpoint → Replay WAL → Restore Indexes
-//! → Ready" documented in `CLAUDE.md`, with an explicit `<5s for 10K
+//! → Ready" documented in `AGENTS.md`, with an explicit `<5s for 10K
 //! nodes/50K edges` target for the "medium" scenario.
 //!
 //! This is two runs of one plain binary, not a criterion benchmark or a

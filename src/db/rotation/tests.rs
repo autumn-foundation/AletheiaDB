@@ -4126,7 +4126,6 @@ mod subject_keyring_rewrap {
     use crate::encryption::config::{EncryptionConfig, KeyProviderConfig};
     use crate::encryption::factory::{Algorithm, create_cipher};
     use std::path::Path;
-    use std::sync::atomic::Ordering;
     use tempfile::TempDir;
 
     const KR_SECRET: &str = "SLICE5_SUBJECT_SECRET_VALUE_dead_beef";
@@ -4363,7 +4362,7 @@ mod subject_keyring_rewrap {
         let db = build_db(root, &old_key);
         let node_id = seed_subject(&db, "subj");
 
-        super::super::FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.store(true, Ordering::SeqCst);
+        super::super::FAIL_BEFORE_SUBJECT_KEYRING_REWRAP.set(true);
         let err = db
             .rotate_index_keys(KeyProviderConfig::File {
                 path: new_key.clone(),

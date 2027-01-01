@@ -236,7 +236,7 @@ Update docs if architecture changes:
 - ADRs for architectural decisions
 - API documentation in code
 - User guides for new features
-- Update CLAUDE.md if workflow changes
+- Update AGENTS.md if workflow changes
 
 ## Testing Requirements
 

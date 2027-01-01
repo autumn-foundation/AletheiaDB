@@ -3,7 +3,7 @@
 //!
 //! Drives the engine behind the MCP `get_node_history`, `diff_node_versions`
 //! and logical-version reads (`get_node_at_version`) -- the "how has Y
-//! changed?" pattern from CLAUDE.md's LLM-integration section. The existing
+//! changed?" pattern from AGENTS.md's LLM-integration section. The existing
 //! `bolt_temporal_reconstruction_workload.rs` profiles `get_node_at_time`;
 //! none of the harnesses profile the history/diff surface itself.
 //!
