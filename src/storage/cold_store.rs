@@ -136,14 +136,33 @@ pub trait ColdStore: sealed::Sealed + Send + Sync {
     /// The same as [`visit_node_versions`](Self::visit_node_versions).
     fn visit_edge_versions(&self, visit: &mut dyn FnMut(EdgeVersion) -> Result<()>) -> Result<()>;
 
+    /// `true` if the stored link of `version` is the one that its record gives.
+    ///
+    /// An open fills the temporal indexes from the links and does not read the
+    /// records, so a link that differs changes what a read finds. A missing link
+    /// does not match.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the link cannot be read or decoded.
+    fn node_link_matches(&self, version: &NodeVersion) -> Result<bool>;
+
+    /// Edge form of [`node_link_matches`](Self::node_link_matches).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the link cannot be read or decoded.
+    fn edge_link_matches(&self, version: &EdgeVersion) -> Result<bool>;
+
     /// Visit the link of every node version, then of every edge version. A link
     /// is a version with no properties and no provenance, so this is much faster
     /// than a visit of the versions.
     ///
     /// # Errors
     ///
-    /// Returns an error if the store cannot be read. The callbacks have then seen
-    /// the links before it.
+    /// Returns an error if the store cannot be read, or if a link is stored under
+    /// the key of another version. The callbacks have then seen the links before
+    /// it.
     fn visit_links(
         &self,
         on_node: &mut dyn FnMut(NodeVersion),
