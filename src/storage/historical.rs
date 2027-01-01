@@ -3748,8 +3748,8 @@ impl HistoricalStorage {
         }
     }
 
-    /// Rebuild the temporal adjacency index from the edge versions held in
-    /// hot storage.
+    /// Rebuild the temporal adjacency index from the edge versions of the hot
+    /// tier and those that [`Self::link_cold_history`] linked.
     ///
     /// Startup loads versions from the index snapshot and the WAL before the
     /// adjacency index is wired in, so the write path never indexed them.
@@ -3757,10 +3757,11 @@ impl HistoricalStorage {
     /// queries built on it) return nothing for any edge written before the
     /// restart.
     ///
-    /// Each hot version becomes one entry, with the intervals the version
-    /// chain holds now. An entry of the previous index (loaded from disk) is
-    /// kept only when no hot version has its `(edge, valid_from, tx_from)`:
-    /// that is a version migrated to the cold tier. Versions with an empty
+    /// Each version becomes one entry, with the intervals the version chain
+    /// holds now. The entries of the previous index, which can come from a file,
+    /// are not used: nothing checks that file against the history, so an entry
+    /// that no version backs would answer AS OF reads, and the provenance chain
+    /// would not see it. Versions with an empty
     /// valid interval (deletion tombstones) or an empty transaction interval
     /// (superseded inside their own transaction) are never visible, so they
     /// are not indexed.
@@ -3786,11 +3787,7 @@ impl HistoricalStorage {
             }
         };
 
-        // After `link_cold_history`, the exact cold versions are known. An index
-        // loaded from disk can hold older ones, so its entries are not used.
-        let cold_edges = std::mem::take(&mut self.cold_edges);
-        let linked = !cold_edges.is_empty();
-        for cold in cold_edges {
+        for cold in std::mem::take(&mut self.cold_edges) {
             let (valid, tx) = (cold.temporal.valid_time(), cold.temporal.transaction_time());
             if !self.edge_versions.contains_key(&cold.version)
                 && valid.start() < valid.end()
@@ -3804,32 +3801,6 @@ impl HistoricalStorage {
                     (valid.start(), valid.end()),
                     (tx.start(), tx.end()),
                 );
-            }
-        }
-
-        if !linked && let Some(ref previous) = self.temporal_adjacency_index {
-            let hot: std::collections::HashSet<(EdgeId, Timestamp, Timestamp)> = self
-                .edge_versions
-                .values()
-                .map(|v| {
-                    (
-                        v.edge_id,
-                        v.temporal.valid_time().start(),
-                        v.temporal.transaction_time().start(),
-                    )
-                })
-                .collect();
-            for (source, entry) in previous.entries_by_source() {
-                if !hot.contains(&(entry.edge_id, entry.valid_from, entry.tx_from)) {
-                    insert(
-                        entry.edge_id,
-                        source,
-                        entry.neighbor,
-                        entry.label,
-                        (entry.valid_from, entry.valid_to),
-                        (entry.tx_from, entry.tx_to),
-                    );
-                }
             }
         }
 

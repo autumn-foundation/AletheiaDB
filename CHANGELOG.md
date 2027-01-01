@@ -319,6 +319,13 @@ Known issues:
 - Two index saves at the same time no longer mix. A slow background save could put
   its older file over the file of a later `persist_indexes()`, and a crash then
   lost the commits between them.
+- **An `AS OF` read no longer answers from an edited file while
+  `aletheia verify` passes.** An open kept entries of
+  `temporal_adjacency/adjacency.idx` that no edge version backs. So a person who
+  could write to the data directory could add an edge to `AS OF` traversals, and
+  the provenance chain did not report it. An open now builds that index from the
+  versions. Verification also compares the links of the cold tier, from which an
+  open fills the temporal indexes, with the versions they stand for.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in

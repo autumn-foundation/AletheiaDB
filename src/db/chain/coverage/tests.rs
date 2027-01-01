@@ -28,6 +28,7 @@ fn version(id: VersionId, valid: (i64, i64), recorded: (i64, i64)) -> Facts {
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         endpoints: None,
         provenance: None,
+        link_matches: true,
     }
 }
 

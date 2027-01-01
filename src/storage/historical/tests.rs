@@ -6552,18 +6552,17 @@ fn test_snapshot_policy_observer_mixed_sequence_completes() {
 }
 
 /// Startup rebuild of the temporal adjacency index: hot versions are
-/// re-indexed with their current intervals, an entry for a version that is
-/// only in the cold tier is carried over from the loaded index, and a stale
-/// loaded entry for a hot version is replaced rather than duplicated.
+/// re-indexed with their current intervals, and no entry of the loaded index is
+/// used, neither a stale one of a hot version nor one that no version backs.
 #[test]
-fn rebuild_temporal_adjacency_keeps_cold_entries_and_replaces_hot_ones() {
+fn rebuild_temporal_adjacency_uses_versions_and_no_loaded_entry() {
     use crate::index::temporal_adjacency::{TemporalAdjacencyConfig, TemporalAdjacencyIndex};
 
     let mut storage = HistoricalStorage::new();
     let source = NodeId::new(1).unwrap();
     let target = NodeId::new(2).unwrap();
     let hot_edge = EdgeId::new(10).unwrap();
-    let cold_edge = EdgeId::new(11).unwrap();
+    let forged_edge = EdgeId::new(11).unwrap();
     let label = GLOBAL_INTERNER.intern("REL").unwrap();
     storage
         .add_edge_version(
@@ -6580,7 +6579,7 @@ fn rebuild_temporal_adjacency_keeps_cold_entries_and_replaces_hot_ones() {
         .unwrap();
 
     // The loaded index: a stale copy of the hot version (closed at 150) and
-    // an entry for a version that now lives only in the cold tier.
+    // an entry that no version backs.
     let loaded = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
     loaded
         .insert_edge(
@@ -6596,7 +6595,7 @@ fn rebuild_temporal_adjacency_keeps_cold_entries_and_replaces_hot_ones() {
         .unwrap();
     loaded
         .insert_edge(
-            cold_edge,
+            forged_edge,
             source,
             target,
             label,
@@ -6611,17 +6610,18 @@ fn rebuild_temporal_adjacency_keeps_cold_entries_and_replaces_hot_ones() {
     storage.rebuild_temporal_adjacency_from_versions();
 
     let index = storage.get_temporal_adjacency_index().unwrap();
-    assert_eq!(index.entries_by_source().len(), 2, "no duplicate hot entry");
+    assert_eq!(index.entries_by_source().len(), 1, "only the hot version");
     let far = Timestamp::from(1_000_000);
     assert_eq!(
         storage.get_outgoing_edges_at_time(source, far, Timestamp::from(200)),
         vec![hot_edge],
         "hot version is open per the version chain, not the stale file"
     );
-    assert_eq!(
-        storage.get_incoming_edges_at_time(target, far, Timestamp::from(60)),
-        vec![cold_edge],
-        "cold-only entry carried over"
+    assert!(
+        storage
+            .get_incoming_edges_at_time(target, far, Timestamp::from(60))
+            .is_empty(),
+        "an entry that no version backs is not carried over"
     );
 }
 

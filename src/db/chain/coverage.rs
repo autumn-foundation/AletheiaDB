@@ -10,6 +10,8 @@
 //!   which kind of structural version it links to (`RestatedLink`).
 //! - **Current storage** and its adjacency lists, which answer `get_node`,
 //!   listings, traversals and queries.
+//! - **The links of the cold tier** (ADR-0089). An open fills the temporal
+//!   indexes from them and does not read the versions on disk.
 //!
 //! Each is persisted in its own right, so an at-rest edit to one changes what
 //! the database answers and leaves every sealed leaf intact. Sealing a copy
@@ -41,6 +43,8 @@ struct Facts {
     label: InternedString,
     endpoints: Option<(NodeId, NodeId)>,
     provenance: Option<Arc<Provenance>>,
+    /// The cold tier's link of this version agrees with it.
+    link_matches: bool,
 }
 
 impl Facts {
@@ -186,6 +190,7 @@ impl View<'_> {
                     label: v.label,
                     endpoints: None,
                     provenance: v.provenance.clone(),
+                    link_matches: self.historical.node_link_matches(&v),
                 })
             }
             EntityKind::Edge => {
@@ -198,6 +203,7 @@ impl View<'_> {
                     label: v.label,
                     endpoints: Some((v.source, v.target)),
                     provenance: v.provenance.clone(),
+                    link_matches: self.historical.edge_link_matches(&v),
                 })
             }
         }
@@ -247,6 +253,14 @@ impl View<'_> {
                     id,
                     Some(&version),
                     "the version chain links to a version of another entity",
+                ));
+            }
+            if !version.link_matches {
+                return Err(fault(
+                    kind,
+                    id,
+                    Some(&version),
+                    "the cold tier's link differs from the version it stands for",
                 ));
             }
             cursor = version.prev;
