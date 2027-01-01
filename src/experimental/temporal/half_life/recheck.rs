@@ -124,8 +124,7 @@ pub struct RecheckSchedule {
     /// [`knowledge_half_life`](super::AletheiaDB::knowledge_half_life), a
     /// backdated correction does not end a lifespan here.
     pub stats: VolatilityStats,
-    /// Entities left out because their first versions are no longer in the hot
-    /// tier.
+    /// Entities left out because their first versions cannot be read.
     pub entities_skipped: usize,
     /// Property values, or for a property cohort entities, left out because a
     /// crypto-shred erasure means they cannot be compared.

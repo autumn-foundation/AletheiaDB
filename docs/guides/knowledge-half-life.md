@@ -365,11 +365,35 @@ for left in db.knock_ons(&query)?.items {
   manager who moved.
 - **To settle one that is still right, write its value again in an update that changes
   nothing else.**
-- It says which facts to check, not what they should be.
+
+Where the history also says what the office becomes, the entry has a `suggestion`:
+
+```rust
+use aletheiadb::experimental::temporal::half_life::SuggestionBasis;
+
+for left in db.knock_ons(&query)?.items {
+    if let Some(next) = left.suggestion {
+        // next.value: "Berlin"; next.reliability: 0.95
+        // next.basis: SuggestionBasis::Cause, the new city of Acme itself, or
+        // SuggestionBasis::Peers, what most of those who did move have now
+    }
+}
+```
+
+- Both rules are tested on the past changes. `copied` and `agreed` on each of the `pairs`
+  say how often they were right about the records that followed. A rule needs `min_share`
+  (80%) to be used, and the better one is.
+- A rule needs `min_events` changes that someone followed, and for `Peers` two or more
+  people. Until then there is no suggestion.
+- It is a guess for you to check. Nothing is written. Writing it settles the entry, also
+  if it is the value that the record has already.
+- It can carry a value from one record to another. If you erase people with crypto-shred,
+  designate the property on both labels, or a copy that you write outlives the erasure.
 
 It rebuilds the history of both labels and of the edges, also
 for one node. The rules, costs and limits are in the
-[design plan](../plans/2026-12-29-knock-ons.md).
+[design plan](../plans/2026-12-29-knock-ons.md), and those of the suggestions in
+[theirs](../plans/2026-12-31-knock-on-suggestions.md).
 
 ## Semantics & caveats
 

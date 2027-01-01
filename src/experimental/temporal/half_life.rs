@@ -168,7 +168,7 @@ pub mod recheck;
 pub mod shift;
 pub mod surprise;
 
-pub use knock_ons::{KnockOn, KnockOnPair, KnockOnQuery, KnockOns};
+pub use knock_ons::{KnockOn, KnockOnPair, KnockOnQuery, KnockOns, Suggestion, SuggestionBasis};
 pub use loose_ends::{Companion, LooseEnd, LooseEnds, LooseEndsQuery};
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
 pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
@@ -1322,8 +1322,9 @@ impl AletheiaDB {
     /// the office still on record for the people of a company that moved.
     ///
     /// Which properties follow each other across the edge is learned from the
-    /// history of both labels and of the edges. To settle a fact that is still
-    /// right, write its value again. See [`knock_ons`](mod@knock_ons) for the
+    /// history of both labels and of the edges. So is what they change to, and a
+    /// fact comes with a [`Suggestion`] where that was regular enough. To settle a
+    /// fact that is still right, write its value again. See [`knock_ons`](mod@knock_ons) for the
     /// rules and their limits.
     ///
     /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the

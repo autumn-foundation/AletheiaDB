@@ -149,8 +149,7 @@ pub struct VolatilityShift {
     pub after: ShiftPeriod,
     /// Whether the scan stopped at the entity cap.
     pub sampled: bool,
-    /// Entities left out because their first versions are no longer in the hot
-    /// tier.
+    /// Entities left out because their first versions cannot be read.
     pub entities_skipped: usize,
     /// Property values, or for a property cohort entities, left out because a
     /// crypto-shred erasure means they cannot be compared.
@@ -377,7 +376,7 @@ impl<'q> Comparer<'q> {
             sampled: self.sampled,
             entities_skipped: self.entities_skipped,
             erased: self.erased,
-            coverage: CoverageScope::hot_only(),
+            coverage: CoverageScope::all_tiers(),
         }
     }
 }

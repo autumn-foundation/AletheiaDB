@@ -17,8 +17,12 @@ use aletheiadb::AletheiaDB;
 use aletheiadb::core::PropertyMapBuilder;
 use aletheiadb::core::error::{Error, QueryError, StorageError};
 use aletheiadb::core::id::{EntityId, NodeId};
+use aletheiadb::core::property::PropertyValue;
 use aletheiadb::core::temporal::{Timestamp, time};
-use aletheiadb::experimental::temporal::half_life::{Cohort, HalfLifeOptions, StalenessThreshold};
+use aletheiadb::experimental::temporal::half_life::{
+    Cohort, CoverageScope, HalfLifeOptions, KnockOnQuery, LooseEndsQuery, NowcastQuery,
+    StalenessThreshold, VolatilityShiftQuery,
+};
 use aletheiadb::simulation::SimulatedClock;
 
 const T0: i64 = 1_600_000_000_000_000; // a fixed epoch (µs) well within valid range
@@ -34,13 +38,18 @@ fn props(city: &str) -> aletheiadb::core::property::PropertyMap {
 
 /// Create a `Person` node with a `city` property valid from `valid_from`.
 fn make_person(db: &AletheiaDB, city: &str, valid_from: i64) -> NodeId {
+    make_labelled(db, "Person", city, valid_from)
+}
+
+/// [`make_person`] with another label.
+fn make_labelled(db: &AletheiaDB, label: &str, city: &str, valid_from: i64) -> NodeId {
     use aletheiadb::api::transaction::WriteRequestOptions;
     db.create_node_with_options(
-        "Person",
+        label,
         props(city),
         WriteRequestOptions::new().with_valid_from(ts(valid_from)),
     )
-    .expect("create person")
+    .expect("create node")
 }
 
 /// Update a node's `city`, advancing `valid_from` (a world-change) or holding it
@@ -1304,4 +1313,68 @@ fn backdated_correction_does_not_end_the_current_fact() {
         )
         .expect("inventory");
     assert_eq!(page.total_matching, 0);
+}
+
+// ---- History that moved to disk ---------------------------------------------
+
+/// Every read uses the history on disk, gives the answer it gave before the
+/// history moved there, and says so.
+#[test]
+fn history_on_disk_changes_no_answer_and_is_disclosed() {
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let dir = tempfile::tempdir().expect("dir");
+    let mut config = aletheiadb::config::durable_config_for_data_dir(dir.path());
+    config.historical.enable_cold_storage_in(dir.path());
+    config.historical.auto_flush = false;
+    let db = AletheiaDB::with_unified_config(config).expect("db");
+    for n in 0..4 {
+        let company = make_labelled(&db, "Company", "Munich", T0);
+        let person = make_person(&db, "Munich", T0);
+        db.create_edge(person, company, "WORKS_AT", props("any"))
+            .expect("edge");
+        clock.jump_to(T0 + (n + 1) * DAY_US);
+        set_city(&db, company, "Berlin", T0 + (n + 1) * DAY_US);
+        if n > 0 {
+            set_city(&db, person, "Berlin", T0 + (n + 1) * DAY_US);
+        }
+        clock.jump_to(T0 + (n + 1) * DAY_US + 1);
+    }
+    clock.jump_to(T0 + 30 * DAY_US);
+
+    let options = HalfLifeOptions::new().with_min_events(1);
+    let cohort = || Cohort::NodeLabel("Person".into());
+    let read = || {
+        let mut knock_ons = KnockOnQuery::new("Company", "WORKS_AT", "Person")
+            .within(Duration::from_secs(3600))
+            .with_min_share(0.7)
+            .with_options(options.clone());
+        knock_ons.min_lift = 1.0;
+        let loose_ends = LooseEndsQuery::new(cohort()).with_options(options.clone());
+        let nowcast =
+            NowcastQuery::new(cohort(), ts(T0), ts(T0 + DAY_US)).with_options(options.clone());
+        let shift =
+            VolatilityShiftQuery::new(cohort(), ts(T0 + DAY_US)).with_options(options.clone());
+        (
+            db.knock_ons(&knock_ons).expect("knock_ons"),
+            db.loose_ends(&loose_ends).expect("loose_ends"),
+            db.nowcast(&nowcast).expect("nowcast"),
+            db.volatility_shift(&shift).expect("volatility_shift"),
+        )
+    };
+    let before = read();
+    let suggestion = before.0.items[0].suggestion.as_ref().expect("suggestion");
+    assert_eq!(suggestion.value, PropertyValue::from("Berlin"));
+
+    let moved = db.flush_history().expect("flush");
+    assert!(moved.versions_in_memory < 20, "{moved:?}");
+    let after = read();
+    assert_eq!(after, before);
+    let coverage = [
+        after.0.coverage,
+        after.1.coverage,
+        after.2.coverage,
+        after.3.coverage,
+    ];
+    assert_eq!(coverage, [CoverageScope::all_tiers(); 4]);
 }

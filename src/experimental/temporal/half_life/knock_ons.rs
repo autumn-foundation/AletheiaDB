@@ -14,7 +14,12 @@
 //! change, not the person: each change counts for one, with the part of the
 //! linked records that followed it.
 //!
-//! The rules and their limits are in `docs/plans/2026-12-29-knock-ons.md`.
+//! Where the history also says what such a record changes *to*, each of them comes
+//! with a [`Suggestion`]: the new value of the cause, or the one that the other
+//! linked records took. Both rules are tested on the past changes first.
+//!
+//! The rules and their limits are in `docs/plans/2026-12-29-knock-ons.md` and
+//! `docs/plans/2026-12-31-knock-on-suggestions.md`.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
@@ -24,7 +29,7 @@ use super::loose_ends::{
     DEFAULT_MIN_LIFT, DEFAULT_MIN_SHARE, DEFAULT_WINDOW, Record, validate_thresholds,
 };
 use super::recheck::measure;
-use super::{Cohort, CoverageScope, DEFAULT_STALENESS_LIMIT, HalfLifeOptions};
+use super::{Cohort, CoverageScope, DEFAULT_STALENESS_LIMIT, HalfLifeOptions, same_value};
 use crate::core::error::Result;
 use crate::core::history::EntityHistory;
 use crate::core::id::{EntityId, NodeId};
@@ -166,6 +171,36 @@ pub struct KnockOnPair {
     /// The same average over all moments: what `share` would be if the two were
     /// unrelated.
     pub background: f64,
+    /// Of the nodes that followed, the share that took the new value of
+    /// `changed`, averaged over the changes that anyone followed. `None` if there
+    /// are fewer than `min_events` of those.
+    pub copied: Option<f64>,
+    /// Of the nodes that followed, the share that took the value that most of the
+    /// others did, averaged over the changes that two or more followed. `None` if
+    /// there are fewer than `min_events` of those.
+    pub agreed: Option<f64>,
+}
+
+/// Where a [`Suggestion`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionBasis {
+    /// The new value of the property that changed on the cause.
+    Cause,
+    /// The value that most of the linked nodes that did follow this change took.
+    Peers,
+}
+
+/// What a fact left behind should probably say now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Suggestion {
+    /// The value. It can be the one the fact has already. Writing it settles the
+    /// knock-on either way.
+    pub value: PropertyValue,
+    /// The rule that gave it.
+    pub basis: SuggestionBasis,
+    /// How often that rule was right about the past changes:
+    /// [`KnockOnPair::copied`] or [`KnockOnPair::agreed`].
+    pub reliability: f64,
 }
 
 /// A fact that stayed as it was when a linked node changed.
@@ -189,6 +224,10 @@ pub struct KnockOn {
     /// End of the window. Overdue if in the past; until then the change may
     /// still be on its way.
     pub due_by: Timestamp,
+    /// What it should probably say, if one of the two rules was right in at least
+    /// `min_share` of the past cases and has an answer here. The better one, or
+    /// [`SuggestionBasis::Cause`] if they are equal.
+    pub suggestion: Option<Suggestion>,
 }
 
 /// The answer to a [`KnockOnQuery`].
@@ -205,8 +244,7 @@ pub struct KnockOns {
     pub pairs: Vec<KnockOnPair>,
     /// Whether a scan stopped at the entity cap.
     pub sampled: bool,
-    /// Nodes and edges left out because their first versions are no longer in
-    /// the hot tier.
+    /// Nodes and edges left out because their first versions cannot be read.
     pub entities_skipped: usize,
     /// Properties of single nodes left out because a crypto-shred erasure means
     /// their values cannot be compared.
@@ -222,6 +260,66 @@ const ROUNDING: f64 = 1e-9;
 /// `share` without the error of its sum, so that equal averages compare equal.
 fn rounded(share: f64) -> f64 {
     (share / ROUNDING).round()
+}
+
+/// A share of the linked nodes, averaged over changes.
+#[derive(Debug, Clone, Copy, Default)]
+struct Average {
+    changes: usize,
+    shares: f64,
+}
+
+impl Average {
+    /// Count one change, at which it was `part` of `whole` nodes. No nodes, no
+    /// evidence.
+    fn add(&mut self, part: usize, whole: usize) {
+        if whole > 0 {
+            self.changes += 1;
+            self.shares += part as f64 / whole as f64;
+        }
+    }
+
+    /// The average, if there are at least `min_changes`.
+    fn over(&self, min_changes: usize) -> Option<f64> {
+        (self.changes >= min_changes).then(|| self.shares / self.changes as f64)
+    }
+}
+
+/// What the past changes say about a pair.
+#[derive(Debug, Default)]
+struct Evidence {
+    followed: Average,
+    copied: Average,
+    agreed: Average,
+}
+
+/// The nodes linked to a cause when it changed that had a value for a property.
+#[derive(Debug, Default)]
+struct Linked<'a> {
+    count: usize,
+    /// What those that followed had when the window closed. `None` if they had
+    /// removed it.
+    followed: Vec<Option<&'a PropertyValue>>,
+}
+
+/// The value that more than half of `values` are, and how many that is.
+fn majority<'a>(values: &[Option<&'a PropertyValue>]) -> Option<(&'a PropertyValue, usize)> {
+    // Boyer-Moore: pair off different values, and only a majority can be left.
+    let mut left: Option<&PropertyValue> = None;
+    let mut lead = 0_usize;
+    for &value in values.iter().flatten() {
+        if lead == 0 {
+            left = Some(value);
+        }
+        if same_value(left, Some(value)) {
+            lead += 1;
+        } else {
+            lead -= 1;
+        }
+    }
+    let count = values.iter().filter(|v| same_value(**v, left)).count();
+    left.filter(|_| 2 * count > values.len())
+        .map(|v| (v, count))
 }
 
 /// When two nodes were linked, ascending and apart. A link that still stands
@@ -342,9 +440,8 @@ impl<'q> Finder<'q> {
             *changes.entry(&track.key).or_default() += track.changes.len();
         }
 
-        // Per pair: changes, and the sum of the shares that followed. Per
-        // property: time watched, and the share near a change summed over it.
-        let mut found: BTreeMap<(&str, &str), (usize, f64)> = BTreeMap::new();
+        // Per property: time watched, and the share near a change summed over it.
+        let mut found: BTreeMap<(&str, &str), Evidence> = BTreeMap::new();
         let mut moments: HashMap<&str, (f64, f64)> = HashMap::new();
         for &node in self.links.keys() {
             let Some(cause) = self.causes.get(&node) else {
@@ -362,26 +459,42 @@ impl<'q> Finder<'q> {
                     continue;
                 }
                 for &t in leader.changes.iter().take_while(|&&t| t <= full) {
-                    for (key, (had, followed)) in self.followed(node, t) {
+                    let closes = t + self.window;
+                    let new = leader.value_at(closes);
+                    for (key, linked) in self.followed(node, t, closes) {
                         let pair = found.entry((&leader.key, key)).or_default();
-                        pair.0 += 1;
-                        pair.1 += followed as f64 / had as f64;
+                        let values = &linked.followed;
+                        pair.followed.add(values.len(), linked.count);
+                        if new.is_some() {
+                            let copies = values.iter().filter(|v| same_value(**v, new));
+                            pair.copied.add(copies.count(), values.len());
+                        }
+                        if values.len() > 1 {
+                            // Asked about one node, the others vote.
+                            let right = majority(values)
+                                .map(|(_, count)| count)
+                                .filter(|count| 2 * (count - 1) > values.len() - 1);
+                            pair.agreed.add(right.unwrap_or(0), values.len());
+                        }
                     }
                 }
             }
         }
         found
             .into_iter()
-            .filter(|(_, (changes, _))| *changes >= self.query.options.min_events)
-            .filter_map(|((changed, follower), (changes, shares))| {
+            .filter_map(|((changed, follower), evidence)| {
+                let min_events = self.query.options.min_events;
+                let share = evidence.followed.over(min_events)?;
                 // Unwatched, nothing says how often it changes anyway.
                 let &(watched, near) = moments.get(follower)?;
                 Some(KnockOnPair {
                     changed: changed.to_owned(),
                     follower: follower.to_owned(),
-                    changes,
-                    share: shares / changes as f64,
+                    changes: evidence.followed.changes,
+                    share,
                     background: near / watched,
+                    copied: evidence.copied.over(min_events),
+                    agreed: evidence.agreed.over(min_events),
                 })
             })
             .filter(|p| {
@@ -391,12 +504,11 @@ impl<'q> Finder<'q> {
             .collect()
     }
 
-    /// Per property, how many nodes linked to `cause` had a value just before
-    /// `t`, and how many of those changed it within the window. A node counts if
-    /// it was watched, and stayed linked, until the window closed.
-    fn followed(&self, cause: NodeId, t: i64) -> BTreeMap<&str, (usize, usize)> {
-        let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-        let closes = t + self.window;
+    /// Per property, the nodes linked to `cause` that had a value just before `t`,
+    /// and what those that changed it from `window` before `t` to `closes` had
+    /// then. A node counts if it was watched, and stayed linked, until `closes`.
+    fn followed(&self, cause: NodeId, t: i64, closes: i64) -> BTreeMap<&str, Linked<'_>> {
+        let mut counts: BTreeMap<&str, Linked<'_>> = BTreeMap::new();
         for (_, record, spans) in self.linked(cause) {
             let stayed = spans.iter().any(|&(start, end)| start < t && closes <= end);
             if !stayed || t < record.from || record.until < closes {
@@ -404,11 +516,43 @@ impl<'q> Finder<'q> {
             }
             for track in record.tracks.iter().filter(|track| track.held_before(t)) {
                 let count = counts.entry(&track.key).or_default();
-                count.0 += 1;
-                count.1 += usize::from(track.changed_within(t.saturating_sub(self.window), closes));
+                count.count += 1;
+                if track.changed_within(t.saturating_sub(self.window), closes) {
+                    count.followed.push(track.value_at(closes));
+                }
             }
         }
         counts
+    }
+
+    /// What a fact of `pair` should say, if the cause has `new` now and the nodes
+    /// that followed have `peers`.
+    fn suggest(
+        &self,
+        pair: &KnockOnPair,
+        new: Option<&PropertyValue>,
+        peers: &[Option<&PropertyValue>],
+    ) -> Option<Suggestion> {
+        let by_cause = pair.copied.zip(new);
+        let by_peers = pair.agreed.zip(majority(peers).map(|(value, _)| value));
+        let rules = [
+            (SuggestionBasis::Cause, by_cause),
+            (SuggestionBasis::Peers, by_peers),
+        ];
+        rules
+            .into_iter()
+            .filter_map(|(basis, rule)| {
+                let (reliability, value) = rule?;
+                (reliability + ROUNDING >= self.query.min_share).then(|| Suggestion {
+                    value: value.clone(),
+                    basis,
+                    reliability,
+                })
+            })
+            .reduce(|cause, peers| {
+                let better = rounded(peers.reliability) > rounded(cause.reliability);
+                if better { peers } else { cause }
+            })
     }
 
     /// [`followed`](Self::followed) at every moment at which a change of `cause`
@@ -481,6 +625,9 @@ impl<'q> Finder<'q> {
             if leader.changes.last() != Some(&changed_at) {
                 continue;
             }
+            let closes = (changed_at + self.window).min(self.now);
+            let new_value = leader.value_at(closes);
+            let so_far = self.followed(node, changed_at, closes);
             for (affected, record, spans) in self.linked(node) {
                 // Linked before the change, and ever since.
                 if !spans
@@ -509,6 +656,8 @@ impl<'q> Finder<'q> {
                     if settled || !stronger {
                         continue;
                     }
+                    let peers = so_far.get(track.key.as_str());
+                    let peers = peers.map_or(&[][..], |linked| &linked.followed);
                     let knock_on = KnockOn {
                         node: affected,
                         property: track.key.clone(),
@@ -518,6 +667,7 @@ impl<'q> Finder<'q> {
                         changed_at: new.since,
                         share: pair.share,
                         due_by: Timestamp::new(changed_at + self.window, 0)?,
+                        suggestion: self.suggest(pair, new_value, peers),
                     };
                     found.insert((affected, &track.key), knock_on);
                 }
@@ -558,7 +708,7 @@ impl<'q> Finder<'q> {
             sampled: self.sampled,
             entities_skipped: self.entities_skipped,
             erased: self.erased,
-            coverage: CoverageScope::hot_only(),
+            coverage: CoverageScope::all_tiers(),
         })
     }
 }

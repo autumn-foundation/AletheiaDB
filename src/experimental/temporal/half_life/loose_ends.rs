@@ -228,8 +228,7 @@ pub struct LooseEnds {
     pub companions: Vec<Companion>,
     /// Whether the scan stopped at the entity cap.
     pub sampled: bool,
-    /// Entities left out because their first versions are no longer in the hot
-    /// tier.
+    /// Entities left out because their first versions cannot be read.
     pub entities_skipped: usize,
     /// Properties of single entities left out because a crypto-shred erasure
     /// means their values cannot be compared.
@@ -254,6 +253,8 @@ pub(super) struct Track {
     pub(super) key: String,
     /// When it had a value, as `(start, end]`, one run per value.
     pub(super) held: Vec<(i64, i64)>,
+    /// The value of each of those runs.
+    values: Vec<Option<PropertyValue>>,
     /// When a value was replaced or removed, ascending. The end of the entity
     /// itself is not a change.
     pub(super) changes: Vec<i64>,
@@ -265,6 +266,17 @@ impl Track {
     pub(super) fn held_before(&self, t: i64) -> bool {
         let next = self.held.partition_point(|&(_, end)| end < t);
         self.held.get(next).is_some_and(|&(start, _)| start < t)
+    }
+
+    /// The value it has at `t`, which is not after the time of the analysis.
+    pub(super) fn value_at(&self, t: i64) -> Option<&PropertyValue> {
+        let runs = self.held.partition_point(|&(start, _)| start <= t);
+        let last = runs.checked_sub(1)?;
+        let (start, end) = self.held[last];
+        // The run that still stands ends at the time of the analysis, and may have
+        // begun then.
+        let holds = t < end || t == start || (t == end && self.changes.binary_search(&t).is_err());
+        self.values[last].as_ref().filter(|_| holds)
     }
 
     /// Whether it changed in `[from, to]`.
@@ -377,8 +389,11 @@ impl Record {
                         .wallclock()
                         .saturating_add(l.observed.duration_micros)
                 };
+                let value = |l: &super::recheck::Lifespan| {
+                    history.versions[l.stated_by].properties.get(&key).cloned()
+                };
                 Track {
-                    key,
+                    values: lifespans.iter().map(value).collect(),
                     held: lifespans
                         .iter()
                         .map(|l| (l.since.wallclock(), end(l)))
@@ -394,6 +409,7 @@ impl Record {
                         recorded: last.recorded,
                         confirmed: written(s.confirmed_by),
                     }),
+                    key,
                 }
             })
             .collect();
@@ -602,7 +618,7 @@ impl<'q> Finder<'q> {
             sampled: self.sampled,
             entities_skipped: self.entities_skipped,
             erased: self.erased,
-            coverage: CoverageScope::hot_only(),
+            coverage: CoverageScope::all_tiers(),
         })
     }
 }

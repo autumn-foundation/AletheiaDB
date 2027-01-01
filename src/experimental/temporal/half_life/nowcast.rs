@@ -169,8 +169,7 @@ pub struct Nowcast {
     /// Whether the scan stopped at the entity cap. If so, every count here is
     /// too low.
     pub sampled: bool,
-    /// Entities left out because their first versions are no longer in the hot
-    /// tier.
+    /// Entities left out because their first versions cannot be read.
     pub entities_skipped: usize,
     /// Entities left out because a crypto-shred erasure means their values
     /// cannot be compared.
@@ -368,7 +367,7 @@ impl<'q> Caster<'q> {
             sampled: self.sampled,
             entities_skipped: self.entities_skipped,
             erased: self.erased,
-            coverage: CoverageScope::hot_only(),
+            coverage: CoverageScope::all_tiers(),
         })
     }
 

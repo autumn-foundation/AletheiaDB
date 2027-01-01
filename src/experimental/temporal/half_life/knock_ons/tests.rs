@@ -78,6 +78,14 @@ fn left(r: &KnockOns) -> Vec<(NodeId, &str)> {
         .collect()
 }
 
+fn suggest(value: i64, basis: SuggestionBasis, reliability: f64) -> Option<Suggestion> {
+    Some(Suggestion {
+        value: PropertyValue::Int(value),
+        basis,
+        reliability,
+    })
+}
+
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
@@ -110,6 +118,7 @@ fn an_office_that_did_not_move_with_the_company_is_listed() {
             changed_at: day(50),
             share,
             due_by: day(60),
+            suggestion: suggest(2, SuggestionBasis::Cause, 1.0),
         }
     );
     assert!(close(share, 0.8));
@@ -217,6 +226,221 @@ fn a_property_that_changes_all_the_time_does_not_follow() {
         "nobody was `seen` yet when the city changed"
     );
     assert!(close(any.pairs[1].background, 1.0));
+}
+
+// ---- the new value -----------------------------------------------------
+
+impl World {
+    /// Ten companies that move on day 50. The `n`th moves to `100 + n`, and the
+    /// offices of its people follow three days later, to `office(n, person)`.
+    fn moves<const PEOPLE: usize>(&mut self, office: impl Fn(i64, usize) -> i64) {
+        let town: Vec<_> = (0..10)
+            .map(|_| {
+                let company = self.company(0);
+                (company, [(); PEOPLE].map(|()| self.worker(0, company)))
+            })
+            .collect();
+        for (n, (company, _)) in (0..).zip(&town) {
+            self.set(*company, 50, &[("city", 100 + n)]);
+        }
+        for (n, (_, people)) in (0..).zip(&town) {
+            for (i, &person) in people.iter().enumerate() {
+                self.set(person, 53, &[("office", office(n, i))]);
+            }
+        }
+    }
+
+    /// The one entry of [`query`] about `person`.
+    fn suggestion(&self, person: NodeId) -> Option<Suggestion> {
+        let mut items = self.ask(&query()).items;
+        items.retain(|i| i.node == person);
+        assert_eq!(items.len(), 1);
+        items.remove(0).suggestion
+    }
+}
+
+#[test]
+fn a_value_that_was_copied_before_is_suggested_again() {
+    let mut w = World::new();
+    // One of five goes elsewhere each time.
+    w.moves::<5>(|n, person| if person == 4 { 7 } else { 100 + n });
+    let acme = w.company(60);
+    let ann = w.worker(60, acme);
+    w.set(acme, 100, &[("city", 555)]);
+    let r = w.ask(&query());
+    let (copied, agreed) = (r.pairs[0].copied.unwrap(), r.pairs[0].agreed.unwrap());
+    assert!(
+        close(copied, 0.8) && close(agreed, 0.8),
+        "{copied} {agreed}"
+    );
+    assert_eq!(
+        w.suggestion(ann),
+        suggest(555, SuggestionBasis::Cause, copied)
+    );
+    // Nobody is expected to follow a rule that is right less often than asked.
+    let strict = w.ask(&query().with_min_share(0.81));
+    assert_eq!(
+        (strict.total, strict.items[0].suggestion.clone()),
+        (1, None)
+    );
+
+    // Writing it settles the matter.
+    w.set(ann, 101, &[("office", 555)]);
+    assert_eq!(w.ask(&query()).total, 0);
+}
+
+#[test]
+fn what_colleagues_changed_to_is_suggested_if_they_used_to_agree() {
+    let mut w = World::new();
+    // The office is a building, never the city itself.
+    w.moves::<3>(|n, _| 900 - n);
+    let acme = w.company(60);
+    let [ann, bob, cy, dee, early] = [(); 5].map(|()| w.worker(60, acme));
+    // Eleven days before the move: no part of it.
+    w.set(early, 89, &[("office", 4)]);
+    w.set(acme, 100, &[("city", 555)]);
+    let pair = w.ask(&query()).pairs.remove(0);
+    assert_eq!((pair.copied, pair.agreed), (Some(0.0), Some(1.0)));
+    // Nobody to go by yet.
+    assert_eq!(w.suggestion(ann), None);
+    w.set(bob, 101, &[("office", 31)]);
+    assert_eq!(w.suggestion(ann), suggest(31, SuggestionBasis::Peers, 1.0));
+    // One against one, then two against one.
+    w.set(cy, 102, &[("office", 32)]);
+    assert_eq!(w.suggestion(ann), None);
+    w.set(dee, 103, &[("office", 32)]);
+    assert_eq!(w.suggestion(ann), suggest(32, SuggestionBasis::Peers, 1.0));
+    // What they had when the window closed, not what they went on to. This move
+    // is a past case itself by now, and those three did not agree.
+    for id in [bob, cy, dee] {
+        w.set(id, 150, &[("office", 77)]);
+    }
+    let agreed = 10.0 / 11.0;
+    assert_eq!(
+        w.suggestion(ann),
+        suggest(32, SuggestionBasis::Peers, agreed)
+    );
+}
+
+#[test]
+fn colleagues_who_never_agreed_are_not_followed() {
+    let mut w = World::new();
+    // Two and two: whoever is asked about, most of the others say otherwise.
+    w.moves::<4>(|n, person| 900 - n + i64::try_from(person % 2).unwrap() * 100);
+    let acme = w.company(60);
+    let [ann, bob] = [(); 2].map(|()| w.worker(60, acme));
+    w.set(acme, 100, &[("city", 555)]);
+    w.set(bob, 100, &[("office", 31)]);
+    let pair = w.ask(&query()).pairs.remove(0);
+    assert_eq!((pair.copied, pair.agreed), (Some(0.0), Some(0.0)));
+    assert_eq!(w.suggestion(ann), None);
+}
+
+#[test]
+fn the_rule_that_was_right_more_often_is_used() {
+    let mut w = World::new();
+    // Everyone goes to one place, which is the new city nine times in ten.
+    w.moves::<3>(|n, _| if n == 0 { 7 } else { 100 + n });
+    let acme = w.company(60);
+    let [ann, bob] = [(); 2].map(|()| w.worker(60, acme));
+    w.set(acme, 100, &[("city", 555)]);
+    let copied = w.ask(&query()).pairs[0].copied.unwrap();
+    assert!(close(copied, 0.9));
+    // The better rule has no answer yet.
+    assert_eq!(
+        w.suggestion(ann),
+        suggest(555, SuggestionBasis::Cause, copied)
+    );
+    w.set(bob, 101, &[("office", 31)]);
+    assert_eq!(w.suggestion(ann), suggest(31, SuggestionBasis::Peers, 1.0));
+}
+
+#[test]
+fn a_rule_needs_enough_changes_that_someone_followed() {
+    let mut w = World::new();
+    // One person each: nobody to agree with.
+    w.moves::<1>(|n, _| 100 + n);
+    let idle = w.company(60);
+    let stayed = w.worker(60, idle);
+    w.set(idle, 70, &[("city", 555)]);
+    w.at(100);
+    let r = w.ask(&query());
+    assert_eq!((r.pairs[0].changes, r.pairs[0].copied), (11, Some(1.0)));
+    assert_eq!(r.pairs[0].agreed, None);
+    assert_eq!(
+        w.suggestion(stayed),
+        suggest(555, SuggestionBasis::Cause, 1.0)
+    );
+    let eleven = query().with_options(HalfLifeOptions::new().with_min_events(11));
+    let r = w.ask(&eleven);
+    assert_eq!((r.pairs[0].changes, r.pairs[0].copied), (11, None));
+    assert_eq!((r.total, r.items[0].suggestion.clone()), (1, None));
+}
+
+/// A cause that moves twice in one window: its people end where it does.
+#[test]
+fn the_values_compared_are_those_at_the_end_of_the_window() {
+    let mut w = World::new();
+    let town: Vec<_> = (0..10)
+        .map(|_| {
+            let company = w.company(0);
+            (company, w.worker(0, company))
+        })
+        .collect();
+    for (d, city) in [(50, 2), (55, 3)] {
+        for &(company, _) in &town {
+            w.set(company, d, &[("city", city)]);
+        }
+    }
+    // On the last day of the first window.
+    for &(_, person) in &town {
+        w.set(person, 60, &[("office", 3)]);
+    }
+    w.at(65);
+    let pair = w.ask(&query()).pairs.remove(0);
+    assert_eq!((pair.changes, pair.copied), (20, Some(1.0)));
+}
+
+/// The company has no city any more, so there is none to copy.
+#[test]
+fn a_removed_value_is_neither_copied_nor_agreed_on() {
+    let mut w = World::new();
+    let town: Vec<_> = (0..10)
+        .map(|_| {
+            let company = w.company(0);
+            (company, [(); 3].map(|()| w.worker(0, company)))
+        })
+        .collect();
+    for &(company, _) in &town {
+        w.at(50);
+        w.db.remove_node_property(company, "city").unwrap();
+    }
+    // On the last day of the window.
+    for person in town.iter().flat_map(|(_, people)| people) {
+        w.at(60);
+        w.db.remove_node_property(*person, "office").unwrap();
+    }
+    w.at(100);
+    let pair = w.ask(&query()).pairs.remove(0);
+    assert_eq!(pair.changes, 10);
+    assert_eq!((pair.copied, pair.agreed), (None, Some(0.0)));
+}
+
+#[test]
+fn a_majority_is_more_than_half() {
+    let values = [1, 2, 3].map(PropertyValue::Int);
+    let [a, b, c] = [0, 1, 2].map(|i| Some(&values[i]));
+    let found = |of: &[Option<&PropertyValue>]| majority(of).map(|(v, n)| (v.clone(), n));
+    let is = |n: i64, count| Some((PropertyValue::Int(n), count));
+    assert_eq!(found(&[]), None);
+    assert_eq!(found(&[None]), None);
+    assert_eq!(found(&[a]), is(1, 1));
+    assert_eq!(found(&[a, b]), None);
+    assert_eq!(found(&[a, None]), None);
+    assert_eq!(found(&[a, None, a]), is(1, 2));
+    assert_eq!(found(&[a, b, c, b, b]), is(2, 3));
+    assert_eq!(found(&[a, b, c, b]), None);
+    assert_eq!(found(&[a, a, b, b, c]), None);
 }
 
 // ---- the edge ----------------------------------------------------------
@@ -613,6 +837,25 @@ proptest! {
                 .collect();
             // (changes, shares) per pair and (days, shares) per property.
             let mut counts: BTreeMap<(usize, usize), (usize, f64)> = BTreeMap::new();
+            // The same per rule: the new value of the cause, that of the others.
+            let mut rules: BTreeMap<(usize, usize, usize), (usize, f64)> = BTreeMap::new();
+            // What those that followed the change of `a` on day `t` had in the end.
+            let took = |a: usize, f: usize, t: i64| -> Vec<Option<i64>> {
+                let closes = (t + window).min(today);
+                (2..5)
+                    .filter(|&b| models[b].value(f, t - 1).is_some())
+                    .filter(|&b| {
+                        let last = (closes - 1).max(t - 1);
+                        edges.get(&(a, b)).is_some_and(|e| linked(e, t - 1..=last))
+                    })
+                    .filter(|&b| changes[b][f].iter().any(|&c| t - window <= c && c <= closes))
+                    .map(|b| models[b].value(f, closes))
+                    .collect()
+            };
+            let most = |of: &[Option<i64>]| {
+                let count = |v| of.iter().filter(|&&o| o == v).count();
+                of.iter().copied().find(|&v| 2 * count(v) > of.len()).flatten()
+            };
             let mut moments = [(0.0, 0.0); 3];
             for a in 0..2 {
                 let links = |b: usize| edges.get(&(a, b));
@@ -647,6 +890,26 @@ proptest! {
                                 c.0 += 1;
                                 c.1 += share;
                             }
+                            let took = took(a, f, t);
+                            let city = models[a].value(l, t + window);
+                            let mut score = |rule, right: usize| {
+                                let r = rules.entry((l, f, rule)).or_default();
+                                r.0 += 1;
+                                r.1 += right as f64 / took.len() as f64;
+                            };
+                            // A backfill can leave a gap: a value removed, not replaced.
+                            // Nothing to copy, and nobody is right about it.
+                            if !took.is_empty() && city.is_some() {
+                                score(0, took.iter().filter(|&&v| v == city).count());
+                            }
+                            if took.len() > 1 {
+                                let right = (0..took.len()).filter(|&i| {
+                                    let mut others = took.clone();
+                                    let own = others.remove(i);
+                                    own.is_some() && most(&others) == own
+                                });
+                                score(1, right.count());
+                            }
                         }
                     }
                 }
@@ -664,15 +927,20 @@ proptest! {
                 prop_assert_eq!((got.changed.as_str(), got.follower.as_str()), (KEYS[l], KEYS[f]));
                 prop_assert_eq!(got.changes, want.0);
                 prop_assert!(close(got.share, want.1) && close(got.background, want.2));
+                for (rule, got) in [got.copied, got.agreed].into_iter().enumerate() {
+                    let want = rules.get(&(l, f, rule)).map(|(n, shares)| shares / *n as f64);
+                    prop_assert_eq!(got.is_some(), want.is_some());
+                    prop_assert!(got.zip(want).is_none_or(|(g, w)| close(g, w)));
+                }
             }
 
             let mut open = Vec::new();
             for b in 2..5 {
                 for f in 0..3 {
-                    // The day of the latest change with the largest share.
-                    let mut best: Option<(f64, i64)> = None;
-                    for (&(l, _), &(_, share, _)) in want.iter().filter(|(p, _)| p.1 == f) {
-                        for a in 0..2 {
+                    // The latest change with the largest share, by node if equal.
+                    let mut best: Option<(f64, i64, usize, Option<i64>)> = None;
+                    for a in 0..2 {
+                        for (&(l, _), &(_, share, _)) in want.iter().filter(|(p, _)| p.1 == f) {
                             let Some(&t) = changes[a][l].last() else { continue };
                             let stated = models[b].timeline[f].range(..=today).next_back();
                             let left = models[a].value(l, t).is_some()
@@ -680,23 +948,39 @@ proptest! {
                                 && models[b].value(f, t - 1).is_some()
                                 && changes[b][f].iter().all(|&c| c < t - window)
                                 && stated.is_some_and(|(_, v)| v.2 <= models[a].timeline[l][&t].1);
-                            let stronger = best.is_none_or(|(s, at)| {
+                            let stronger = best.is_none_or(|(s, at, ..)| {
                                 share > s + 1e-9 || (close(share, s) && t > at)
                             });
                             if left && stronger {
-                                best = Some((share, t));
+                                let right = |rule| {
+                                    let r = rules.get(&(l, f, rule));
+                                    r.map(|(n, shares)| shares / *n as f64).filter(|r| r + 1e-9 >= 0.5)
+                                };
+                                let by_cause = right(0).zip(models[a].value(l, t));
+                                let by_peers = right(1).zip(most(&took(a, f, t)));
+                                let suggested = match (by_cause, by_peers) {
+                                    (Some(c), Some(p)) => Some(if p.0 > c.0 + 1e-9 { p } else { c }),
+                                    (c, p) => c.or(p),
+                                };
+                                best = Some((share, t, a, suggested.map(|s| s.1)));
                             }
                         }
                     }
-                    if let Some((_, t)) = best {
-                        open.push((models[b].id, KEYS[f], day(t)));
+                    if let Some((_, t, a, suggested)) = best {
+                        open.push((models[b].id, KEYS[f], day(t), models[a].id, suggested));
                     }
                 }
             }
             let mut got: Vec<_> = answer
                 .items
                 .iter()
-                .map(|i| (i.node, i.property.as_str(), i.changed_at))
+                .map(|i| {
+                    let value = i.suggestion.as_ref().map(|s| match s.value {
+                        PropertyValue::Int(v) => v,
+                        _ => i64::MIN,
+                    });
+                    (i.node, i.property.as_str(), i.changed_at, i.cause, value)
+                })
                 .collect();
             got.sort_unstable();
             prop_assert_eq!(got, open);

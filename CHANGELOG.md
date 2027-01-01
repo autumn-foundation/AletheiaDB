@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   72% to 74% fewer instructions.
 ### Added
 
+- Knock-ons suggest the new value (experimental, `semantic-temporal`). `KnockOn` has a
+  `suggestion`: the new value of the node that changed, or the value that most of the
+  other linked nodes took. Each rule is tested on the past changes first, and
+  `KnockOnPair` reports how often it was right (`copied`, `agreed`).
 - Surprising changes (experimental, `semantic-temporal`):
   `AletheiaDB::surprising_changes(&SurpriseQuery)` answers "what changed while I
   was away that I should not just believe?". It lists the values that were replaced
@@ -36,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `knock_ons`, `loose_ends`, `nowcast` and `volatility_shift` report that they read
+  history on disk (`coverage.cold_migrated_included`). They do so since 0.7.0, and still
+  said that they did not.
 - The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
   systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
   glibc 2.43. The Docker image, the crate and the Python wheels do not have this
