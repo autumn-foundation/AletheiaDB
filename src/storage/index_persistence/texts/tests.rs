@@ -48,6 +48,30 @@ fn a_table_from_a_file_keeps_its_ids_and_can_grow() {
     assert_eq!(text_of(&texts, c), Some(&text("c")));
 }
 
+proptest::proptest! {
+    /// A table gives each text the position of its first occurrence, as a search
+    /// of the whole list does.
+    #[test]
+    fn a_table_agrees_with_a_search_of_the_list(
+        file in proptest::collection::vec("[ab]{0,4}", 0..40),
+        asked in proptest::collection::vec("[abc]{0,4}", 0..200),
+    ) {
+        let mut expected: Vec<Arc<str>> = file.iter().map(|s| text(s)).collect();
+        let mut table = TextTable::from_file(expected.clone());
+        for asked in asked {
+            let asked = text(&asked);
+            let position = expected.iter().position(|known| *known == asked);
+            let position = position.unwrap_or_else(|| {
+                expected.push(Arc::clone(&asked));
+                expected.len() - 1
+            });
+            proptest::prop_assert_eq!(table.id_of(&asked).unwrap(), text_id(position).unwrap());
+            proptest::prop_assert_eq!(table.len(), expected.len());
+        }
+        proptest::prop_assert_eq!(table.into_file(), expected);
+    }
+}
+
 #[test]
 fn a_table_has_no_place_for_the_id_that_means_no_string() {
     assert_eq!(text_id(TEXT_BIT as usize - 2).unwrap(), u32::MAX - 1);
