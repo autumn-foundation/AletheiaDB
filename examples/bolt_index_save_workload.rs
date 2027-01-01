@@ -41,18 +41,19 @@
 //! | save  | DHAT blocks | 632,258 | 457,498 |
 //! | save  | DHAT bytes | 307,383,345 | 293,957,145 |
 //!
-//! Recorded on trunk `12340a1`, before the text table of a file
-//! (`src/storage/index_persistence/texts.rs`) hashes each text once. `id_of` is
-//! 197,251,296 `Ir`, 25.6% of the save phase. The digest with 20,000 facts and 3
-//! rounds is `a59fec1661235001`.
+//! Recorded on trunk `12340a1`, and after the text table of a file
+//! (`src/storage/index_persistence/texts.rs`) hashes each text once. The digest
+//! with 20,000 facts and 3 rounds is `a59fec1661235001` for both. `Ir` differs by
+//! up to 0.7% between two runs of one build.
 //!
-//! | Phase | Counter | Before |
-//! |-------|---------|-------:|
-//! | save  | callgrind `Ir` | 771,352,229 |
-//! | save, 20,000 facts, 3 rounds | callgrind `Ir` | 1,068,085,106 |
-//! | save, `BOLT_INCREMENTAL=1` | callgrind `Ir` | 57,906,238 |
-//! | save  | DHAT blocks | 457,561 |
-//! | save  | DHAT bytes | 292,779,251 |
+//! | Phase | Counter | Before | After |
+//! |-------|---------|-------:|------:|
+//! | save  | callgrind `Ir` | 771,352,229 | 677,421,445 |
+//! | save, in `TextTable::id_of` | callgrind `Ir` | 197,251,296 | 105,326,924 |
+//! | save, 20,000 facts, 3 rounds | callgrind `Ir` | 1,068,085,106 | 943,433,402 |
+//! | save, `BOLT_INCREMENTAL=1` | callgrind `Ir` | 57,906,238 | 58,012,815 |
+//! | save  | DHAT blocks | 457,561 | 457,558 |
+//! | save  | DHAT bytes | 292,779,251 | 289,289,271 |
 
 use aletheiadb::config::durable_config_for_data_dir;
 use aletheiadb::prelude::*;

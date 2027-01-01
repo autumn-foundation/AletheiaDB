@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A full index save runs about 12% fewer instructions on a database whose
+  properties have much text. It hashed each text up to three times to store it
+  once. The files do not change.
+
 ### Fixed
 
 - The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other

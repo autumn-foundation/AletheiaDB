@@ -48,6 +48,21 @@ fn a_table_from_a_file_keeps_its_ids_and_can_grow() {
     assert_eq!(text_of(&texts, c), Some(&text("c")));
 }
 
+#[test]
+fn texts_with_one_hash_keep_their_own_ids() {
+    let mut table = TextTable::default();
+    // The second text goes past the last hash, to 0. The fourth text has the
+    // hash where the second one is.
+    let asked = [(u64::MAX, "a"), (u64::MAX, "b"), (u64::MAX, "c"), (0, "d")];
+    for _ in 0..2 {
+        for (position, (hash, asked)) in asked.iter().enumerate() {
+            let id = table.id_with_hash(*hash, &text(asked)).unwrap();
+            assert_eq!(text_position(id), Some(position), "{asked}");
+        }
+    }
+    assert_eq!(table.into_file(), asked.map(|(_, asked)| text(asked)));
+}
+
 proptest::proptest! {
     /// A table gives each text the position of its first occurrence, as a search
     /// of the whole list does.
