@@ -2,7 +2,7 @@
 //! for instruction-count profiling.
 //!
 //! `apply_batch` is the documented shape an LLM agent uses to build a
-//! subgraph in one call instead of N single-op calls (CLAUDE.md: "an LLM
+//! subgraph in one call instead of N single-op calls (AGENTS.md: "an LLM
 //! builds an entity-with-relationships subgraph in ONE call instead of N
 //! calls with N-1 possible partially-committed states"). No existing
 //! benchmark exercises it: `benches/` has no `apply_batch`/`mcp` entry, and

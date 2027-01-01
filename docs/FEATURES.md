@@ -2,7 +2,7 @@
 
 This file holds the feature notes that used to live in `CLAUDE.md`. Each
 feature also has a guide under `docs/guides/`; the guide is the full
-reference. `CLAUDE.md` keeps the rules a contributor must follow.
+reference. `AGENTS.md` keeps the rules a contributor must follow.
 
 ## Major Features
 

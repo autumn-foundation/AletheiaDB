@@ -3,7 +3,7 @@
 //! (`src/api/transaction/write/constraint.rs::check_constraints` +
 //! `src/core/constraint::ConstraintRegistry::reserve_for_transaction`) when
 //! **no unique constraint has ever been declared** -- the common/default
-//! case: `enable_unique_constraint` is opt-in (CLAUDE.md), so most databases
+//! case: `enable_unique_constraint` is opt-in (AGENTS.md), so most databases
 //! never call it.
 //!
 //! `check_constraints` runs unconditionally on every `WriteTransaction`

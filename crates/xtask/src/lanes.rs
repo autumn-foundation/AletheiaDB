@@ -23,7 +23,7 @@ pub const COVERAGE_THRESHOLD: u32 = 88;
 pub const LCOV_PATH: &str = "lcov.info";
 
 /// Feature sets that must each compile alone. Every `semantic-*` feature is
-/// here (CLAUDE.md), and so is every serde-enabling feature (Issue #3390).
+/// here (AGENTS.md), and so is every serde-enabling feature (Issue #3390).
 /// Each entry is `(label, cargo check arguments)`.
 pub const FEATURE_CHECKS: &[(&str, &[&str])] = &[
     ("no-default-features", &["--no-default-features", "--tests"]),

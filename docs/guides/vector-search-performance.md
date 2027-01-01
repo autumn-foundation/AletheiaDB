@@ -347,7 +347,7 @@ cargo build --release --features tracy
 ./target/release/your-app
 ```
 
-See [CLAUDE.md](../../CLAUDE.md#tracy-profiler) for Tracy setup.
+See [DEVELOPMENT_WORKFLOW.md](../DEVELOPMENT_WORKFLOW.md#tracy-profiler) for Tracy setup.
 
 ## Configuration Recipes
 

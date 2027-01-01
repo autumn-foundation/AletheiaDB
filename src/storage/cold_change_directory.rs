@@ -32,7 +32,7 @@
 //!   forces any query whose window could touch an evicted region to degrade to the full cold scan.
 //!   Correctness never depends on the directory being complete — or even present.
 //! - Its `RwLock` is a **leaf**: it is only ever acquired after the `historical` lock is released,
-//!   and it never calls back into `historical` / `wal` / `current_timestamp` (see the CLAUDE.md
+//!   and it never calls back into `historical` / `wal` / `current_timestamp` (see the AGENTS.md
 //!   lock order). No redb I/O is performed while it is held.
 
 use crate::core::changefeed::ChangeCursor;

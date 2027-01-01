@@ -2236,7 +2236,7 @@ impl RedbColdStorage {
                     // change.
                     // `Rekey` owns a freshly decrypted buffer; `WrapPlaintext` (enable)
                     // encrypts the bare value in place with no extra allocation (the
-                    // bare value already IS the plaintext — CLAUDE.md "avoid
+                    // bare value already IS the plaintext — AGENTS.md "avoid
                     // allocations": no per-value clone on the enable path).
                     let decrypted;
                     let compressed: &[u8] = match source_mode {

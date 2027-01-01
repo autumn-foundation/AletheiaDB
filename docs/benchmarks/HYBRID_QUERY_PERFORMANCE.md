@@ -45,7 +45,7 @@ including traverse_and_rank, temporal vector search, and composition patterns.
 
 ### Anchor+Delta Efficiency
 
-- **Target**: <10ms reconstruction (from CLAUDE.md)
+- **Target**: <10ms reconstruction (from AGENTS.md)
 - **Actual** (100 snapshots deep): TBD ms
 - **Status**: [PASS/FAIL]
 
@@ -85,11 +85,11 @@ including traverse_and_rank, temporal vector search, and composition patterns.
 
 3. Extract key metrics and update this document
 
-4. Compare against performance targets in `CLAUDE.md`
+4. Compare against performance targets in `AGENTS.md`
 
 ## Performance Targets
 
-From `CLAUDE.md`:
+From `AGENTS.md`:
 - Current-state single-hop: <1µs
 - Current-state 3-hop: <100µs
 - Time-travel reconstruction: <10ms
