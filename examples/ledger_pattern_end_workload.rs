@@ -37,6 +37,13 @@
 //!   workload patterns through the shared planner. `RETURN` names the last node
 //!   there, because Cypher plans other patterns with its own matcher.
 //!
+//! `LEDGER_LANG=cypher` (needs `--features cypher`) sends the same statements to
+//! [`AletheiaDB::execute_cypher`]. All workload statements name two variables or
+//! more, so Cypher answers them with its own matcher
+//! (`src/cypher/multi_pattern.rs`), not with the plans above. That matcher
+//! refuses some statements of `dump` (depth ranges, `AS OF`, one namespace): the
+//! digest then holds the refusal.
+//!
 //! ```text
 //! cargo build --profile bench --features cypher --example ledger_pattern_end_workload
 //! LEDGER_MODE=verify target/release/examples/ledger_pattern_end_workload
@@ -49,7 +56,8 @@
 //! `LEDGER_ONLY` (`0`..`5` runs one statement; `6` to `8`, outside the mix, are
 //! the worst cases: the largest employer, the most common sector, and a walk that
 //! gives up).
-//! Baselines and results: `docs/performance/ledger/pattern-end.md`.
+//! Baselines and results: `docs/performance/ledger/pattern-end.md` (AQL) and
+//! `docs/performance/ledger/cypher-pattern-end.md` (Cypher).
 
 use std::collections::BTreeSet;
 
@@ -244,6 +252,34 @@ fn build_fixture(node_count: usize) -> Fixture {
         past,
         _dir: dir,
     }
+}
+
+/// Whether `LEDGER_LANG` asks for Cypher.
+fn use_cypher() -> bool {
+    std::env::var("LEDGER_LANG").is_ok_and(|lang| lang == "cypher")
+}
+
+/// Run one statement in the language of `LEDGER_LANG`.
+fn execute(
+    db: &AletheiaDB,
+    cypher: bool,
+    statement: &str,
+    scope: Option<&NamespaceScope>,
+) -> aletheiadb::Result<Vec<QueryRow>> {
+    #[cfg(feature = "cypher")]
+    if cypher {
+        return match scope {
+            None => db.execute_cypher(statement),
+            Some(scope) => db.execute_cypher_scoped(statement, scope.clone()),
+        }
+        .and_then(|rows| rows.collect_all());
+    }
+    assert!(!cypher, "LEDGER_LANG=cypher needs --features cypher");
+    match scope {
+        None => db.execute_aql(statement),
+        Some(scope) => db.execute_aql_scoped(statement, scope.clone()),
+    }
+    .and_then(|rows| rows.collect_all())
 }
 
 /// A company that exists, spread over the whole size range.
@@ -461,15 +497,12 @@ fn pair_statement(statement: &str) -> String {
 }
 
 fn verify(fx: &Fixture) {
+    let cypher = use_cypher();
     let (mut checked, mut mismatched, mut rows_total) = (0, 0, 0);
     for probe in 0..12 {
         let want = oracle(fx, probe);
         for (q, want) in statements(probe, fx.ids.len()).iter().zip(&want) {
-            let rows = fx
-                .db
-                .execute_aql(&pair_statement(q))
-                .and_then(|r| r.collect_all())
-                .expect("execute_aql");
+            let rows = execute(&fx.db, cypher, &pair_statement(q), None).expect("execute");
             let mut got: Vec<(u64, u64)> = rows
                 .iter()
                 .map(|row| {
@@ -483,7 +516,7 @@ fn verify(fx: &Fixture) {
             rows_total += want.len();
             if &got != want {
                 mismatched += 1;
-                println!("MISMATCH {q}\n  aql={} oracle={}", got.len(), want.len());
+                println!("MISMATCH {q}\n  query={} oracle={}", got.len(), want.len());
             }
         }
     }
@@ -517,6 +550,7 @@ fn row_line(r: &QueryRow) -> String {
 fn dump(fx: &Fixture) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
+    let cypher = use_cypher();
     let (mut statements_run, mut rows_total, mut errors) = (0_usize, 0_usize, 0_usize);
     let mut past_rows = 0_usize;
     let agent = Namespace::new(AGENT_NS).expect("ns");
@@ -539,11 +573,7 @@ fn dump(fx: &Fixture) {
                     } else {
                         q.clone()
                     };
-                    let res = match scope {
-                        None => fx.db.execute_aql(&text),
-                        Some(s) => fx.db.execute_aql_scoped(&text, s.clone()),
-                    }
-                    .and_then(|r| r.collect_all());
+                    let res = execute(&fx.db, cypher, &text, scope.as_ref());
                     let mut lines: Vec<String> = match res {
                         Ok(rows) => rows.iter().map(row_line).collect(),
                         Err(e) => {
@@ -609,17 +639,14 @@ fn run_queries(
     iters: usize,
     only: Option<usize>,
 ) -> [usize; 9] {
+    let cypher = use_cypher();
     let mut rows = [0; 9];
     for i in 0..iters {
         for (k, q) in statements(i, node_count).iter().enumerate() {
             if only.map_or(k >= MIX, |o| o != k) {
                 continue;
             }
-            rows[k] += db
-                .execute_aql(q)
-                .and_then(|r| r.collect_all())
-                .expect("execute_aql")
-                .len();
+            rows[k] += execute(db, cypher, q, None).expect("execute").len();
         }
     }
     rows

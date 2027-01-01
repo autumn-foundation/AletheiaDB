@@ -1,6 +1,6 @@
 //! Uniqueness constraint write-path benchmarks (Issue #3218).
 //!
-//! Performance target (CLAUDE.md §current-state queries):
+//! Performance target (AGENTS.md §current-state queries):
 //! - Constrained `create_node` must stay within 1µs overhead vs. unconstrained.
 
 mod common;

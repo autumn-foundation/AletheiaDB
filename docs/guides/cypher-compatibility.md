@@ -22,7 +22,7 @@ never silently answers an unsupported query with wrong data — with the pending
 exceptions explicitly called out in [§4](#4-pending--tracked-but-not-yet-on-trunk).
 
 For the prose companion see the "Cypher Query Language → Supported Syntax"
-section of the top-level [`CLAUDE.md`](../../CLAUDE.md).
+section of [`FEATURES.md`](../FEATURES.md#cypher-query-language).
 
 ---
 

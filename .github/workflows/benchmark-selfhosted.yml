@@ -133,7 +133,7 @@ jobs:
   # Criterion micro-benchmarks on real hardware. Independent of `ldbc`
   # (needs: []). Curated subset — the FULL `cargo bench` across every bench
   # target is minutes-to-tens-of-minutes; this set covers the four performance
-  # axes the project's targets are stated against (see CLAUDE.md "Mandatory
+  # axes the project's targets are stated against (see AGENTS.md "Mandatory
   # Benchmarks"): the performance-target harness, current-state single-hop
   # traversal, temporal reconstruction, vector k-NN, and recovery. A full run
   # is still available manually via `cargo bench` / `just criterion`.

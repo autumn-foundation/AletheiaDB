@@ -31,7 +31,7 @@
 //! runs the hooks — so it acquires **no new** synchronization primitive, never
 //! calls back into `wal` / `current_timestamp` / the adjacency indexes, and can
 //! only ever *reduce* the work done under the lock (a `Skip` decision avoids the
-//! hook run altogether). The lock-order contract in `CLAUDE.md` and the #3525
+//! hook run altogether). The lock-order contract in `AGENTS.md` and the #3525
 //! bounded-hook-execution guarantees are therefore fully preserved.
 
 use crate::core::version::FastHashMap;

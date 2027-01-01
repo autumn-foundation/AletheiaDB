@@ -251,6 +251,9 @@ fn ask_all(w: &World, options: &HalfLifeOptions) -> Vec<Result<String>> {
     let recheck = RecheckQuery::new(person()).with_options(options.clone());
     let nowcast = NowcastQuery::new(person(), day(0), day(5)).with_options(options.clone());
     let shift = VolatilityShiftQuery::new(person(), day(4)).with_options(options.clone());
+    let surprise = SurpriseQuery::new(person(), day(12))
+        .with_max_chance(0.5)
+        .with_options(options.clone());
     let loose = LooseEndsQuery::new(person())
         .within(days(2))
         .with_min_share(0.2)
@@ -269,6 +272,7 @@ fn ask_all(w: &World, options: &HalfLifeOptions) -> Vec<Result<String>> {
         db.recheck_schedule(&recheck).map(|r| format!("{r:?}")),
         db.nowcast(&nowcast).map(|r| format!("{r:?}")),
         db.volatility_shift(&shift).map(|r| format!("{r:?}")),
+        db.surprising_changes(&surprise).map(|r| format!("{r:?}")),
         db.loose_ends(&loose).map(|r| format!("{r:?}")),
         db.knock_ons(&knock).map(|r| format!("{r:?}")),
     ]

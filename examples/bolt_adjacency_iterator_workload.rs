@@ -1,6 +1,6 @@
 //! Deterministic multi-hop graph-traversal workload for instruction-count
 //! profiling of the `AletheiaDB::query().start(..).traverse(label)` path
-//! (`src/query/builder.rs`) — the API `docs/ARCHITECTURE.md`/`CLAUDE.md`
+//! (`src/query/builder.rs`) — the API `docs/ARCHITECTURE.md`/`AGENTS.md`
 //! document for bi-temporal graph traversal (`db.query().as_of(..).start(id)
 //! .traverse("KNOWS").execute(&db)`), and the same physical operator the MCP
 //! `traverse` tool drives.

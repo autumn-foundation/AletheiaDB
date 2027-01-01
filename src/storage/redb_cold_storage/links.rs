@@ -103,7 +103,8 @@ impl RedbColdStorage {
     ///
     /// # Errors
     ///
-    /// Returns an error if a table cannot be read or a link cannot be decoded.
+    /// Returns an error if a table cannot be read, or a link cannot be decoded
+    /// or is stored under the id of another version.
     /// The callbacks have then seen the links before it.
     pub(crate) fn for_each_link(
         &self,
@@ -116,6 +117,46 @@ impl RedbColdStorage {
         self.visit_links(on_edge)
     }
 
+    /// `true` if the stored link of `version` is the one that its record gives.
+    ///
+    /// An open fills the temporal indexes from the links and does not read the
+    /// records, so a link that differs changes what a read finds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the link cannot be read or decoded.
+    pub(crate) fn node_link_matches(&self, version: &NodeVersion) -> Result<bool> {
+        self.link_matches(version)
+    }
+
+    /// Edge form of [`node_link_matches`](Self::node_link_matches).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the link cannot be read or decoded.
+    pub(crate) fn edge_link_matches(&self, version: &EdgeVersion) -> Result<bool> {
+        self.link_matches(version)
+    }
+
+    fn link_matches<V: ColdRecord>(&self, version: &V) -> Result<bool> {
+        let read_txn = self
+            .db
+            .begin_read()
+            .map_err(map_transaction_error("Failed to begin read transaction"))?;
+        let links = read_txn
+            .open_table(V::LINKS)
+            .map_err(map_table_error("Failed to open version links"))?;
+        let stored = links
+            .get(version.version_id().as_u64())
+            .map_err(map_storage_error("Failed to read version links"))?;
+        let Some(stored) = stored else {
+            return Ok(false);
+        };
+        let link = V::decode(&self.decrypt_if_needed(stored.value())?)?;
+        // The encoding has every field of a link.
+        Ok(link.encode() == version.to_link().encode())
+    }
+
     fn visit_links<V: ColdRecord>(&self, mut visit: impl FnMut(V)) -> Result<()> {
         let read_txn = self
             .db
@@ -126,8 +167,19 @@ impl RedbColdStorage {
             .map_err(map_table_error("Failed to open version links"))?;
         let failed = || map_storage_error("Failed to read version links");
         for entry in links.iter().map_err(failed())? {
-            let (_id, stored) = entry.map_err(failed())?;
-            visit(V::decode(&self.decrypt_if_needed(stored.value())?)?);
+            let (id, stored) = entry.map_err(failed())?;
+            let link = V::decode(&self.decrypt_if_needed(stored.value())?)?;
+            // Else it could stand in for the link of another version, which
+            // `link_matches` reads by its key.
+            if link.version_id().as_u64() != id.value() {
+                return Err(StorageError::corruption(format!(
+                    "The version link {} is stored under the id {}",
+                    link.version_id().as_u64(),
+                    id.value()
+                ))
+                .into());
+            }
+            visit(link);
         }
         Ok(())
     }

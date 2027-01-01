@@ -19,7 +19,7 @@ fn test_new_creates_empty_index() {
 ///
 /// The guard is held on a *separate* thread from the compaction. Taking a
 /// shard guard and then the compaction lock on one thread is the deadlock
-/// hazard documented in CLAUDE.md, because compaction's retire pass needs
+/// hazard documented in AGENTS.md, because compaction's retire pass needs
 /// the same shard.
 #[test]
 fn tombstones_are_not_retired_while_a_reader_holds_the_retired_csr() {

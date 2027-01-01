@@ -10,7 +10,7 @@ use aletheiadb::{AletheiaDB, NamespaceScope, NodeId};
 use proptest::prelude::*;
 
 #[derive(Debug, Clone)]
-struct Graph {
+pub(crate) struct Graph {
     /// Label and `v` of each node. `None` is a node without the property.
     nodes: Vec<(bool, Option<PropertyValue>)>,
     /// Source, target, and which of two types.
@@ -19,7 +19,7 @@ struct Graph {
     deleted: Vec<usize>,
 }
 
-fn graph() -> impl Strategy<Value = Graph> {
+pub(crate) fn graph() -> impl Strategy<Value = Graph> {
     let value = prop_oneof![
         1 => Just(None),
         6 => (0i64..4).prop_map(|i| Some(PropertyValue::Int(i))),
@@ -41,7 +41,7 @@ fn graph() -> impl Strategy<Value = Graph> {
     })
 }
 
-fn props(value: Option<&PropertyValue>, group: usize) -> PropertyMap {
+pub(crate) fn props(value: Option<&PropertyValue>, group: usize) -> PropertyMap {
     let mut props = PropertyMapBuilder::new().insert("g", (group % 3) as i64);
     if let Some(value) = value {
         props = props.insert("v", value.clone());
@@ -49,7 +49,7 @@ fn props(value: Option<&PropertyValue>, group: usize) -> PropertyMap {
     props.build()
 }
 
-fn build(graph: &Graph) -> AletheiaDB {
+pub(crate) fn build(graph: &Graph) -> AletheiaDB {
     let db = AletheiaDB::new().expect("db");
     let ids: Vec<NodeId> = graph
         .nodes
@@ -138,7 +138,7 @@ fn queries(limit: usize) -> Vec<String> {
 }
 
 /// The entity with its properties in a fixed order.
-fn entity_text(entity: &EntityResult) -> String {
+pub(crate) fn entity_text(entity: &EntityResult) -> String {
     let EntityResult::Node(node) = entity else {
         return format!("{entity:?}");
     };
@@ -201,7 +201,7 @@ proptest! {
 }
 
 /// Eight people work at each of 25 companies.
-fn employers() -> (AletheiaDB, Vec<NodeId>) {
+pub(crate) fn employers() -> (AletheiaDB, Vec<NodeId>) {
     let db = AletheiaDB::new().expect("db");
     let companies: Vec<NodeId> = (0..25_i64)
         .map(|v| db.create_node("C", props(Some(&v.into()), 0)).expect("C"))

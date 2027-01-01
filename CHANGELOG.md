@@ -14,6 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for each store. A read of a version near the last one does not check, decrypt
   and decompress the same block again. A checkout of an old revision executes
   72% to 74% fewer instructions.
+### Added
+
+- Surprising changes (experimental, `semantic-temporal`):
+  `AletheiaDB::surprising_changes(&SurpriseQuery)` answers "what changed while I
+  was away that I should not just believe?". It lists the values that were replaced
+  much sooner than earlier values of the same property, with the chance of that and
+  the two writes to look at. See the
+  [guide](docs/guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
+
+### Fixed
+
+- The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
+  systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
+  glibc 2.43. The Docker image, the crate and the Python wheels do not have this
+  problem.
 
 ## [0.7.0] - 2026-12-30
 
@@ -121,6 +136,8 @@ Known issues:
 
 ### Changed
 
+- The `sharding-rpc` feature no longer needs the OpenSSL headers to build. It
+  pulled in `native-tls`, which no code used: its TLS is rustls (ADR-0073).
 - **Old history on disk is in sorted files, not in a Redb file**
   ([ADR-0094](docs/adr/0094-old-history-in-sorted-files.md)). They are in the
   directory with `.sorted` added to `cold_storage_path`. In our test with 1.6
@@ -166,8 +183,8 @@ Known issues:
   `MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE c.name = 'X'` read every
   `Person` before. It now reads the index on `(Company, name)` and the incoming
   edges of that company. `EXPLAIN` shows the scan as `PatternEndScan`. The rows
-  and their order do not change. This applies to AQL and the query builder, not
-  yet to Cypher patterns with several variables. See
+  and their order do not change. This applies to AQL, Cypher (also to a pattern
+  with several variables, which has no `EXPLAIN`) and the query builder. See
   `docs/guides/property-indexes.md`.
 - **Writes stay fast as the database and its hubs grow** (Issue #4290). The
   delete of a node with its edges read the whole edge list of the node for each
@@ -309,6 +326,13 @@ Known issues:
 - Two index saves at the same time no longer mix. A slow background save could put
   its older file over the file of a later `persist_indexes()`, and a crash then
   lost the commits between them.
+- **An `AS OF` read no longer answers from an edited file while
+  `aletheia verify` passes.** An open kept entries of
+  `temporal_adjacency/adjacency.idx` that no edge version backs. So a person who
+  could write to the data directory could add an edge to `AS OF` traversals, and
+  the provenance chain did not report it. An open now builds that index from the
+  versions. Verification also compares the links of the cold tier, from which an
+  open fills the temporal indexes, with the versions they stand for.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in
