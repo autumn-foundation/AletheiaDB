@@ -43,6 +43,7 @@ use crate::storage::snapshot::{CurrentStorageSnapshot, HistoricalStorageSnapshot
 use crate::storage::wal::LSN;
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 
+use super::error::IndexPersistenceError;
 use super::incremental::{ChangesCopy, IncrementalSaves};
 use super::texts::{TextTable, share_texts};
 use super::tracker::{IndexPart, PersistenceTracker, SaveMark};
@@ -1315,6 +1316,14 @@ pub(crate) fn load_indexes_startup(
     // reproducing the pre-#3490 behavior for that path.
     let (manifest_lsn, interner_remap) = match manager.load_manifest_and_strings_with_remap() {
         Ok((manifest, remap)) => (Some(manifest.lsn), remap), // Successfully loaded
+        // The log no longer has what these files hold. An open without them
+        // loses it, and the next save makes that final (ADR-0095).
+        Err(e @ IndexPersistenceError::UnsupportedVersion { .. }) => {
+            return Err(StorageError::PersistenceError(format!(
+                "A newer version of AletheiaDB wrote these index files: {e}"
+            ))
+            .into());
+        }
         Err(e) => {
             if !e.is_not_found() {
                 eprintln!("Warning: Failed to load manifest: {e}");

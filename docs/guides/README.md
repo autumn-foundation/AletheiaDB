@@ -27,6 +27,7 @@ Also handy on day one:
 - [Tiered Storage Guide](tiered-storage-guide.md) — Hot/warm/cold architecture for unlimited history
 - [Index Persistence Guide](index-persistence-guide.md) — Fast cold starts with Zstd-compressed index snapshots
 - [Backup & Restore](backup-restore.md) — Portable single-file `.albk` snapshots of full bi-temporal state
+- [Node Deletion and Orphaned Edges](node-deletion.md) — What each delete and retract does with connected edges
 
 ### Querying
 - [Hybrid Query Guide](hybrid-query-guide.md) — Combine graph traversal + vector similarity + temporal in one query
@@ -83,6 +84,7 @@ Also handy on day one:
 - [Neo4j Import](neo4j-import.md) — Migrate a Neo4j CSV export with a fidelity report
 - [Migrating from XTDB](migrating-from-xtdb.md) — History-preserving concept mapping and query translation
 - [Migrating from Datomic](migrating-from-datomic.md) — Datomic's single-axis history mapped onto the bi-temporal model
+- [0.6 → 0.7 Migration](migration-0.6-to-0.7.md) — Upgrading a 0.6.x deployment to 0.7.0
 - [0.5 → 0.6 Migration](migration-0.5-to-0.6.md) — Upgrading a 0.5.x deployment to 0.6.0
 - [0.4 → 0.5 Migration](migration-0.4-to-0.5.md) — Upgrading a 0.4.x deployment to 0.5.0
 - [0.3 → 0.4 Migration](migration-0.3-to-0.4.md) — Upgrading a 0.3.x deployment to 0.4.0

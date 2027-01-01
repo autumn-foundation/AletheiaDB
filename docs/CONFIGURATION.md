@@ -245,7 +245,7 @@ file holds plain vectors. See
 | `load_on_startup` | bool | true | Load indexes on startup (only applies when enabled) |
 | `use_mmap` | bool | true | Use memory-mapped loading |
 | `persist_on_shutdown` | bool | true | Persist every index one last time when the database closes, if something changed since the last save. Turn it off for a handle that only reads, such as one over a throwaway copy: the next open replays from the WAL whatever the index files lack |
-| `incremental_saves` | bool | false | A save writes only the nodes, edges and versions that changed, to a new sorted file, and the background worker merges these files ([ADR-0091](adr/0091-saves-write-what-changed.md)). The next open after a change of this setting converts the files, both ways. Do not open the directory with an older version of AletheiaDB while it is on: 0.6.0 warns, and shows only what the log still has |
+| `incremental_saves` | bool | false | A save writes only the nodes, edges and versions that changed, to a new sorted file, and the background worker merges these files ([ADR-0091](adr/0091-saves-write-what-changed.md)). The next open after a change of this setting converts the files, both ways. |
 | `max_interned_strings` | usize | 4294967295 | Max unique interned strings. The default is the size of the ID space, so it is no limit; read at `open()`, so changing it requires a restart |
 | `policies` | PersistencePolicies | Default | Automatic persistence policies |
 
@@ -373,10 +373,11 @@ never moves. In TOML, a duration is `{ secs = 60, nanos = 0 }`.
 
 ### Cold Storage (Redb) Configuration
 
-The optional on-disk cold tier (`RedbColdStorage`, configured via `RedbConfig`)
-holds unlimited bi-temporal history. The unified config turns it on (see
-[History Flush](#history-flush-configuration)) and uses the defaults below.
-Code that builds a cold store itself can change them.
+A database keeps its cold tier in sorted files
+([ADR-0094](adr/0094-old-history-in-sorted-files.md)). They have no settings of
+their own: see [History Flush](#history-flush-configuration). The settings below
+are for code that builds a `RedbColdStorage` itself. They have no effect on a
+database.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -609,7 +610,7 @@ Enable TOML configuration file support:
 
 ```toml
 [dependencies]
-aletheiadb = "0.6"  # config-toml enabled by default
+aletheiadb = "0.7"  # config-toml enabled by default
 ```
 
 **Adds:**
@@ -626,7 +627,7 @@ aletheiadb = "0.6"  # config-toml enabled by default
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.6", default-features = false }
+aletheiadb = { version = "0.7", default-features = false }
 ```
 
 This reduces compile time and binary size when only using programmatic configuration.

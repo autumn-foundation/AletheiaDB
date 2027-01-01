@@ -12,7 +12,7 @@ AletheiaDB provides **three complementary persistence systems** for different us
 |--------|---------|----------------|-------------------|
 | **WAL** | Transaction durability | All mutations (creates, updates, deletes) | Minimal (async mode) |
 | **Index Persistence** | Fast cold starts | Current state indexes | 6-30x faster startup |
-| **Cold Storage (Redb)** | Unlimited history | Historical versions (bi-temporal) | Enables unlimited depth |
+| **Cold Storage** | Unlimited history | Historical versions (bi-temporal) | Enables unlimited depth |
 
 **Quickest path:** `AletheiaDB::open(path)` gives you Pattern 2 (WAL + Index
 Persistence) in one line — see below. Reach for `with_unified_config()`
@@ -255,7 +255,7 @@ A load has no size limit: a store that was saved opens again, whatever its size
 ([ADR-0085](../adr/0085-a-load-takes-what-a-save-wrote.md)). The checksum of
 each file is always checked.
 
-## Part 3: Cold Storage (Redb)
+## Part 3: Cold Storage
 
 Cold storage moves **historical versions** to disk, enabling unlimited bi-temporal history without consuming RAM.
 
@@ -282,9 +282,9 @@ Cold storage moves **historical versions** to disk, enabling unlimited bi-tempor
 └─────────────────┬───────────────────────┘
                   │
 ┌─────────────────▼───────────────────────┐
-│ Cold Tier (Redb on Disk)                │
+│ Cold Tier (sorted files on disk)        │
 │ - Old historical versions               │
-│ - Zstd/LZ4 compressed (3-5x ratio)      │
+│ - Zstd compressed                       │
 │ - Lookup: <1ms                          │
 └─────────────────────────────────────────┘
 ```
@@ -309,18 +309,17 @@ everything except the current versions at once, call `db.flush_history()`. All
 settings are in the
 [tiered-storage guide](tiered-storage-guide.md#automatic-flush).
 
-### Cold Storage File
+### Cold Storage Files
 
 ```
-data/cold.redb          # Single Redb database file
+data/cold.redb.sorted/  # Sorted files: one for each batch, merged in the background
+data/cold.redb          # A short text that stops an older AletheiaDB
 ```
 
-**Redb Features:**
-- Pure Rust (no FFI dependencies)
-- ACID transactions
-- Crash-safe
-- Memory-mapped reads
-- Concurrent readers, single writer
+A batch is one commit. A crash leaves either all of it or nothing. Files never
+change after they are written, and each block has a checksum. A database from a
+build that used one Redb file is converted at the first open: see the
+[tiered-storage guide](tiered-storage-guide.md#upgrade-from-a-redb-file).
 
 ### When to Use Cold Storage
 
@@ -409,7 +408,7 @@ my-app-data/
 │       └── vector/
 │           └── embedding/
 │               └── current.usearch
-└── cold.redb               # Cold storage (unlimited history)
+└── cold.redb.sorted/       # Cold storage (unlimited history)
 ```
 
 ## Common Patterns

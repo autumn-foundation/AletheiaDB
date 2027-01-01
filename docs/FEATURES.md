@@ -2,7 +2,7 @@
 
 This file holds the feature notes that used to live in `CLAUDE.md`. Each
 feature also has a guide under `docs/guides/`; the guide is the full
-reference. `CLAUDE.md` keeps the rules a contributor must follow.
+reference. `AGENTS.md` keeps the rules a contributor must follow.
 
 ## Major Features
 
@@ -37,7 +37,7 @@ AletheiaDB provides four persistence layers for different needs:
 - Saves current state to disk
 - Zstd compression (60-75% size reduction)
 
-**3. Cold Storage (Redb)**
+**3. Cold Storage**
 - Unlimited bi-temporal history on disk
 - Three-tier architecture (Hot RAM → Warm Cache → Cold Disk)
 - Enables time-travel queries over years of data
@@ -150,7 +150,7 @@ Three-tier storage architecture for unlimited historical depth while preserving 
 **Architecture:**
 - **Hot Tier (RAM)**: Current state and recent history, 22-70ns lookup
 - **Warm Tier (LRU Cache)**: Recently accessed history, <1µs lookup
-- **Cold Tier (Redb)**: Compressed historical versions, <1ms lookup
+- **Cold Tier (sorted files)**: Compressed historical versions, <1ms lookup
 
 **Quick Start:**
 ```rust
@@ -1117,6 +1117,13 @@ faster than it used to?". It compares facts of equal age before and after a date
 in valid time, and says whether the difference is larger than chance. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#volatility-shift-is-this-kind-of-fact-changing-faster-than-it-used-to).
 
+**Surprising changes (experimental, `semantic-temporal`):**
+`surprising_changes(&SurpriseQuery)` answers "what changed while I was away that I
+should not just believe?". It learns from the history up to a moment how long values of
+each property last, and lists the changes recorded since then that came much sooner,
+with the two writes to look at. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
+
 **Loose ends (experimental, `semantic-temporal`):**
 `loose_ends(&LooseEndsQuery)` answers "this fact changed, so which others should have
 changed with it?". It learns which properties of a label or edge type change together,
@@ -1462,7 +1469,7 @@ AletheiaDB provides **two persistence systems** (cold storage requires manual se
 |--------|---------|-------|
 | **WAL** | Transaction durability | ✅ Via `open()` |
 | **Index Persistence** | Fast restarts (6-30x) | ✅ Via `open()` |
-| **Cold Storage (Redb)** | Unlimited history | ⚙️ Manual (see guide) |
+| **Cold Storage** | Unlimited history | ⚙️ Manual (see guide) |
 
 ### Quick Setup (WAL + Index Persistence)
 

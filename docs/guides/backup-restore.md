@@ -2,7 +2,7 @@
 
 AletheiaDB provides a portable backup/restore mechanism that captures the complete
 bi-temporal state of a database — current nodes and edges, every version in the
-hot/warm tiers, every version in the cold (Redb) tier, and the string interner —
+hot/warm tiers, every version in the cold tier, and the string interner —
 into a single, self-contained artifact file (`*.albk`).
 
 `.albk` artifacts also serve as the initial-sync mechanism for asynchronous

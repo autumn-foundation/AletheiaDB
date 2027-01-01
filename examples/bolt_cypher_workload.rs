@@ -141,7 +141,7 @@ fn main() {
     // varying literal, as an LLM caller re-typing a query template would --
     // never a held/prepared statement. Mixes a simple property-filtered
     // single-hop MATCH with a 2-hop pattern + WHERE + ORDER BY + LIMIT, the
-    // shapes documented in CLAUDE.md's `query` tool guide. ---
+    // shapes documented in AGENTS.md's `query` tool guide. ---
     let mut sink: u64 = 0;
     for i in 0..query_iters {
         let filter = if by_name {

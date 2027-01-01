@@ -900,7 +900,7 @@ fn injected_apply_failure(_index: usize) -> Option<crate::core::error::Error> {
 ///
 /// The `commit_timestamp > snapshot_timestamp` gate is deliberate: an edge that
 /// was already visible at this tx's snapshot is the documented low-level
-/// orphan-preserving `delete_node` behavior (see CLAUDE.md "Orphaned Edges on
+/// orphan-preserving `delete_node` behavior (see AGENTS.md "Orphaned Edges on
 /// Node Deletion") and must NOT abort. Only a NEW concurrent edge violates the
 /// #3209 "never orphan" guarantee.
 ///

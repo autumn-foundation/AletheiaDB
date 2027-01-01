@@ -453,14 +453,15 @@ pub struct HistoricalConfig {
     /// Ensures reconstruction cost is bounded.
     pub max_delta_chain: u32,
 
-    /// Enable cold storage (Redb-based tiered storage) for unlimited historical depth.
+    /// Enable cold storage (old versions on disk) for unlimited historical depth.
     /// Old versions then move to disk in the background (see
     /// [`auto_flush`](Self::auto_flush)) or with `AletheiaDB::flush_history`. The
     /// newest version of each node and edge always stays in memory.
     /// Default: false
     pub enable_cold_storage: bool,
 
-    /// Path to the cold storage Redb file.
+    /// Path of the cold storage. The versions are in the directory with `.sorted`
+    /// added to this name. A Redb file at the path is copied there one time.
     /// Required if `enable_cold_storage` is true.
     /// Default: None
     pub cold_storage_path: Option<std::path::PathBuf>,
@@ -675,7 +676,7 @@ impl HistoricalConfigBuilder {
         Ok(self)
     }
 
-    /// Enable cold storage (Redb-based tiered storage).
+    /// Enable cold storage (old versions on disk).
     ///
     /// Old versions then move to disk in the background, see
     /// [`HistoricalConfig::auto_flush`].
@@ -683,7 +684,7 @@ impl HistoricalConfigBuilder {
     /// # Note
     ///
     /// You must also call [`cold_storage_path`](Self::cold_storage_path) to specify
-    /// where the Redb file should be stored, or the build fails.
+    /// where the old versions should be stored, or the build fails.
     ///
     /// # Example
     ///
@@ -700,7 +701,7 @@ impl HistoricalConfigBuilder {
         self
     }
 
-    /// Set the path to the cold storage Redb file.
+    /// Set the [path of the cold storage](HistoricalConfig::cold_storage_path).
     ///
     /// This is required if [`enable_cold_storage`](Self::enable_cold_storage) is true.
     ///

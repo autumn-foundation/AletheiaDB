@@ -106,7 +106,7 @@ jobs:
           prompt: |
             **AUTOMATED PERFORMANCE SCAN**
 
-            Analyze AletheiaDB for performance optimization opportunities. Remember our performance targets from CLAUDE.md:
+            Analyze AletheiaDB for performance optimization opportunities. Remember our performance targets from AGENTS.md:
             - Current-state queries: <1µs single-hop, <100µs 3-hop
             - Time-travel queries: <10ms reconstruction
             - Storage overhead: <2X vs non-temporal

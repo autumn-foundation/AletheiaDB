@@ -84,7 +84,7 @@ impl From<Error> for LogFailure {
 /// let `AS OF SYSTEM_TIME` bisect an atomic batch).
 ///
 /// The markers ride entirely inside the existing `wal` critical section, so the
-/// CLAUDE.md lock order (current_timestamp → wal → …) is unchanged.
+/// AGENTS.md lock order (current_timestamp → wal → …) is unchanged.
 ///
 /// # Arguments
 ///

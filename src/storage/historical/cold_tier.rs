@@ -284,12 +284,12 @@ impl HistoricalStorage {
                 (f.borrow_mut())(entity, id, temporal.transaction_time().start());
             }
         };
-        tiered.cold_storage().for_each_link(
-            |v| {
+        tiered.cold_storage().visit_links(
+            &mut |v| {
                 let hot = self.node_versions.contains_key(&v.id);
                 visit(hot, v.node_id.into(), v.id, &v.temporal);
             },
-            |v| {
+            &mut |v| {
                 let hot = self.edge_versions.contains_key(&v.id);
                 visit(hot, v.edge_id.into(), v.id, &v.temporal);
             },
@@ -612,15 +612,15 @@ impl HistoricalStorage {
         let mut nodes: FastHashMap<VersionId, ColdLink<NodeId, ()>> = FastHashMap::default();
         let mut edges: FastHashMap<VersionId, ColdLink<EdgeId, (NodeId, NodeId)>> =
             FastHashMap::default();
-        tiered.cold_storage().for_each_link(
-            |v| {
+        tiered.cold_storage().visit_links(
+            &mut |v| {
                 if !self.node_versions.contains_key(&v.id)
                     && self.node_version_heads.contains_key(&v.node_id)
                 {
                     nodes.insert(v.id, (&v).into());
                 }
             },
-            |v| {
+            &mut |v| {
                 if !self.edge_versions.contains_key(&v.id)
                     && self.edge_version_heads.contains_key(&v.edge_id)
                 {

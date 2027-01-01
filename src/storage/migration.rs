@@ -1,7 +1,7 @@
 //! Migration service for tiered storage.
 //!
 //! This module has the background worker and the batch writes that move
-//! historical versions from the hot tier (in-memory) to the cold tier (disk-based Redb).
+//! historical versions from the hot tier (in-memory) to the cold tier (on disk).
 //!
 //! An open `AletheiaDB` with cold storage runs its own service. Set it up with
 //! [`HistoricalConfig`](crate::config::HistoricalConfig), or call
@@ -21,7 +21,7 @@
 //!
 //! 1.  **MigrationPolicy**: Defines thresholds (age, memory usage) for triggering migration.
 //! 2.  **MigrationService**: Manages the background worker and execution logic.
-//! 3.  **RedbColdStorage**: The destination for migrated data.
+//! 3.  **`ColdStore`**: The destination for migrated data.
 //! 4.  **FlushCoordinator**: (Optional) Coordinates WAL truncation after successful migration.
 //!
 //! # Usage
@@ -66,7 +66,7 @@ use crate::core::error::Result;
 use crate::core::id::{EdgeId, NodeId, VersionId};
 use crate::core::temporal::{Timestamp, time};
 use crate::core::version::{EdgeVersion, FastHashMap, NodeVersion};
-use crate::storage::redb_cold_storage::RedbColdStorage;
+use crate::storage::cold_store::ColdStore;
 use crate::storage::wal::LSN;
 use crate::storage::wal::flush_coordinator::FlushCoordinator;
 use parking_lot::{Condvar, Mutex};
@@ -566,7 +566,7 @@ impl MigrationCallback for DefaultMigrationCallback {}
 /// The locks are `parking_lot` locks. They do not poison, so a panic on a
 /// different thread does not stop `start`, `stop` or `Drop` (Issue #3962).
 pub struct MigrationService {
-    cold_storage: Arc<RedbColdStorage>,
+    cold_storage: Arc<dyn ColdStore>,
     policy: MigrationPolicy,
     stats: Arc<AtomicMigrationStats>,
     running: Arc<AtomicBool>,
@@ -607,7 +607,12 @@ impl MigrationService {
     ///
     /// * `cold_storage` - The destination storage for migrated data.
     /// * `policy` - Configuration determining when and what to migrate.
-    pub fn new(cold_storage: Arc<RedbColdStorage>, policy: MigrationPolicy) -> Self {
+    pub fn new(cold_storage: Arc<impl ColdStore + 'static>, policy: MigrationPolicy) -> Self {
+        Self::over(cold_storage, policy)
+    }
+
+    /// [`new`](Self::new) for a store whose type is not known.
+    pub(crate) fn over(cold_storage: Arc<dyn ColdStore>, policy: MigrationPolicy) -> Self {
         Self {
             cold_storage,
             policy,
@@ -634,24 +639,13 @@ impl MigrationService {
     /// * `policy` - Configuration.
     /// * `callback` - Implementation of `MigrationCallback` for events.
     pub fn with_callback(
-        cold_storage: Arc<RedbColdStorage>,
+        cold_storage: Arc<impl ColdStore + 'static>,
         policy: MigrationPolicy,
         callback: Arc<dyn MigrationCallback>,
     ) -> Self {
-        Self {
-            cold_storage,
-            policy,
-            stats: Arc::new(AtomicMigrationStats::new()),
-            running: Arc::new(AtomicBool::new(false)),
-            callback,
-            access_times: Arc::new(Cache::new(MAX_ACCESS_ENTRIES)),
-            worker_handle: Mutex::new(None),
-            shutdown_complete: Arc::new((Mutex::new((true, 0)), Condvar::new())),
-            generation: Arc::new(AtomicU64::new(0)),
-            flush_coordinator: None,
-            pass: None,
-            wake: Arc::new((Mutex::new(()), Condvar::new())),
-        }
+        let mut service = Self::over(cold_storage, policy);
+        service.callback = callback;
+        service
     }
 
     /// Give the background worker its work: `pass` runs once per
@@ -1058,7 +1052,7 @@ impl MigrationService {
             versions,
             &self.stats.node_versions_migrated,
             NodeVersion::estimated_size,
-            |batch| self.cold_storage.store_node_versions_batch(batch),
+            |batch| self.cold_storage.store_batch(batch, &[]),
             |stored| self.callback.after_batch(stored, 0),
         )
     }
@@ -1069,7 +1063,7 @@ impl MigrationService {
             versions,
             &self.stats.edge_versions_migrated,
             EdgeVersion::estimated_size,
-            |batch| self.cold_storage.store_edge_versions_batch(batch),
+            |batch| self.cold_storage.store_batch(&[], batch),
             |stored| self.callback.after_batch(0, stored),
         )
     }

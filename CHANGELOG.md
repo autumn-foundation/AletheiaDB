@@ -9,12 +9,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Knock-ons (experimental, `semantic-temporal`):
-  `AletheiaDB::knock_ons(&KnockOnQuery)` answers "this node changed, so which
-  linked ones should have changed too?". It learns which properties follow each
-  other across an edge type, and lists the nodes that were linked at the time,
-  still are, and did not follow: the people whose office is still in Munich after
-  their company moved to Berlin. Read-only.
+- Surprising changes (experimental, `semantic-temporal`):
+  `AletheiaDB::surprising_changes(&SurpriseQuery)` answers "what changed while I
+  was away that I should not just believe?". It lists the values that were replaced
+  much sooner than earlier values of the same property, with the chance of that and
+  the two writes to look at. See the
+  [guide](docs/guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
+
+### Fixed
+
+- The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
+  systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
+  glibc 2.43. The Docker image, the crate and the Python wheels do not have this
+  problem.
+
+## [0.7.0] - 2026-12-30
+
+This release fixes a loss of committed data that every earlier version has, makes
+index saves short enough that they no longer stop commits, and moves old history
+from memory to disk. It has breaking changes, below, so under 0.x SemVer it is a
+minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust 1.97 for
+`http-server` and `aletheia-server`.
+
+**Upgrading from 0.6.x?** Read the [0.6 → 0.7 migration guide](docs/guides/migration-0.6-to-0.7.md).
+In short:
+
+- **Upgrade soon.** The log of 0.6.0 and earlier deletes old segments without a
+  check that an index save holds their data. A crash after more than about 640 MB
+  of log since the last save loses the oldest commits.
+- **There is no way back after the first open.** A 0.6.0 data directory opens in
+  place, and 0.6.0 then refuses it. Copy the directory before you upgrade.
+- **Set `segments_to_retain` if you have replicas or archive the log.** The
+  default is 2 now, not 10.
+- **With cold storage on, history moves to disk by itself.** Set
+  `auto_flush = false` to keep it in memory.
+- **A durable commit waits up to 1 ms for others, not 10 ms.** One writer is about
+  8 times as fast, and there are more fsyncs.
+- **MCP and the daemon refuse unknown arguments** on writes, retractions and
+  deletes. They ignored them before.
+- **HTTP row caps apply to `execute_query` and `bulk_execute_query` as
+  configured**, and a cut result says `truncated: true`.
+- **The TypeScript SDK is 0.3.0**, with corrected response types.
+- Rust API: `PersistenceConfig`, `RetractNodeRequest`, `RetractEdgeRequest` and the
+  index file structs have new fields, `PhysicalOp` has new variants, and
+  `TieredStorage::cold_storage()` returns `&dyn ColdStore`.
+
+Highlights:
+
+- **Incremental index saves** (opt-in): a save after 1,000 changes to 960,000
+  records takes 12 to 15 ms, not 4.8 s.
+- **Saves no longer stop commits**, and an idle database writes nothing.
+- **History on disk**: 400,000 versions took 533 MB of memory after a restart, and
+  take 132 MB with cold storage on.
+- **Property indexes answer `IN` lists**, `OR` of equalities, and patterns that
+  filter on a later node.
+- **Three experimental analyses**: knock-ons, loose ends and volatility shift.
+
+Known issues:
+
+- After a crash, or a close with `persist_on_shutdown = false`, `find_similar` can
+  miss an embedding, or use an old one, if a background save wrote the graph but
+  not yet the vector index (#4303). `rebuild_vector_index` repairs it. 0.6.0 has
+  this too.
+- `backup()` fails after an update that changed fewer than half of the elements of
+  a vector ("VectorDelta::Sparse found"). 0.6.0 has this too.
+- Property index definitions are not in `.albk` backups and are not replicated.
+  Create the indexes again after a restore or on a replica.
+- SQL `SELECT COUNT(*)` without `MATCH` returns the rows, not a count.
+- In a debug build, a query with a very large maximum depth, such as
+  `[:KNOWS*1..1000000]`, can panic in the planner. Release builds answer it.
+
+### Added
+
 - Half-life reads in a namespace scope (experimental, `semantic-temporal`):
   `HalfLifeOptions::with_scope(NamespaceScope)` keeps `knowledge_half_life`,
   `fact_freshness`, `staleness_inventory`, `recheck_schedule`, `nowcast`,
@@ -23,11 +89,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entity cap. The default is still every namespace. In code: a struct literal of
   `HalfLifeOptions` needs the new `scope` field, and `with_options` on the query
   types is no longer a `const fn`.
+- Knock-ons (experimental, `semantic-temporal`):
+  `AletheiaDB::knock_ons(&KnockOnQuery)` answers "this node changed, so which
+  linked ones should have changed too?". It learns which properties follow each
+  other across an edge type, and lists the nodes that were linked at the time,
+  still are, and did not follow: the people whose office is still in Munich after
+  their company moved to Berlin. Read-only.
+- **`PersistenceConfig::incremental_saves`: a save writes only what changed**
+  ([ADR-0091](docs/adr/0091-saves-write-what-changed.md)). After 1,000 changes
+  in a database of 960,000 records, a save takes 12 to 15 ms and not 4.8 s. The
+  records go to sorted files in `indexes/sorted/`, and the background worker
+  merges these. The setting is off by default. The next open after a change of
+  it converts the files, both ways.
+- Loose ends (experimental, `semantic-temporal`):
+  `AletheiaDB::loose_ends(&LooseEndsQuery)` answers "this fact changed, so which
+  others should have changed with it?". It learns from the history of a label or
+  edge type which properties change together, and lists the ones left behind: the
+  work email still on record after the employer changed. Read-only.
+- Volatility shift (experimental, `semantic-temporal`):
+  `AletheiaDB::volatility_shift(&VolatilityShiftQuery)` answers "is this kind of
+  fact changing faster than it used to?". It cuts valid time at a date you give,
+  compares facts of equal age on the two sides (log-rank test), and says
+  `Faster`, `Slower`, `NotShown` or `InsufficientData`, with the rate ratio and
+  the half-life on each side. Read-only.
+- **Old history can move from memory to disk.** With cold storage on, a
+  background flush moves old versions of nodes and edges to the cold tier by
+  age, by number of versions, or by memory use. `flush_history()` and
+  `flush_history_with(&HistoryFlushOptions)` do it on demand, and
+  `history_flush_stats()` reports it. New `HistoricalConfig` settings:
+  `auto_flush`, `flush_interval`, `flush_batch_size`, `max_hot_history_bytes`,
+  and `enable_cold_storage_in(data_dir)`. The current version of each node and
+  edge stays in memory, and every query gives the same answer before and after a
+  flush. See [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) and the
+  [tiered-storage guide](docs/guides/tiered-storage-guide.md).
+- `retract_node` and `retract_edge` take an optional `provenance` over MCP, the
+  daemon and the TypeScript client (Issue #4265). It records who said that the
+  fact ended, on the retraction and on each co-retracted edge. In Rust,
+  `RetractNodeRequest` and `RetractEdgeRequest` have a new field, `provenance`.
 
 ### Changed
 
 - The `sharding-rpc` feature no longer needs the OpenSSL headers to build. It
   pulled in `native-tls`, which no code used: its TLS is rustls (ADR-0073).
+- **Old history on disk is in sorted files, not in a Redb file**
+  ([ADR-0094](docs/adr/0094-old-history-in-sorted-files.md)). They are in the
+  directory with `.sorted` added to `cold_storage_path`. In our test with 1.6
+  million small versions they took 66 MB, and Redb took 570 MB. A flush of
+  2,000 versions took 18 ms, and 27 ms or more with Redb. **The first open
+  replaces the Redb file.** 0.6.0 moved no history to it, so this is quick. A
+  file with history, from a trunk build or from code that ran a
+  `MigrationService`, is copied one time, which takes longer and needs disk space
+  for the copy.
+- Rust API: `TieredStorage::cold_storage()` returns `&dyn ColdStore`. Import
+  `aletheiadb::storage::cold_store::ColdStore` to call its methods.
+  `RedbColdStorage` is still there for code that builds a tier itself.
+- An index save makes about a quarter fewer heap allocations on a database whose
+  facts change. It built a property map for each changed version in memory, only
+  to copy it to the file data. The files do not change. Backups and checkpoints
+  use the same code.
+- **An older version refuses a data directory that this version opened**
+  ([ADR-0095](docs/adr/0095-older-builds-refuse-newer-index-files.md)). 0.6.0
+  ignores index files that it cannot read. It would open with only what the log
+  still has, and save that over the rest. The first open with this version now
+  writes a log segment that 0.6.0 refuses with `Unsupported WAL version: 19`. In
+  the same way, this version refuses index files of a later one.
+- **`POST /query` answers with half the work.** Every node read and every query
+  row was copied into a JSON tree on one thread, then printed and dropped on
+  another. The response now prints straight from what the database returned. An
+  application session of seven requests runs 52% fewer instructions and makes
+  75% fewer allocations. The responses are unchanged.
 - **The log gets smaller after each index save, and `segments_to_retain` is 2 by
   default** (it was 10). Old log segments went only when a new segment started,
   and at least 640 MB of them stayed. Now each save deletes what it covers, and
@@ -58,13 +188,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DenseIdHasher`.
 - Moving history to the cold tier takes about a tenth of the CPU instructions,
   and a read of an old version from disk about two thirds. Each record set up a
-  new zstd context, which cost much more than the compression. Records are still
-  zstd frames, so files from before this change open, and older builds read the
-  new records.
-- An index save makes about a quarter fewer heap allocations on a database whose
-  facts change. It built a property map for each changed version in memory, only
-  to copy it to the file data. The files do not change. Backups and checkpoints
-  use the same code.
+  new zstd context, which cost much more than the compression.
+- **MCP and daemon: a create or update refuses an argument it does not take.**
+  `create_node`, `update_node`, `create_edge`, `update_edge`, the two embedding
+  writes, and the create and update operations of `apply_batch` dropped such an
+  argument and reported success. A `valid_from` in place of `valid_time` recorded
+  the fact as true from now on. They now answer `INVALID_ARGUMENT` with
+  `details.reason: "unknown_argument"` and the accepted names, and write nothing.
+  A client that sends extra keys on these calls must drop them. The Rust API and
+  reads are unchanged.
+- **MCP and daemon: the retract and delete tools refuse an argument they do not
+  take** (Issue #4265). `retract_node` with `valid_to` in place of `valid_time`
+  ended the fact now, and a second call could not correct the date.
+  `retract_node`, `retract_edge`, `delete_node`, `delete_edge`,
+  `delete_node_cascade` and the delete operations of `apply_batch` now answer
+  `INVALID_ARGUMENT` with `details.reason: "unknown_argument"`, and write
+  nothing. A client that sends extra keys on these calls must drop them.
+- **A question about the past no longer builds an index to answer once.** On a
+  store with more than 4,096 vectors, the first as-of vector search near a past
+  time built an HNSW of that time. The search now scans the snapshot, with exact
+  results, and builds the HNSW after 64 searches of the same group of snapshots.
+  On 8,000 documents, 25 past-time searches run 98% fewer instructions. The top
+  10 can differ from before where the HNSW missed a hit.
+  `exact_search_limit = 0` still builds at the first search.
+- **A database with cold storage on now moves history to disk after the
+  upgrade.** Before, `migration_age_threshold` and `max_hot_versions` had no
+  effect, and all history stayed in memory. Set `auto_flush = false` to keep
+  that.
+- **Index files have a new format (5).** They carry the text of string properties.
+  Before, that text went in the string table of the process and stayed in memory
+  until the end, also for old versions on disk. In our test with 400,000
+  versions, memory after a restart went from 533 MB without cold storage to
+  132 MB with it. Older files load.
+- **A durable commit waits up to 1 ms for others, not 10 ms** (Issue #4267). This
+  is the default of `AletheiaDB::open`, `ALETHEIADB_DATA_DIR`, tenants and
+  restore. A config file with no durability setting waited 2 ms, and now also
+  waits 1 ms. A commit is as durable as before. In our test, one writer went from
+  97 to 823 commits per second and 64 writers from 6,107 to 40,309. The costs: up
+  to 8.5 times as many fsyncs under load, more idle CPU with many open databases
+  (50 use 12.6% of a core, before 4.1%), and at 256 writers a p99 up to 1.4 times
+  higher. A config that sets `max_delay_ms` keeps its value; set 10 to get the
+  old wait. See [WAL.md](docs/WAL.md#choosing-max_delay_ms).
+- `GraphIndexData`, `GraphIndexDelta` and `TemporalIndexData` have a new field
+  `texts`. To restore a property map from one of them, use
+  `restore_property_map_from`.
+- Opening a database with a bad cold storage setting (no path, or a zero batch
+  size, interval or `max_hot_versions`) is an error that names the setting.
+- Half-life, counterfactual, belief revision, lineage and per-label extent reads
+  include history in the cold tier. They left it out before.
 
 ### Fixed
 
@@ -143,12 +314,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed.** With the provenance chain on, a batch that updated a node and wrote
   something else made `verify_chain` fail after a restart. The chain bound an
   internal version id that the log does not hold. Chains of older versions that
-  failed for this reason pass again. **No downgrade with the chain on:** after
-  this version seals a transaction, 0.6.0 refuses to open the database until you
-  move the chain directory aside
-  ([ADR-0092](docs/adr/0092-the-chain-does-not-bind-structural-ids.md)).
-- `persist_indexes()` works after a history flush when an embedding had a small
-  change. It failed if the flush had moved the version before the change to disk.
+  failed for this reason pass again. See
+  [ADR-0092](docs/adr/0092-the-chain-does-not-bind-structural-ids.md).
 - Two index saves at the same time no longer mix. A slow background save could put
   its older file over the file of a later `persist_indexes()`, and a crash then
   lost the commits between them.
@@ -167,43 +334,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crypto-shred: a retry of `erase_subject` after a failed save of the keyring
   returned a signed attestation while the key was still on disk. It now finishes
   the erasure first.
-### Added
-
-- **`PersistenceConfig::incremental_saves`: a save writes only what changed**
-  ([ADR-0091](docs/adr/0091-saves-write-what-changed.md)). After 1,000 changes
-  in a database of 960,000 records, a save takes 12 to 15 ms and not 4.8 s. The
-  records go to sorted files in `indexes/sorted/`, and the background worker
-  merges these. The setting is off by default. The next open after a change of
-  it converts the files, both ways. Turn it off and open
-  once before you go back to an older version: 0.6.0 does not see these files, and
-  opens with only what the log still has.
-- Loose ends (experimental, `semantic-temporal`):
-  `AletheiaDB::loose_ends(&LooseEndsQuery)` answers "this fact changed, so which
-  others should have changed with it?". It learns from the history of a label or
-  edge type which properties change together, and lists the ones left behind: the
-  work email still on record after the employer changed. Read-only.
-- Volatility shift (experimental, `semantic-temporal`):
-  `AletheiaDB::volatility_shift(&VolatilityShiftQuery)` answers "is this kind of
-  fact changing faster than it used to?". It cuts valid time at a date you give,
-  compares facts of equal age on the two sides (log-rank test), and says
-  `Faster`, `Slower`, `NotShown` or `InsufficientData`, with the rate ratio and
-  the half-life on each side. Read-only.
-- **Old history can move from memory to disk.** With cold storage on, a
-  background flush moves old versions of nodes and edges to the cold tier by
-  age, by number of versions, or by memory use. `flush_history()` and
-  `flush_history_with(&HistoryFlushOptions)` do it on demand, and
-  `history_flush_stats()` reports it. New `HistoricalConfig` settings:
-  `auto_flush`, `flush_interval`, `flush_batch_size`, `max_hot_history_bytes`,
-  and `enable_cold_storage_in(data_dir)`. The current version of each node and
-  edge stays in memory, and every query gives the same answer before and after a
-  flush. See [ADR-0089](docs/adr/0089-history-flush-to-cold-tier.md) and the
-  [tiered-storage guide](docs/guides/tiered-storage-guide.md).
-- `retract_node` and `retract_edge` take an optional `provenance` over MCP, the
-  daemon and the TypeScript client (Issue #4265). It records who said that the
-  fact ended, on the retraction and on each co-retracted edge. In Rust,
-  `RetractNodeRequest` and `RetractEdgeRequest` have a new field, `provenance`.
-### Fixed
-
 - MCP `traverse` returns every node within `depth` hops (Issue #4247). At a
   depth of 3 or more it could miss nodes, with `has_more: false`: a node that
   the walk first reached at the depth limit was not followed again from a
@@ -234,59 +364,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statement, and a cut statement has its own `truncated: true`; before, a low cap
   dropped whole statements. A cap above 20,000 also raises the total row budget
   of the request. With `QueryLimitsConfig::disabled()` both return every row.
-### Changed
-
-- **MCP and daemon: a create or update refuses an argument it does not take.**
-  `create_node`, `update_node`, `create_edge`, `update_edge`, the two embedding
-  writes, and the create and update operations of `apply_batch` dropped such an
-  argument and reported success. A `valid_from` in place of `valid_time` recorded
-  the fact as true from now on. They now answer `INVALID_ARGUMENT` with
-  `details.reason: "unknown_argument"` and the accepted names, and write nothing.
-  A client that sends extra keys on these calls must drop them. The Rust API and
-  reads are unchanged.
-- **MCP and daemon: the retract and delete tools refuse an argument they do not
-  take** (Issue #4265). `retract_node` with `valid_to` in place of `valid_time`
-  ended the fact now, and a second call could not correct the date.
-  `retract_node`, `retract_edge`, `delete_node`, `delete_edge`,
-  `delete_node_cascade` and the delete operations of `apply_batch` now answer
-  `INVALID_ARGUMENT` with `details.reason: "unknown_argument"`, and write
-  nothing. A client that sends extra keys on these calls must drop them.
-- **A question about the past no longer builds an index to answer once.** On a
-  store with more than 4,096 vectors, the first as-of vector search near a past
-  time built an HNSW of that time. The search now scans the snapshot, with exact
-  results, and builds the HNSW after 64 searches of the same group of snapshots.
-  On 8,000 documents, 25 past-time searches run 98% fewer instructions. The top
-  10 can differ from before where the HNSW missed a hit.
-  `exact_search_limit = 0` still builds at the first search.
-- **A database with cold storage on now moves history to disk after the
-  upgrade.** Before, `migration_age_threshold` and `max_hot_versions` had no
-  effect, and all history stayed in memory. Set `auto_flush = false` to keep
-  that. After a version moved, an older AletheiaDB cannot read `cold.redb`.
-- **Index files have a new format (5).** They carry the text of string properties.
-  Before, that text went in the string table of the process and stayed in memory
-  until the end, also for old versions on disk. In our test with 400,000
-  versions, memory after a restart went from 533 MB without cold storage to
-  132 MB with it. Older files load. An older AletheiaDB cannot read the new
-  files, but it can restore a new backup.
-- **A durable commit waits up to 1 ms for others, not 10 ms** (Issue #4267). This
-  is the default of `AletheiaDB::open`, `ALETHEIADB_DATA_DIR`, tenants and
-  restore. A config file with no durability setting waited 2 ms, and now also
-  waits 1 ms. A commit is as durable as before. In our test, one writer went from
-  97 to 823 commits per second and 64 writers from 6,107 to 40,309. The costs: up
-  to 8.5 times as many fsyncs under load, more idle CPU with many open databases
-  (50 use 12.6% of a core, before 4.1%), and at 256 writers a p99 up to 1.4 times
-  higher. A config that sets `max_delay_ms` keeps its value; set 10 to get the
-  old wait. See [WAL.md](docs/WAL.md#choosing-max_delay_ms).
-- `GraphIndexData`, `GraphIndexDelta` and `TemporalIndexData` have a new field
-  `texts`. To restore a property map from one of them, use
-  `restore_property_map_from`.
-- Opening a database with a bad cold storage setting (no path, or a zero batch
-  size, interval or `max_hot_versions`) is an error that names the setting.
-- Half-life, counterfactual, belief revision, lineage and per-label extent reads
-  include history in the cold tier. They left it out before.
-
-### Fixed
-
 - The cold tier stored some versions with a loss: the logical part of a
   timestamp, changes of vectors, nested arrays, and sparse vectors in arrays.
 - `list_changes` over cold history could leave out a change at a page border when
@@ -572,11 +649,6 @@ Known issues:
   goes through the versions once and reads a property once per version. On the
   window workload (monthly, weekly and daily windows over 2,000 accounts), the
   queries run 38% fewer instructions. Results are unchanged.
-- **`POST /query` answers with half the work.** Every node read and every query
-  row was copied into a JSON tree on one thread, then printed and dropped on
-  another. The response now prints straight from what the database returned. An
-  application session of seven requests runs 52% fewer instructions and makes
-  75% fewer allocations. The responses are unchanged.
 - **The MCP `query` tool answers with less than half the work.** Each row of a
   Cypher or AQL result was copied through up to three JSON trees and printed
   twice, once only to measure it. The rows now print once, straight from the

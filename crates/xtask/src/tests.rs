@@ -288,6 +288,18 @@ fn release_and_edge_ship_the_same_targets() {
 }
 
 #[test]
+fn the_linux_archive_is_built_on_a_named_ubuntu() {
+    // `ubuntu-latest` moves to a newer glibc, and the binary then stops
+    // working on the systems before it (`release::MAX_GLIBC`).
+    for file in ["release.yml", "edge.yml"] {
+        let text = std::fs::read_to_string(workspace_root().join(".github/workflows").join(file))
+            .expect("read workflow");
+        let entry = "- os: ubuntu-24.04\n            target: x86_64-unknown-linux-gnu";
+        assert!(text.replace("\r\n", "\n").contains(entry), "{file}");
+    }
+}
+
+#[test]
 fn edge_never_publishes_to_a_registry() {
     let text = std::fs::read_to_string(workspace_root().join(".github/workflows/edge.yml"))
         .expect("read edge.yml");

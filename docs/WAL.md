@@ -1389,6 +1389,7 @@ segment. All of this is in `src/storage/wal/segment_reader.rs`:
 | 13 / 14 | Labels as strings |
 | - / 16 | 9-byte header with the WAL key version |
 | 17 / 18 | Version ID of a create |
+| 19 / 20 | Nothing in the entries. It makes 0.6.0 refuse a directory with index files that it cannot read ([ADR-0095](adr/0095-older-builds-refuse-newer-index-files.md)) |
 
 A build reads every older version and writes only the newest. It refuses a
 newer one with `Unsupported WAL version`, so a new version ends the downgrade

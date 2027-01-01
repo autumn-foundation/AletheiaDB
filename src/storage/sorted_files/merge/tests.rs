@@ -24,7 +24,45 @@ fn a_larger_merged_file_is_not_copied_for_a_few_small_ones() {
     assert_eq!(plan(&sizes), Some(7..9));
 }
 
+#[test]
+fn append_only_files_merge_when_the_newer_ones_outweigh_the_oldest() {
+    assert_eq!(plan_append_only(&[]), None);
+    assert_eq!(plan_append_only(&[100]), None);
+    assert_eq!(plan_append_only(&[1, 1, 1, 1, 1, 1]), None);
+    assert_eq!(plan_append_only(&[1, 1, 1, 1, 1, 1, 1]), Some(0..7));
+    // `plan` would copy the large file here.
+    assert_eq!(plan_append_only(&[1000, 300, 300]), None);
+    assert_eq!(plan_append_only(&[1000, 1, 1, 1, 1, 1, 1, 1]), Some(1..8));
+}
+
 proptest! {
+    /// Before the newest file came, the newer files held less than `TIER` times
+    /// the oldest merged one. So a merge copies at most `TIER + 1` times that
+    /// file plus the newest one, and its records end in a file that much larger.
+    /// A record is thus the oldest in a merge only `log(saves)` times.
+    #[test]
+    fn append_only_files_stay_few_and_a_merge_copies_little(
+        saves in proptest::collection::vec(800u64..1200, 1..2000)
+    ) {
+        let mut files = Vec::new();
+        for save in &saves {
+            files.push(*save);
+            if let Some(range) = plan_append_only(&files) {
+                prop_assert!(range.len() >= 2);
+                prop_assert_eq!(range.end, files.len());
+                let oldest = files[range.start];
+                let merged = files.drain(range).sum();
+                prop_assert!(merged >= oldest * (TIER + 1));
+                prop_assert!(merged <= oldest * (TIER + 1) + save, "{merged} for {oldest}");
+                files.push(merged);
+                prop_assert_eq!(plan_append_only(&files), None);
+            }
+            // Each file makes the total at least 7/6 times larger, and the total
+            // is at most 3,000 times the smallest file: 1 + log(3000) / log(7/6).
+            prop_assert!(files.len() <= 53, "{} files", files.len());
+        }
+    }
+
     #[test]
     fn a_plan_is_a_run_of_files_that_ends_with_the_newest(
         sizes in proptest::collection::vec(0u64..10_000, 0..20)

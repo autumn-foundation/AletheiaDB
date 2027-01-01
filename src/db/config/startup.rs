@@ -23,6 +23,8 @@ use crate::encryption::config::EncryptionConfig;
 use crate::encryption::factory::Algorithm;
 use crate::index::temporal::{TemporalIndexConfig, TemporalIndexes};
 use crate::query::planner::Statistics;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::cold_store::open::{ColdKeys, open_cold_store};
 use crate::storage::current::CurrentStorage;
 use crate::storage::dir_lock::DirLock;
 use crate::storage::historical::HistoricalStorage;
@@ -30,8 +32,6 @@ use crate::storage::index_persistence::IndexPersistenceManager;
 use crate::storage::index_persistence::tracker::PersistenceTracker;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::index_persistence::worker::spawn_background_persistence_thread;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::tiered_storage::{TieredStorage, TieredStorageConfig};
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
@@ -773,6 +773,9 @@ impl AletheiaDB {
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(manager) = &persistence.manager {
+                self.wal
+                    .flush_coordinator()
+                    .refuse_older_builds(!manager.has_index_files())?;
                 manager.skip_sorted_files();
             }
             Ok(())
@@ -832,6 +835,8 @@ impl AletheiaDB {
         // Before the replay, so that a save finds what the replay changes.
         #[cfg(not(target_arch = "wasm32"))]
         if !crate::db::rotation::rotation_state_present(manager)? {
+            // The log is readable, and no index file has changed yet.
+            self.wal.flush_coordinator().refuse_older_builds(fresh)?;
             // A pending key rotation knows only the full files.
             manager.settle_layout(
                 incremental_saves,
@@ -1071,16 +1076,16 @@ impl AletheiaDB {
             self.fail_if_pending_enable_cold_without_tier()?;
             return self.fail_if_pending_disable_cold_without_tier();
         };
-        let cold = build_cold_store(cold_path, keys, resume)?;
+        let mut cold_keys = cold_keys(keys, resume);
+        let mut key_change = resume.enable.is_some() || resume.disable.is_some();
         if let Some(manager) = manager
             && config.encryption.enabled
+            && let Some(cold_keys) = &mut cold_keys
         {
-            crate::db::rotation::install_pending_cold_generation(
-                manager,
-                &config.encryption,
-                &cold,
-            )?;
+            cold_keys.next = crate::db::rotation::pending_cold_key(manager, &config.encryption)?;
+            key_change |= cold_keys.next.is_some();
         }
+        let cold = open_cold_store(cold_path, cold_keys.as_ref(), key_change)?;
         // The cold tier can hold ids that the snapshot and the WAL do not: a
         // flush can be newer than the snapshot. A new version must not get one.
         if let Some(highest) = cold.highest_version_sequence()? {
@@ -1088,7 +1093,7 @@ impl AletheiaDB {
         }
         self.historical
             .write()
-            .set_tiered_storage(Arc::new(TieredStorage::new(
+            .set_tiered_storage(Arc::new(TieredStorage::over(
                 TieredStorageConfig::default(),
                 cold,
             )));
@@ -1303,41 +1308,30 @@ impl AletheiaDB {
     }
 }
 
-/// Page cache of the cold tier file. The default of redb is 1 GB, which would
-/// give back the memory that a flush saves. The warm cache holds the decoded
-/// versions, so the pages need little.
-#[cfg(not(target_arch = "wasm32"))]
-const COLD_PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-
-/// Builds the redb cold store under the right cipher.
+/// The keys to open the cold store with.
 ///
 /// - Encryption on: the manager's cold cipher, at the provisioned key version
 ///   (Issue #3617 PR3).
-/// - Enable pending: the enable cold DEK, so the resume wrap pass output reads
-///   back in this open (Issue #3616 PR3).
+/// - Enable pending: the enable cold DEK, so the resumed encrypt pass can read
+///   what the first one wrote (Issue #3616 PR3).
 /// - Disable pending: the decrypt cold DEK at the recorded version, so the
-///   resume unwrap pass can decrypt (Issue #3616 PR4).
-/// - Else: plaintext.
+///   resumed decrypt pass can read (Issue #3616 PR4).
+/// - Else: `None`, for plaintext.
 #[cfg(not(target_arch = "wasm32"))]
-fn build_cold_store(
-    path: &Path,
-    keys: &AtRestKeys,
-    resume: &ResumeCiphers,
-) -> Result<Arc<RedbColdStorage>> {
-    let config = RedbConfig::new().cache_size_bytes(COLD_PAGE_CACHE_BYTES);
-    let cold = RedbColdStorage::new(path, config)?;
-    let cold = if let Some(ref mgr) = keys.manager {
-        let cipher = Arc::clone(mgr.cold_cipher());
-        match keys.provisioned_key_version {
-            Some(v) => cold.with_cipher_versioned(cipher, v),
-            None => cold.with_cipher(cipher),
-        }
+fn cold_keys(keys: &AtRestKeys, resume: &ResumeCiphers) -> Option<ColdKeys> {
+    let current = if let Some(ref mgr) = keys.manager {
+        let version = keys
+            .provisioned_key_version
+            .unwrap_or(crate::db::rotation::ENABLE_KEY_VERSION);
+        (Arc::clone(mgr.cold_cipher()), version)
     } else if let Some(ref e) = resume.enable {
-        cold.with_cipher_versioned(Arc::clone(&e.cold), crate::db::rotation::ENABLE_KEY_VERSION)
-    } else if let Some(ref d) = resume.disable {
-        cold.with_cipher_versioned(Arc::clone(&d.cold), d.version)
+        (Arc::clone(&e.cold), crate::db::rotation::ENABLE_KEY_VERSION)
     } else {
-        cold
+        let d = resume.disable.as_ref()?;
+        (Arc::clone(&d.cold), d.version)
     };
-    Ok(Arc::new(cold))
+    Some(ColdKeys {
+        current,
+        next: None,
+    })
 }

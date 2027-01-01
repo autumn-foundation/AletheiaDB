@@ -686,7 +686,7 @@ impl CryptoShredState {
         // `db.write(...)` — acquiring `historical`/`wal` — while this method holds
         // the keyring `Mutex`, inverting the lock order (the keyring lock must be
         // *released before* the write-path primitives are taken; see the
-        // lock-order note in CLAUDE.md / seams §6). So erase does NOT call
+        // lock-order note in AGENTS.md / seams §6). So erase does NOT call
         // `db.write` in this slice — no lock-order change is required.
 
         Ok(attestation)
