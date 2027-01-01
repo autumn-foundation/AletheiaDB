@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for each store. A read of a version near the last one does not check, decrypt
   and decompress the same block again. A checkout of an old revision executes
   72% to 74% fewer instructions.
+- A Cypher `MATCH` that reads two or more variables stops when its `LIMIT` is
+  full, if it has no `ORDER BY` and no `DISTINCT`. Before, it matched the whole
+  graph first. The rows and their order are the same.
+
 ### Added
 
 - Surprising changes (experimental, `semantic-temporal`):
@@ -33,12 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   much sooner than earlier values of the same property, with the chance of that and
   the two writes to look at. See the
   [guide](docs/guides/knowledge-half-life.md#surprising-changes-what-changed-that-i-should-not-just-believe).
-
-### Changed
-
-- A Cypher `MATCH` that reads two or more variables stops when its `LIMIT` is
-  full, if it has no `ORDER BY` and no `DISTINCT`. Before, it matched the whole
-  graph first. The rows and their order are the same.
 
 ### Fixed
 

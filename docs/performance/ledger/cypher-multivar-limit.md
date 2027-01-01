@@ -108,8 +108,11 @@ another 15.7%. Projecting the rows that are returned is 0.7%.
 and stops at row `SKIP + LIMIT`:
 
 - it reads the ids of the first node in order, and reads, checks and copies a
-  node only when the match gets to it. A scan takes the 256 smallest ids, and
-  reads the rest only if it needs them. An index anchor is used as before;
+  node only when the match gets to it. It takes the 256 smallest ids, and reads
+  the rest only if it needs them. An index anchor is used as before;
+- if it needs the rest, the rows are rare. Then it takes them from the index of a
+  later node, if that leads to far fewer first nodes
+  ([cypher-pattern-end.md](cypher-pattern-end.md));
 - it completes the rows of one first node, through all comma patterns, before it
   reads the next node;
 - the edge walk stops between two edges when the page is full (`Matches`).
@@ -172,6 +175,14 @@ None, at any of the three sizes. At 20,000 nodes it was 4 of 6.
 - One difference is intended: a statement that the cap refused can now have an
   answer (`a_limit_stops_the_match_before_the_binding_cap`). The cap still refuses
   a statement that needs more rows than it allows.
+
+### With the start from a later node (#4309)
+
+The numbers above are from before the merge with #4309. After it, the totals are
+12,391,973, 20,235,877 and 51,603,284 (-97.0%, -99.1%, -99.4%), q6 is
+132,953,523 (+3.9%), and the four digests are the same.
+`the_index_of_a_later_node_gives_the_rest_of_the_first_nodes` counts the work: of
+1,000 first nodes, of which two lead to the indexed company, the match reads 258.
 
 ## What is left
 
