@@ -6,6 +6,7 @@ use crate::core::property::PropertyMapBuilder;
 use crate::core::temporal::TimeRange;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::factory::{Algorithm, create_cipher};
+use crate::storage::cold_store::ColdStore;
 
 fn vid(id: u64) -> VersionId {
     VersionId::new(id).unwrap()
@@ -185,14 +186,16 @@ fn a_link_matches_only_its_own_version() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
     store.store_batch(&[node(1)], &[edge(2)]).unwrap();
-    assert!(store.link_matches(&node(1)).unwrap());
-    assert!(store.link_matches(&edge(2)).unwrap());
-    assert!(!store.link_matches(&node(3)).unwrap(), "no link");
+    let cold: &dyn ColdStore = &store;
+    assert!(cold.node_link_matches(&node(1)).unwrap());
+    assert!(cold.edge_link_matches(&edge(2)).unwrap());
+    assert!(!cold.node_link_matches(&node(3)).unwrap(), "no link");
+    assert!(!cold.edge_link_matches(&edge(3)).unwrap(), "no link");
 
     let mut forged = node(1).to_link();
     forged.prev_version = None;
     put_link(&store, 1, &forged);
-    assert!(!store.link_matches(&node(1)).unwrap());
+    assert!(!store.node_link_matches(&node(1)).unwrap());
 }
 
 #[test]
