@@ -312,8 +312,8 @@ fn untampered_mixed_history_still_verifies_after_reopen() {
         db.update_node_with_valid_time(a, person("a4"), None)
             .expect("update a again");
 
-        let head = db.export_chain_head().expect("chain").seq;
-        assert!(head > 0);
+        // Sealing runs in the background, so the head can still be empty here.
+        wait_sealed(&db, 1);
         std::thread::sleep(Duration::from_millis(50));
         let verdict = db.verify_chain().expect("verify");
         assert!(verdict.passed, "untampered history verifies: {verdict:?}");
