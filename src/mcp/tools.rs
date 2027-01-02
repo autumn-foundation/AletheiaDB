@@ -441,8 +441,8 @@ pub struct ListNodesRequest {
     /// Optional namespace read scope (Issue #3349).
     #[schemars(
         description = "Optional namespace read scope: a single namespace name (string), an array \
-                       of names (union), or \"all\" (no filter). Omit for the current, unscoped \
-                       behavior. When set, only nodes whose namespace is in scope are listed. An \
+                       of names (union), or \"all\" (no filter). Omitted: the \"default\" \
+                       namespace only. When set, only nodes whose namespace is in scope are listed. An \
                        unknown namespace is NOT_FOUND (details.namespace); an empty array is \
                        INVALID_ARGUMENT."
     )]
@@ -479,8 +479,8 @@ pub struct GetEdgeRequest {
     /// Optional namespace read scope (Issue #3349).
     #[schemars(
         description = "Optional namespace read scope: a single namespace name (string), an array \
-                       of names (union), or \"all\" (no filter). Omit for the current, unscoped \
-                       behavior. Out of scope, the edge is reported NOT_FOUND. An unknown namespace \
+                       of names (union), or \"all\" (no filter). Omitted: the \"default\" \
+                       namespace only. Out of scope, the edge is reported NOT_FOUND. An unknown namespace \
                        is NOT_FOUND (details.namespace); an empty array is INVALID_ARGUMENT."
     )]
     pub namespace: Option<serde_json::Value>,
@@ -795,8 +795,8 @@ pub struct TraverseRequest {
     /// Optional namespace read scope (Issue #3349).
     #[schemars(
         description = "Optional namespace read scope: a single namespace name (string), an array \
-                       of names (union), or \"all\" (no filter). Omit for the current, unscoped \
-                       traversal. With an explicit NON-DEFAULT scope, an edge is crossed only if \
+                       of names (union), or \"all\" (no filter). Omitted: the \"default\" \
+                       namespace only. With an explicit NON-DEFAULT scope, an edge is crossed only if \
                        BOTH the edge's own namespace AND the target node's namespace are in scope, \
                        so a non-default scope is boundary-enforced and can never leak across the \
                        boundary. CAVEAT: an omitted scope or an explicit 'default' scope only \
@@ -859,8 +859,8 @@ pub struct FindSimilarRequest {
     /// Optional namespace read scope (Issue #3349).
     #[schemars(
         description = "Optional namespace read scope: a single namespace name (string), an array \
-                       of names (union), or \"all\" (no filter). Omit for the current, unscoped \
-                       search. When set, the k-NN search is filter-complete: it over-fetches until \
+                       of names (union), or \"all\" (no filter). Omitted: the \"default\" \
+                       namespace only. When set, the k-NN search is filter-complete: it over-fetches until \
                        it has k genuinely in-scope results (never k-then-drop), with scores and \
                        ordering unchanged. An unknown namespace is NOT_FOUND (details.namespace); \
                        an empty array is INVALID_ARGUMENT."
@@ -1152,8 +1152,8 @@ pub struct GetNodeAtTimeRequest {
     /// Optional namespace read scope (Issue #3349).
     #[schemars(
         description = "Optional namespace read scope: a single namespace name (string), an array \
-                       of names (union), or \"all\" (no filter). Omit for the current, unscoped \
-                       behavior. The point-in-time reconstruction runs first, then the namespace \
+                       of names (union), or \"all\" (no filter). Omitted: the \"default\" \
+                       namespace only. The point-in-time reconstruction runs first, then the namespace \
                        filter (immutable membership). Out of scope ⇒ NOT_FOUND. An unknown \
                        namespace is NOT_FOUND (details.namespace); an empty array is \
                        INVALID_ARGUMENT."
@@ -1184,8 +1184,8 @@ pub struct GetEdgeAtTimeRequest {
     /// Optional namespace read scope (Issue #3349).
     #[schemars(
         description = "Optional namespace read scope: a single namespace name (string), an array \
-                       of names (union), or \"all\" (no filter). Omit for the current, unscoped \
-                       behavior. The point-in-time reconstruction runs first, then the namespace \
+                       of names (union), or \"all\" (no filter). Omitted: the \"default\" \
+                       namespace only. The point-in-time reconstruction runs first, then the namespace \
                        filter (immutable membership). Out of scope ⇒ NOT_FOUND. An unknown \
                        namespace is NOT_FOUND (details.namespace); an empty array is \
                        INVALID_ARGUMENT."
@@ -1252,8 +1252,8 @@ pub struct FindNodesAtTimeRequest {
     /// Optional namespace read scope (Issue #3349).
     #[schemars(
         description = "Optional namespace read scope: a single namespace name (string), an array \
-                       of names (union), or \"all\" (no filter). Omit for the current, unscoped \
-                       behavior. Each candidate is reconstructed at (valid_time, transaction_time) \
+                       of names (union), or \"all\" (no filter). Omitted: the \"default\" \
+                       namespace only. Each candidate is reconstructed at (valid_time, transaction_time) \
                        first, then filtered by its immutable namespace. An unknown namespace is \
                        NOT_FOUND (details.namespace); an empty array is INVALID_ARGUMENT."
     )]

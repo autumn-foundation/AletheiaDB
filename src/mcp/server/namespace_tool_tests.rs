@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::AletheiaMcpServer;
+use super::{AletheiaMcpServer, tool_definitions};
 use crate::core::PropertyMapBuilder;
 use crate::db::AletheiaDB;
 use crate::mcp::tools::{
@@ -238,4 +238,44 @@ fn subjects_are_designated_over_every_target_kind_and_erased() {
 
     let v = err(&server, "erase_subject", json!({"subject_id": "nobody"}));
     assert!(!code(&v).is_empty(), "{v}");
+}
+
+/// The schema is all that an LLM client sees. It said "Omit for the current,
+/// unscoped behavior", but a read without a scope sees `default` only.
+#[test]
+fn a_read_schema_says_that_an_omitted_scope_is_the_default_namespace() {
+    let tools = tool_definitions();
+    for name in [
+        "list_nodes",
+        "get_edge",
+        "traverse",
+        "find_similar",
+        "get_node_at_time",
+        "get_edge_at_time",
+        "find_nodes_at_time",
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).expect(name);
+        let text = tool.input_schema["properties"]["namespace"]["description"]
+            .as_str()
+            .expect(name);
+        assert!(
+            text.contains("the \"default\" namespace only"),
+            "{name}: {text}"
+        );
+        assert!(!text.contains("unscoped"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn a_read_without_a_scope_sees_the_default_namespace_only() {
+    let (_db, server) = setup();
+    ok(&server, "create_node", json!({"label": "Memory"}));
+    ok(
+        &server,
+        "create_node",
+        json!({"label": "Memory", "namespace": "agent"}),
+    );
+    let count = |args: Value| ok(&server, "list_nodes", args)["count"].clone();
+    assert_eq!(count(json!({"label": "Memory"})), 1);
+    assert_eq!(count(json!({"label": "Memory", "namespace": "all"})), 2);
 }
