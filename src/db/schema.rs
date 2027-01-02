@@ -9,13 +9,14 @@
 
 use crate::core::changefeed::EntityKind;
 use crate::core::constraint::{ConstraintRegistry, PropertyConstraintDescriptor};
-use crate::core::error::Result;
+use crate::core::error::{Result, ResultExt};
+use crate::core::hasher::IdHashBuilder;
 use crate::core::id::cap_ids;
 use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::property::PropertyMap;
 use crate::core::temporal::Timestamp;
 use crate::db::AletheiaDB;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::HashMap;
 
 /// Resolve an interned label/key to an owned `String`, falling back to empty
 /// if the interner entry is somehow missing (cannot happen in practice,
@@ -106,23 +107,48 @@ pub struct GraphSchema {
 /// [`build_schema`] instead of once per node/edge, avoiding an interner
 /// lookup + allocation for every property of every entity.
 struct Accumulator {
-    entries: BTreeMap<InternedString, (usize, BTreeSet<InternedString>)>,
+    entries: HashMap<InternedString, LabelSummary, IdHashBuilder>,
+}
+
+/// What an [`Accumulator`] knows about one label or type.
+#[derive(Default)]
+struct LabelSummary {
+    count: usize,
+    /// The keys seen so far, each once, in ascending order.
+    keys: Vec<InternedString>,
+}
+
+impl LabelSummary {
+    /// Add the keys of one entity.
+    ///
+    /// Entities of one label mostly have the same keys, and a small property
+    /// table iterates in key order. So the next key is usually the one after
+    /// the last match: one comparison. Any other key costs a binary search.
+    fn add_keys<'a>(&mut self, keys: impl Iterator<Item = &'a InternedString>) {
+        let mut next = 0;
+        for &key in keys {
+            if self.keys.get(next) != Some(&key) {
+                next = self.keys.binary_search(&key).unwrap_or_else(|index| {
+                    self.keys.insert(index, key);
+                    index
+                });
+            }
+            next += 1;
+        }
+    }
 }
 
 impl Accumulator {
     fn new() -> Self {
         Self {
-            entries: BTreeMap::new(),
+            entries: HashMap::default(),
         }
     }
 
     fn record(&mut self, label: InternedString, properties: &PropertyMap) {
-        let entry = self
-            .entries
-            .entry(label)
-            .or_insert_with(|| (0, BTreeSet::new()));
-        entry.0 += 1;
-        entry.1.extend(properties.keys().copied());
+        let summary = self.entries.entry(label).or_default();
+        summary.count += 1;
+        summary.add_keys(properties.keys());
     }
 }
 
@@ -218,18 +244,26 @@ impl AletheiaDB {
         };
 
         let mut node_acc = Accumulator::new();
-        for (_, node) in self.get_nodes_at_time(&node_ids, valid_time, transaction_time)? {
-            if let Some(node) = node {
-                node_acc.record(node.label, &node.properties);
-            }
-        }
+        self.historical
+            .read()
+            .visit_nodes_at_time(
+                &node_ids,
+                valid_time,
+                transaction_time,
+                |label, properties| node_acc.record(label, properties),
+            )
+            .record_error_metric()?;
 
         let mut edge_acc = Accumulator::new();
-        for (_, edge) in self.get_edges_at_time(&edge_ids, valid_time, transaction_time)? {
-            if let Some(edge) = edge {
-                edge_acc.record(edge.label, &edge.properties);
-            }
-        }
+        self.historical
+            .read()
+            .visit_edges_at_time(
+                &edge_ids,
+                valid_time,
+                transaction_time,
+                |label, properties| edge_acc.record(label, properties),
+            )
+            .record_error_metric()?;
 
         Ok(build_schema(
             node_acc,
@@ -282,7 +316,7 @@ fn build_schema(
     let mut node_labels: Vec<LabelSchema> = node_acc
         .entries
         .into_iter()
-        .map(|(label, (count, keys))| {
+        .map(|(label, LabelSummary { count, keys })| {
             total_nodes += count;
             // Elide engine-reserved ride-along keys (the namespace marker,
             // #3349, and crypto-shred markers): they are not user property keys
@@ -307,7 +341,7 @@ fn build_schema(
     let mut edge_types: Vec<EdgeTypeSchema> = edge_acc
         .entries
         .into_iter()
-        .map(|(edge_type, (count, keys))| {
+        .map(|(edge_type, LabelSummary { count, keys })| {
             total_edges += count;
             // Elide engine-reserved ride-along keys (see the node branch).
             let mut property_keys: Vec<String> = keys
@@ -339,3 +373,6 @@ fn build_schema(
 
 #[cfg(test)]
 mod cap_ids_tests;
+
+#[cfg(test)]
+mod summary_tests;

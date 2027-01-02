@@ -157,6 +157,12 @@ impl Batch {
         self.push(key, Some(value));
     }
 
+    /// Mark any record as gone.
+    #[cfg(test)]
+    pub(crate) fn delete(&mut self, key: Key) {
+        self.push(key, None);
+    }
+
     fn push(&mut self, key: Key, value: Value) {
         self.records.push(Record { key, value });
     }

@@ -212,5 +212,8 @@ impl AletheiaDB {
 #[cfg(test)]
 mod tamper_tests;
 
+#[cfg(test)]
+mod cold_link_tests;
+
 #[cfg(all(test, feature = "audit-export"))]
 mod crypto_shred_ac4_tests;

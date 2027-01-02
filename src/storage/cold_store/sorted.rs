@@ -148,6 +148,13 @@ impl SortedColdStorage {
             .is_some())
     }
 
+    fn link_matches<V: ColdRecord>(&self, version: &V) -> Result<bool> {
+        let key = Key::current(V::LINK_KIND, version.version_id().as_u64());
+        let link = self.store.view().get(key);
+        link.map_err(error("Failed to read a link from the cold tier"))?
+            .map_or(Ok(false), |link| version.link_is(&link))
+    }
+
     /// Add `versions` to `batch`. Returns how many of them are new to the store.
     fn add<V: ColdRecord>(
         &self,
@@ -244,7 +251,18 @@ impl SortedColdStorage {
         for record in self.store.view().scan(kind) {
             let record = record.map_err(error("Failed to scan the cold tier"))?;
             if let Some(bytes) = record.value {
-                visit(V::decode(&bytes)?)?;
+                let version = V::decode(&bytes)?;
+                // Else it could stand in for the record of another version,
+                // which a read and `link_matches` find by its key.
+                let id = version.version_id().as_u64();
+                if record.key != Key::current(kind, id) {
+                    return Err(StorageError::corruption(format!(
+                        "the cold tier has version {id} under the key {:?}",
+                        record.key
+                    ))
+                    .into());
+                }
+                visit(version)?;
             }
         }
         Ok(())
@@ -323,6 +341,14 @@ impl ColdStore for SortedColdStorage {
 
     fn visit_edge_versions(&self, visit: &mut dyn FnMut(EdgeVersion) -> Result<()>) -> Result<()> {
         self.visit(EdgeVersion::KIND, visit)
+    }
+
+    fn node_link_matches(&self, version: &NodeVersion) -> Result<bool> {
+        self.link_matches(version)
+    }
+
+    fn edge_link_matches(&self, version: &EdgeVersion) -> Result<bool> {
+        self.link_matches(version)
     }
 
     fn visit_links(

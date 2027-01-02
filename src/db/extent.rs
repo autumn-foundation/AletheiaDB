@@ -33,6 +33,7 @@
 //!   data" cannot be misread as "data starting at 1970".
 
 use crate::core::error::Result;
+use crate::core::hasher::IdHashBuilder;
 use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::temporal::{TIMESTAMP_MAX, TimeRange, Timestamp};
 use crate::db::AletheiaDB;
@@ -129,8 +130,11 @@ impl BoundsAccumulator {
     }
 }
 
+/// The bounds of each label or type.
+type LabelBounds = HashMap<InternedString, BoundsAccumulator, IdHashBuilder>;
+
 /// Convert a per-label accumulator map into a sorted `Vec<LabelExtent>`.
-fn into_label_extents(acc: HashMap<InternedString, BoundsAccumulator>) -> Vec<LabelExtent> {
+fn into_label_extents(acc: LabelBounds) -> Vec<LabelExtent> {
     let mut extents: Vec<LabelExtent> = acc
         .into_iter()
         .map(|(label, bounds)| LabelExtent {
@@ -224,8 +228,8 @@ impl AletheiaDB {
 
         let (valid_time, transaction_time) = self.overall_extent_bounds();
 
-        let mut node_acc: HashMap<InternedString, BoundsAccumulator> = HashMap::new();
-        let mut edge_acc: HashMap<InternedString, BoundsAccumulator> = HashMap::new();
+        let mut node_acc = LabelBounds::default();
+        let mut edge_acc = LabelBounds::default();
         historical.visit_node_versions(|version| {
             node_acc
                 .entry(version.label)
