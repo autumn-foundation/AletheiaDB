@@ -2861,43 +2861,83 @@ impl HistoricalStorage {
         let mut results = Vec::with_capacity(node_ids.len());
 
         for &node_id in node_ids {
-            let node = if let Some(version_id) =
-                self.find_node_version_at_time(node_id, valid_time, transaction_time)
-            {
-                // We found a visible version. Reconstruct it.
-                match self.reconstruct_node_properties(version_id) {
-                    Ok(properties) => {
-                        let version = self.get_node_version_any_tier(version_id)?;
-                        Some(Node::new(
-                            version.node_id,
-                            version.label,
-                            properties,
-                            version.id,
-                        ))
-                    }
-                    Err(e) => {
-                        // Per this method's documented contract, a reconstruction failure
-                        // is a systemic failure (corruption, not "didn't exist") and must
-                        // propagate as `Err`, not be silently downgraded to `None` --
-                        // otherwise callers can't distinguish "not visible at this instant"
-                        // from "we couldn't tell".
-                        #[cfg(feature = "observability")]
-                        tracing::error!(
-                            version_id = %version_id,
-                            node_id = %node_id,
-                            error = %e,
-                            "Property reconstruction failed in batch query"
-                        );
-                        return Err(e);
-                    }
-                }
-            } else {
-                None
-            };
+            let node = self
+                .node_version_at_time(node_id, valid_time, transaction_time)?
+                .map(|(version, properties)| {
+                    Node::new(version.node_id, version.label, properties, version.id)
+                });
             results.push((node_id, node));
         }
 
         Ok(results)
+    }
+
+    /// The version of a node visible at a bi-temporal point, and its properties.
+    /// `None` if the node was not visible then.
+    ///
+    /// # Errors
+    ///
+    /// A failed property reconstruction is a systemic failure (corruption, not
+    /// "didn't exist"), so it is an error and never `None`. Otherwise a caller
+    /// can't distinguish "not visible at this instant" from "we couldn't tell".
+    fn node_version_at_time(
+        &self,
+        node_id: NodeId,
+        valid_time: Timestamp,
+        transaction_time: Timestamp,
+    ) -> Result<Option<(VersionRef<'_, NodeVersion>, PropertyMap)>> {
+        let Some(version_id) =
+            self.find_node_version_at_time(node_id, valid_time, transaction_time)
+        else {
+            return Ok(None);
+        };
+        let version = self.get_node_version_any_tier(version_id)?;
+        // A hot anchor holds its properties. A read of many entities that took
+        // them through the reconstruction cache would push out the deltas that
+        // the cache is for.
+        if let VersionRef::Hot(n) = &version
+            && let VersionData::Anchor { properties, .. } = &n.data
+        {
+            let properties = properties.clone();
+            return Ok(Some((version, properties)));
+        }
+        let properties = self
+            .reconstruct_node_properties(version_id)
+            .inspect_err(|_error| {
+                #[cfg(feature = "observability")]
+                tracing::error!(
+                    version_id = %version_id,
+                    node_id = %node_id,
+                    error = %_error,
+                    "Property reconstruction failed in batch query"
+                );
+            })?;
+        Ok(Some((version, properties)))
+    }
+
+    /// Show `visit` the label and the properties of each node in `node_ids` that was
+    /// visible at a bi-temporal point, without collecting them.
+    ///
+    /// The errors are those of [`get_nodes_at_time`](Self::get_nodes_at_time).
+    pub(crate) fn visit_nodes_at_time(
+        &self,
+        node_ids: &[NodeId],
+        valid_time: Timestamp,
+        transaction_time: Timestamp,
+        mut visit: impl FnMut(InternedString, &PropertyMap),
+    ) -> Result<()> {
+        #[cfg(feature = "observability")]
+        let _span =
+            crate::observability::historical_storage_query_span("visit_nodes_at_time").entered();
+
+        for &node_id in node_ids {
+            if let Some((version, properties)) =
+                self.node_version_at_time(node_id, valid_time, transaction_time)?
+            {
+                visit(version.label, &properties);
+            }
+        }
+        Ok(())
     }
 
     /// Batch point-in-time node lookup restricted to a single label
@@ -2968,42 +3008,90 @@ impl HistoricalStorage {
         let mut results = Vec::with_capacity(edge_ids.len());
 
         for &edge_id in edge_ids {
-            let edge = if let Some(version_id) =
-                self.find_edge_version_at_time(edge_id, valid_time, transaction_time)
-            {
-                // We found a visible version. Reconstruct it.
-                match self.reconstruct_edge_properties(version_id) {
-                    Ok(properties) => {
-                        let version = self.get_edge_version_any_tier(version_id)?;
-                        Some(Edge::new(
-                            version.edge_id,
-                            version.label,
-                            version.source,
-                            version.target,
-                            properties,
-                            version.id,
-                        ))
-                    }
-                    Err(e) => {
-                        // See the matching comment in get_nodes_at_time: reconstruction
-                        // failures are systemic and must propagate, not become `None`.
-                        #[cfg(feature = "observability")]
-                        tracing::error!(
-                            version_id = %version_id,
-                            edge_id = %edge_id,
-                            error = %e,
-                            "Property reconstruction failed in batch query"
-                        );
-                        return Err(e);
-                    }
-                }
-            } else {
-                None
-            };
+            let edge = self
+                .edge_version_at_time(edge_id, valid_time, transaction_time)?
+                .map(|(version, properties)| {
+                    Edge::new(
+                        version.edge_id,
+                        version.label,
+                        version.source,
+                        version.target,
+                        properties,
+                        version.id,
+                    )
+                });
             results.push((edge_id, edge));
         }
 
         Ok(results)
+    }
+
+    /// The version of an edge visible at a bi-temporal point, and its properties.
+    /// `None` if the edge was not visible then.
+    ///
+    /// # Errors
+    ///
+    /// A failed property reconstruction is a systemic failure (corruption, not
+    /// "didn't exist"), so it is an error and never `None`. Otherwise a caller
+    /// can't distinguish "not visible at this instant" from "we couldn't tell".
+    fn edge_version_at_time(
+        &self,
+        edge_id: EdgeId,
+        valid_time: Timestamp,
+        transaction_time: Timestamp,
+    ) -> Result<Option<(VersionRef<'_, EdgeVersion>, PropertyMap)>> {
+        let Some(version_id) =
+            self.find_edge_version_at_time(edge_id, valid_time, transaction_time)
+        else {
+            return Ok(None);
+        };
+        let version = self.get_edge_version_any_tier(version_id)?;
+        // A hot anchor holds its properties. A read of many entities that took
+        // them through the reconstruction cache would push out the deltas that
+        // the cache is for.
+        if let VersionRef::Hot(e) = &version
+            && let VersionData::Anchor { properties, .. } = &e.data
+        {
+            let properties = properties.clone();
+            return Ok(Some((version, properties)));
+        }
+        let properties = self
+            .reconstruct_edge_properties(version_id)
+            .inspect_err(|_error| {
+                #[cfg(feature = "observability")]
+                tracing::error!(
+                    version_id = %version_id,
+                    edge_id = %edge_id,
+                    error = %_error,
+                    "Property reconstruction failed in batch query"
+                );
+            })?;
+        Ok(Some((version, properties)))
+    }
+
+    /// Show `visit` the label and the properties of each edge in `edge_ids` that was
+    /// visible at a bi-temporal point, without collecting them.
+    ///
+    /// The errors are those of [`get_edges_at_time`](Self::get_edges_at_time).
+    pub(crate) fn visit_edges_at_time(
+        &self,
+        edge_ids: &[EdgeId],
+        valid_time: Timestamp,
+        transaction_time: Timestamp,
+        mut visit: impl FnMut(InternedString, &PropertyMap),
+    ) -> Result<()> {
+        #[cfg(feature = "observability")]
+        let _span =
+            crate::observability::historical_storage_query_span("visit_edges_at_time").entered();
+
+        for &edge_id in edge_ids {
+            if let Some((version, properties)) =
+                self.edge_version_at_time(edge_id, valid_time, transaction_time)?
+            {
+                visit(version.label, &properties);
+            }
+        }
+        Ok(())
     }
 
     /// Get the complete version history of a node.

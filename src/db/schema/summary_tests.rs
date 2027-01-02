@@ -7,6 +7,7 @@ use crate::core::id::{EdgeId, NodeId};
 use crate::core::property::PropertyMapBuilder;
 use crate::core::temporal::time;
 use proptest::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A property map with the keys `k<n>`. More than 64 keys make a hashed table,
 /// which does not iterate in key order.
@@ -139,4 +140,32 @@ proptest! {
             prop_assert_eq!(rows(schema), reference(&db, &nodes, &edges, Some(at)));
         }
     }
+}
+
+/// A past schema reads every entity. Through the reconstruction cache, that
+/// would push out what point reads and histories keep there.
+#[test]
+fn a_past_schema_reads_first_versions_without_the_reconstruction_cache() {
+    let db = AletheiaDB::new().unwrap();
+    let keys = BTreeSet::from([1, 2]);
+    let nodes: Vec<NodeId> = (0..3)
+        .map(|_| db.create_node("SummaryCached", props(&keys)).unwrap())
+        .collect();
+    db.create_edge(nodes[0], nodes[1], "SUMMARY_CACHED", props(&keys))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let now = time::now();
+
+    let lookups = || {
+        let metrics = db.historical.read().cache_metrics();
+        (
+            metrics.primary_cache_hits,
+            metrics.anchor_cache_hits,
+            metrics.full_reconstructions,
+        )
+    };
+    let before = lookups();
+    let schema = db.schema_as_of(now, now).unwrap();
+    assert_eq!((schema.total_nodes, schema.total_edges), (3, 1));
+    assert_eq!(lookups(), before);
 }

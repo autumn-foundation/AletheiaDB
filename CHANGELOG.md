@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `get_schema` and `temporal_extent` with `by_label` do less work for each node and
+  edge. The calls that open an MCP session execute 27% fewer instructions on 4,000
+  nodes and 51% fewer on 16,000. A schema of the past, and `get_nodes_at_time`, no
+  longer push other entries out of the reconstruction cache to read a version that
+  is stored in full.
 - A full index save runs about 12% fewer instructions on a database whose
   properties have much text. It hashed each text up to three times to store it
   once. The files do not change.

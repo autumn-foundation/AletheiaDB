@@ -31,6 +31,15 @@
 //! `BOLT_DIGEST=1` also prints a digest of every response without its digits
 //! of time. Compare it between two builds to prove that responses did not
 //! change. Leave it off when you count allocations.
+//!
+//! Recorded on trunk `6135eb0` (with its build repaired), and after the change
+//! that reads each entity of a schema in place. The digests are the same.
+//!
+//! | Counter, read phase | Before | After |
+//! |---------------------|-------:|------:|
+//! | callgrind `Ir`, 4,000 nodes | 93,684,155 | 68,535,715 |
+//! | callgrind `Ir`, 16,000 nodes | 476,632,756 | 234,846,022 |
+//! | DHAT bytes allocated, 4,000 nodes | 7,939,835 | 3,052,991 |
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::temporal::time;
