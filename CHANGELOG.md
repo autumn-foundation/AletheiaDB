@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The argument schemas of seven MCP read tools (`list_nodes`, `get_edge`, `traverse`,
+  `find_similar`, `get_node_at_time`, `get_edge_at_time`, `find_nodes_at_time`) say
+  what an omitted `namespace` does: the read sees the `default` namespace only. They
+  said that it was not scoped, so a client could take a partial answer for the whole
+  store. The behavior does not change.
 - The Linux download of the `aletheia` CLI starts on Ubuntu 24.04 and on other
   systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
   glibc 2.43. The Docker image, the crate and the Python wheels do not have this
