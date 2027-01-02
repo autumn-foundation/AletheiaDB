@@ -339,3 +339,6 @@ fn build_schema(
 
 #[cfg(test)]
 mod cap_ids_tests;
+
+#[cfg(test)]
+mod summary_tests;
