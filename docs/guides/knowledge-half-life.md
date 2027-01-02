@@ -42,6 +42,8 @@ These read-only products fall out of that one measurement:
 - **Knock-ons** (`knock_ons`) — the same across an edge: which linked records stayed
   as they were when a node changed. See
   [below](#knock-ons-which-linked-records-should-have-changed-too).
+- **Blank spots** (`blank_spots`) — what is not on record, and by now usually would be.
+  See [below](#blank-spots-what-should-i-know-by-now-and-dont).
 
 It is a **pure read** over already-stored history: no writes, no storage-format
 change. Its result is fully determined by `(cohort, options, as-of transaction
@@ -371,6 +373,38 @@ It rebuilds the history of both labels and of the edges, also
 for one node. The rules, costs and limits are in the
 [design plan](../plans/2026-12-29-knock-ons.md).
 
+## Blank spots: what should I know by now, and don't?
+
+Bob was added a month ago and has no email. Nothing about him changed and nothing on his
+record is old, so no other read lists him. But 95% of the people got an email within two
+days of being added. Blank spots learns that and lists who is past that age without one:
+
+```rust
+use aletheiadb::experimental::temporal::half_life::{BlankSpotQuery, Cohort};
+
+let gaps = db.blank_spots(&BlankSpotQuery::new(Cohort::NodeLabel("Person".into())))?;
+for usual in &gaps.expected {
+    // usual.property: "email"; usual.within: 2 days; usual.share: 0.95
+}
+for blank in &gaps.items {
+    // blank.entity: Bob; blank.property: "email"; blank.due_at: four weeks ago
+}
+```
+
+- By default a property is expected once 90% of the records have it (`min_share`). What
+  fewer have is optional and never listed.
+- A record that is still young is not listed, and does not count against the property.
+  Ages are in transaction time, from when the record was first written.
+- **To settle one that will never be filled, write a null.** That says someone looked.
+  A property that was removed, or erased by a crypto-shred, is not listed either.
+- If a property came into use, or went out of it, at a known moment, set `since` to leave
+  out the records first written before.
+- It learns what is usual, not what is needed. For what must be there, use a
+  [schema constraint](schema-constraints.md).
+
+It costs as much as a cold `knowledge_half_life`. The rules and limits are in the
+[design plan](../plans/2027-01-02-blank-spots.md).
+
 ## Semantics & caveats
 
 - Cohort statistics are computed once per `(cohort, as-of, options)` and served from a
@@ -389,7 +423,8 @@ for one node. The rules, costs and limits are in the
   `src/experimental/temporal/half_life/shift.rs`,
   `src/experimental/temporal/half_life/surprise.rs`,
   `src/experimental/temporal/half_life/loose_ends.rs`,
-  `src/experimental/temporal/half_life/knock_ons.rs`
+  `src/experimental/temporal/half_life/knock_ons.rs`,
+  `src/experimental/temporal/half_life/blank_spots.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)
 - [Belief-Revision Audit](belief-revision.md) — the shared event oracle
 - [Temporal Drift Alarms demo](drift-alarms-demo.md)

@@ -161,6 +161,7 @@ use crate::core::namespace::{
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::{Timestamp, time};
 
+pub mod blank_spots;
 pub mod knock_ons;
 pub mod loose_ends;
 pub mod nowcast;
@@ -168,6 +169,7 @@ pub mod recheck;
 pub mod shift;
 pub mod surprise;
 
+pub use blank_spots::{BlankSpot, BlankSpotQuery, BlankSpots, ExpectedProperty};
 pub use knock_ons::{KnockOn, KnockOnPair, KnockOnQuery, KnockOns};
 pub use loose_ends::{Companion, LooseEnd, LooseEnds, LooseEndsQuery};
 pub use nowcast::{LagCurve, Nowcast, NowcastEstimate, NowcastQuery};
@@ -1361,6 +1363,33 @@ impl AletheiaDB {
             }
         })?;
         finder.scanned(scan);
+        finder.finish()
+    }
+
+    /// List what should be on record by now and is not: the person who was added
+    /// a month ago and has no email, where others get one within two days.
+    ///
+    /// Which properties are usual, and how soon they come, is learned from the
+    /// history of the cohort. To settle one that will never come, write
+    /// [`PropertyValue::Null`]: that says it was looked at. See
+    /// [`blank_spots`](mod@blank_spots) for the rules and their limits.
+    ///
+    /// Reads the namespaces in [`HalfLifeOptions::scope`], and rebuilds the
+    /// history of every entity in the cohort, so it costs as much as a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a `min_share` outside `(0, 1)`, a zero `limit`,
+    ///   `min_events` or `max_entities`, or an empty cohort name.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn blank_spots(&self, query: &BlankSpotQuery) -> Result<BlankSpots> {
+        validate_scan(&query.cohort, &query.options)?;
+        let mut finder = blank_spots::Finder::new(query, known_until(&query.options))?;
+        (finder.sampled, finder.entities_skipped) =
+            self.each_history(&query.cohort, &query.options, |entity, history, _| {
+                finder.add(entity, &history);
+            })?;
         finder.finish()
     }
 

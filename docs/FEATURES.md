@@ -1137,6 +1137,12 @@ which properties follow each other across an edge type, and lists the nodes that
 linked at the time, still are, and did not follow. See
 [knowledge-half-life.md](guides/knowledge-half-life.md#knock-ons-which-linked-records-should-have-changed-too).
 
+**Blank spots (experimental, `semantic-temporal`):**
+`blank_spots(&BlankSpotQuery)` answers "what should I know by now, and don't?". It learns
+how soon records of a label or edge type usually get each property, and lists those past
+that age without it. Records that are still young are neither listed nor counted against.
+See [knowledge-half-life.md](guides/knowledge-half-life.md#blank-spots-what-should-i-know-by-now-and-dont).
+
 **Half-life reads in a namespace scope (experimental, `semantic-temporal`):**
 `HalfLifeOptions::with_scope(scope)` keeps every half-life read above, and
 `knowledge_half_life`, `fact_freshness` and `staleness_inventory`, to the namespaces an

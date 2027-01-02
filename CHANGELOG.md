@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   72% to 74% fewer instructions.
 ### Added
 
+- Blank spots (experimental, `semantic-temporal`): `AletheiaDB::blank_spots(&BlankSpotQuery)`
+  answers "what should I know by now, and don't?". It learns how soon records of a kind
+  usually get each property, and lists the records past that age without it. See the
+  [guide](docs/guides/knowledge-half-life.md#blank-spots-what-should-i-know-by-now-and-dont).
 - Surprising changes (experimental, `semantic-temporal`):
   `AletheiaDB::surprising_changes(&SurpriseQuery)` answers "what changed while I
   was away that I should not just believe?". It lists the values that were replaced
