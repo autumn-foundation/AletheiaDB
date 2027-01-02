@@ -115,6 +115,22 @@ fn wait_for_changes(db: &AletheiaDB, count: usize) {
     }
 }
 
+/// Subscribe when live delivery is past all that the replica holds.
+///
+/// A replicated commit is visible before it is delivered. A subscriber that
+/// comes between the two gets the commit live, as it should.
+fn subscribe_after_delivery(db: &AletheiaDB) -> Subscription {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let sub = db.subscribe_changes(ChangeFilter::all()).unwrap();
+        if pull(db, sub.resume_token()).is_empty() {
+            return sub;
+        }
+        assert!(Instant::now() < deadline, "delivery did not catch up");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The primary commits, then the replica serves a read (which moves its clock
 /// past that commit), then a client subscribes, then the commit arrives.
 #[test]
@@ -245,8 +261,7 @@ fn restarted_replication_does_not_deliver_old_commits_again() {
     replicate(&primary, &replica);
     wait_for_changes(&replica, 5);
 
-    let before = replica.subscribe_changes(ChangeFilter::all()).unwrap();
-    before.poll();
+    let before = subscribe_after_delivery(&replica);
     replicate(&primary, &replica);
     let after = replica.subscribe_changes(ChangeFilter::all()).unwrap();
     assert!(pull(&replica, after.resume_token()).is_empty());

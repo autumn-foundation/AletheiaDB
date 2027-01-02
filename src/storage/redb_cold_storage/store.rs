@@ -56,6 +56,14 @@ impl ColdStore for RedbColdStorage {
         self.scan_versions_into(EDGE_VERSIONS_TABLE, decode_edge_version, visit)
     }
 
+    fn node_link_matches(&self, version: &NodeVersion) -> Result<bool> {
+        self.link_matches(version)
+    }
+
+    fn edge_link_matches(&self, version: &EdgeVersion) -> Result<bool> {
+        self.link_matches(version)
+    }
+
     fn visit_links(
         &self,
         on_node: &mut dyn FnMut(NodeVersion),

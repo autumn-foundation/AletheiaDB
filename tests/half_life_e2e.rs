@@ -123,6 +123,51 @@ fn surprising_changes_are_the_same_once_history_is_on_disk() {
     assert_eq!(db.surprising_changes(&query).expect("surprises"), before);
 }
 
+// ---- Blank spots read history that moved to disk ------------------------------
+
+#[test]
+fn blank_spots_are_the_same_once_history_is_on_disk() {
+    use aletheiadb::experimental::temporal::half_life::{BlankSpotQuery, CoverageScope};
+
+    let mut clock = SimulatedClock::new(T0);
+    let _g = clock.inject();
+    let dir = tempfile::tempdir().expect("dir");
+    let mut config = aletheiadb::config::durable_config_for_data_dir(dir.path());
+    config.historical.enable_cold_storage_in(dir.path());
+    config.historical.auto_flush = false;
+    let db = AletheiaDB::with_unified_config(config).expect("db");
+    let people: Vec<_> = (0..20).map(|_| make_person(&db, "Rome", T0)).collect();
+    // All but one get an email two days later, and a new city after that.
+    clock.jump_to(T0 + 2 * DAY_US);
+    for &id in &people[1..] {
+        let email = PropertyMapBuilder::new().insert("email", "x").build();
+        db.update_node_with_valid_time(id, email, None)
+            .expect("email");
+    }
+    clock.jump_to(T0 + 30 * DAY_US);
+    for &id in &people {
+        set_city(&db, id, "Milan", T0 + 30 * DAY_US);
+    }
+    clock.jump_to(T0 + 31 * DAY_US);
+
+    let query = BlankSpotQuery::new(Cohort::NodeLabel("Person".into()));
+    let before = db.blank_spots(&query).expect("blank spots");
+    assert_eq!((before.total, before.records), (1, 20));
+    let item = &before.items[0];
+    assert_eq!(item.entity, EntityId::Node(people[0]));
+    assert_eq!(item.property, "email");
+    assert_eq!(
+        item.due_at.wallclock(),
+        item.recorded_at.wallclock() + 2 * DAY_US
+    );
+    assert!((item.share - 0.95).abs() < 1e-9, "{item:?}");
+    assert_eq!(before.coverage, CoverageScope::all_tiers());
+
+    let moved = db.flush_history().expect("flush");
+    assert!(moved.versions_in_memory < 59, "{moved:?}");
+    assert_eq!(db.blank_spots(&query).expect("blank spots"), before);
+}
+
 // ---- Test 5: retraction (#3230) is an end-of-life event ----------------------
 
 #[test]

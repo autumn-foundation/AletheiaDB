@@ -348,7 +348,7 @@ rewrite up to the anchor point.
 | Open a gap or an overlap in an entity's transaction time (move a version's `transaction_to`) | Detected by full/entity verify: a version's `transaction_to` must be the commit of the write that superseded it, or open if none did. |
 | Edit, move, remove or forge a carry-forward or re-asserted version (the ones an update or a backfill writes to keep earlier values) | Detected by full verify, and by entity verify for the versions linked from the entity's latest one. |
 | Edit the current state (`get_node`, listings, traversals, queries): a node's or edge's label, endpoints or properties, a removed, restored or forged entity, an edge listed under the wrong node | Detected by full verify. Entity verify checks that entity's own record. |
-| Edit, remove or replace the link of a version on disk (`cold.redb`), which decides what an `AS OF` read finds | Detected by full verify and by entity verify. A link stored under another version's id stops the open. |
+| Edit, remove or replace the link of a version on disk (`cold.redb.sorted`), which decides what an `AS OF` read finds | Detected by full verify and by entity verify. A link stored under another version's id stops the open. |
 | Forge an entry in the file of the temporal adjacency index | Has no effect: each open builds that index from the versions. |
 | Delete / reorder / insert a transaction | Detected by full verify. An inserted transaction dated more than one second before the head is found when the database opens; see [below](#the-unsealed-tail--offline-tamper-boundary) for a later one. |
 | Truncate the tail | Detected by verify-against an exported anchor (rollback). |

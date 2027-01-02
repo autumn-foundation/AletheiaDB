@@ -6,6 +6,7 @@ use crate::core::property::PropertyMapBuilder;
 use crate::core::temporal::TimeRange;
 use crate::encryption::cipher::Cipher;
 use crate::encryption::factory::{Algorithm, create_cipher};
+use crate::storage::cold_store::ColdStore;
 
 fn vid(id: u64) -> VersionId {
     VersionId::new(id).unwrap()
@@ -170,4 +171,39 @@ fn a_key_change_covers_the_links() {
     store.uninstall_cold_keyring();
     assert_eq!(stored_link(&store, 1), plain);
     assert_eq!(ids(&store), (vec![1, 3], vec![2]));
+}
+
+fn put_link(store: &RedbColdStorage, key: u64, link: &NodeVersion) {
+    let txn = store.db.begin_write().unwrap();
+    let mut table = txn.open_table(NODE_LINKS_TABLE).unwrap();
+    table.insert(key, link.encode().as_slice()).unwrap();
+    drop(table);
+    txn.commit().unwrap();
+}
+
+#[test]
+fn a_link_matches_only_its_own_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    store.store_batch(&[node(1)], &[edge(2)]).unwrap();
+    let cold: &dyn ColdStore = &store;
+    assert!(cold.node_link_matches(&node(1)).unwrap());
+    assert!(cold.edge_link_matches(&edge(2)).unwrap());
+    assert!(!cold.node_link_matches(&node(3)).unwrap(), "no link");
+    assert!(!cold.edge_link_matches(&edge(3)).unwrap(), "no link");
+
+    let mut forged = node(1).to_link();
+    forged.prev_version = None;
+    put_link(&store, 1, &forged);
+    assert!(!store.node_link_matches(&node(1)).unwrap());
+}
+
+#[test]
+fn a_link_under_the_id_of_another_version_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    store.store_batch(&[node(1), node(2)], &[]).unwrap();
+    put_link(&store, 2, &node(1).to_link());
+    let error = store.for_each_link(|_| {}, |_| {}).unwrap_err();
+    assert!(error.to_string().contains("under the id 2"), "{error}");
 }

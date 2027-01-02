@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   72% to 74% fewer instructions.
 ### Added
 
+- Blank spots (experimental, `semantic-temporal`): `AletheiaDB::blank_spots(&BlankSpotQuery)`
+  answers "what should I know by now, and don't?". It learns how soon records of a kind
+  usually get each property, and lists the records past that age without it. See the
+  [guide](docs/guides/knowledge-half-life.md#blank-spots-what-should-i-know-by-now-and-dont).
 - Surprising changes (experimental, `semantic-temporal`):
   `AletheiaDB::surprising_changes(&SurpriseQuery)` answers "what changed while I
   was away that I should not just believe?". It lists the values that were replaced
@@ -40,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   systems with glibc 2.39 or newer. The downloads of 0.5.0, 0.6.0 and 0.7.0 need
   glibc 2.43. The Docker image, the crate and the Python wheels do not have this
   problem.
+- **An `AS OF` read no longer answers from an edited file while
+  `aletheia verify` passes.** An open kept entries of
+  `temporal_adjacency/adjacency.idx` that no edge version backs. So a person who
+  could write to the data directory could add an edge to `AS OF` traversals, and
+  the provenance chain did not report it. An open now builds that index from the
+  versions. Verification also compares the links of the cold tier, from which an
+  open fills the temporal indexes, with the versions they stand for.
 
 ## [0.7.0] - 2026-12-30
 
@@ -337,13 +348,6 @@ Known issues:
 - Two index saves at the same time no longer mix. A slow background save could put
   its older file over the file of a later `persist_indexes()`, and a crash then
   lost the commits between them.
-- **An `AS OF` read no longer answers from an edited file while
-  `aletheia verify` passes.** An open kept entries of
-  `temporal_adjacency/adjacency.idx` that no edge version backs. So a person who
-  could write to the data directory could add an edge to `AS OF` traversals, and
-  the provenance chain did not report it. An open now builds that index from the
-  versions. Verification also compares the links of the cold tier, from which an
-  open fills the temporal indexes, with the versions they stand for.
 - **Crypto-shred: a write no longer stores an erased subject's data in clear.**
   A new value for a designated property of an erased subject was refused only
   while some other subject was active. With none, the write stored the value in

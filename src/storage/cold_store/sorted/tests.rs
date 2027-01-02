@@ -188,3 +188,45 @@ fn the_counters_show_what_was_written_and_read() {
     store.store_batch(&[], &[]).unwrap();
     assert_eq!(store.store.view().file_count(), files);
 }
+
+#[test]
+fn a_link_matches_only_its_own_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    store.store_batch(&[node(1, 1)], &[edge(2, 1)]).unwrap();
+    assert!(store.node_link_matches(&node(1, 1)).unwrap());
+    assert!(store.edge_link_matches(&edge(2, 1)).unwrap());
+    assert!(
+        !store.node_link_matches(&node(1, 2)).unwrap(),
+        "other times"
+    );
+    assert!(
+        !store.edge_link_matches(&edge(2, 2)).unwrap(),
+        "other times"
+    );
+    assert!(!store.node_link_matches(&node(3, 1)).unwrap(), "no link");
+}
+
+/// A key has a version part, which the cold tier leaves at 0. So a second record
+/// can have the right id and still not be the one that a read by id finds.
+#[test]
+fn a_record_under_another_key_is_refused() {
+    let other = |entity, version| Key {
+        kind: Kind::ColdNodeLink,
+        entity,
+        version,
+    };
+    for key in [other(9, 0), other(1, 5)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        store.store_batch(&[node(1, 1)], &[]).unwrap();
+        let mut batch = Batch::default();
+        batch.put(key, node(1, 2).to_link().encode());
+        store.store.save(batch, NO_LSN).unwrap();
+        let error = store.visit_links(&mut |_| {}, &mut |_| {}).unwrap_err();
+        assert!(
+            matches!(&error, Error::Storage(StorageError::CorruptedData { .. })),
+            "{error:?}"
+        );
+    }
+}

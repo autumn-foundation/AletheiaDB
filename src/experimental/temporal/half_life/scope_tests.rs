@@ -254,6 +254,9 @@ fn ask_all(w: &World, options: &HalfLifeOptions) -> Vec<Result<String>> {
     let surprise = SurpriseQuery::new(person(), day(12))
         .with_max_chance(0.5)
         .with_options(options.clone());
+    let blank = BlankSpotQuery::new(person())
+        .with_min_share(0.2)
+        .with_options(options.clone());
     let loose = LooseEndsQuery::new(person())
         .within(days(2))
         .with_min_share(0.2)
@@ -273,6 +276,7 @@ fn ask_all(w: &World, options: &HalfLifeOptions) -> Vec<Result<String>> {
         db.nowcast(&nowcast).map(|r| format!("{r:?}")),
         db.volatility_shift(&shift).map(|r| format!("{r:?}")),
         db.surprising_changes(&surprise).map(|r| format!("{r:?}")),
+        db.blank_spots(&blank).map(|r| format!("{r:?}")),
         db.loose_ends(&loose).map(|r| format!("{r:?}")),
         db.knock_ons(&knock).map(|r| format!("{r:?}")),
     ]
@@ -404,7 +408,8 @@ fn play(owners: &[bool], ops: &[Op], renamed: bool) -> World {
             w.db.write(|tx| tx.delete_node(nodes[target])).unwrap();
             gone[target] = true;
         } else {
-            let key = if action % 2 == 0 { "a" } else { "b" };
+            // Nobody starts with "c".
+            let key = ["a", "b", "c"][action % 3];
             w.set_from(nodes[target], (today, today - late), &[(key, value)]);
         }
     }
